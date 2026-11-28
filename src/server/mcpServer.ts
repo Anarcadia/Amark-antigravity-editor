@@ -1,0 +1,504 @@
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { RootsListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
+import { z } from 'zod';
+import type { DocumentStore } from './documentStore.js';
+import type { WsBridgeServer } from './wsBridge.js';
+import type { BootConfig, DocumentSnapshot, SelectionInfo } from '../shared/protocol.js';
+
+export const APP_URI = 'ui://amark/app.html';
+export const APP_MIME_TYPE = 'text/html;profile=mcp-app';
+export const AMARK_VERSION = '0.3.0-beta.1';
+
+const MAX_INLINE_SNAPSHOT_CHARS = 200_000;
+
+export interface CreateMcpServerOptions {
+  store: DocumentStore;
+  wsBridge?: WsBridgeServer;
+  resolveHtml: () => string;
+}
+
+const SELECTION_SCHEMA = z
+  .object({
+    text: z.string(),
+    isEmpty: z.boolean(),
+    fromLine: z.number(),
+    toLine: z.number(),
+    mode: z.enum(['wysiwyg', 'source']),
+  })
+  .nullable()
+  .optional();
+
+function injectBootConfig(html: string, config: BootConfig): string {
+  const safeJson = JSON.stringify(config).replace(/</g, '\\u003c');
+  const scriptTag = `<script>window.__AMARK_BOOT__=${safeJson};</script>`;
+  if (html.includes('</head>')) {
+    return html.replace('</head>', `${scriptTag}</head>`);
+  }
+  return `${scriptTag}${html}`;
+}
+
+function buildCompactStructuredSnapshot(snapshot: DocumentSnapshot): Record<string, unknown> {
+  const tooLargeForTrajectory = snapshot.content.length > MAX_INLINE_SNAPSHOT_CHARS;
+  return {
+    ...snapshot,
+    content: tooLargeForTrajectory ? '' : snapshot.content,
+    deferredContent: tooLargeForTrajectory,
+    contentChars: snapshot.content.length,
+  };
+}
+
+export function loadHtmlFromDiskOrFallback(htmlPath: string): string {
+  if (fs.existsSync(htmlPath)) {
+    return fs.readFileSync(htmlPath, 'utf8');
+  }
+  return `<!doctype html><html><head><meta charset="utf-8"><title>Amark</title></head><body><p>Amark UI bundle not found at ${htmlPath}. Run <code>pnpm run build:ui</code>.</p></body></html>`;
+}
+
+export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer {
+  const { store, wsBridge, resolveHtml } = options;
+
+  const server = new McpServer(
+    { name: 'amark', version: AMARK_VERSION },
+    { capabilities: { resources: {}, tools: {} } }
+  );
+
+  const refreshHostRoots = async () => {
+    try {
+      const clientCaps = server.server.getClientCapabilities();
+      if (!clientCaps?.roots) return;
+      const res = await server.server.listRoots();
+      const paths: string[] = [];
+      for (const r of res.roots ?? []) {
+        if (r.uri.startsWith('file://')) {
+          try {
+            paths.push(fileURLToPath(r.uri));
+          } catch {
+            // ignore unparseable URI
+          }
+        }
+      }
+      if (paths.length > 0) {
+        store.setHostWorkspaces(paths);
+      }
+    } catch {
+      // Host may not implement roots/list despite capability; silently fall back
+    }
+  };
+
+  server.server.oninitialized = () => {
+    void refreshHostRoots();
+  };
+
+  server.server.setNotificationHandler(RootsListChangedNotificationSchema, async () => {
+    await refreshHostRoots();
+  });
+
+  const wsPort = wsBridge?.getPort() ?? 0;
+  const connectDomains =
+    wsPort > 0 ? [`ws://127.0.0.1:${wsPort}`, `http://127.0.0.1:${wsPort}`] : [];
+
+  server.registerResource(
+    'amark_ui',
+    APP_URI,
+    {
+      title: 'Amark Editor UI',
+      description: 'Side-pane workspace-first WYSIWYG + Source collaborative Markdown editor UI for Antigravity.',
+      mimeType: APP_MIME_TYPE,
+      _meta: {
+        ui: {
+          prefersBorder: false,
+          ...(connectDomains.length > 0 ? { csp: { connectDomains } } : {}),
+        },
+      },
+    },
+    async () => {
+      const rawHtml = resolveHtml();
+      const port = wsBridge?.getPort() ?? 0;
+      const token = wsBridge?.getToken() ?? '';
+      const injected = injectBootConfig(rawHtml, port > 0 ? { wsPort: port, wsToken: token } : {});
+      return {
+        contents: [
+          {
+            uri: APP_URI,
+            mimeType: APP_MIME_TYPE,
+            text: injected,
+            _meta: {
+              ui: {
+                prefersBorder: false,
+                ...(port > 0
+                  ? {
+                      csp: {
+                        connectDomains: [`ws://127.0.0.1:${port}`, `http://127.0.0.1:${port}`],
+                      },
+                    }
+                  : {}),
+              },
+            },
+          },
+        ],
+      };
+    }
+  );
+
+  // 1. Model + Entrypoint tool: amark_open (supports empty {} args for side-pane "+" menu)
+  server.registerTool(
+    'amark_open',
+    {
+      title: 'Open Amark Editor',
+      description:
+        'Open the Amark side-pane collaborative Markdown editor or workspace browser. All arguments are optional; pass {} to open the workspace home or active document.',
+      inputSchema: {
+        filePath: z.string().optional().describe('Optional path to a local Markdown/text file'),
+        workspaceDir: z
+          .string()
+          .optional()
+          .describe('Optional workspace directory path to switch the side-pane browser to'),
+        createIfMissing: z
+          .boolean()
+          .optional()
+          .describe('Create the file on disk if filePath does not exist yet'),
+      },
+      _meta: {
+        ui: { resourceUri: APP_URI },
+        'com.google.antigravity/ui': {
+          entrypoints: [
+            { type: 'aux_pane', title: 'Amark' },
+            { type: 'global', title: 'Amark' },
+          ],
+        },
+      },
+    },
+    async (args) => {
+      try {
+        if (args.workspaceDir) {
+          store.browseDirectory(args.workspaceDir, true);
+        }
+        const snapshot = args.filePath
+          ? store.openFile(args.filePath, { createIfMissing: args.createIfMissing })
+          : store.getSnapshot();
+
+        const summary = snapshot.hasActiveDocument
+          ? [
+              `Opened in Amark: ${snapshot.filePath}`,
+              `Revision: ${snapshot.revision} | Auto-save dirty: ${snapshot.dirty}`,
+              snapshot.pendingProposal
+                ? `Pending AI review proposal: ${snapshot.pendingProposal.id} (${snapshot.pendingProposal.summary})`
+                : null,
+            ]
+              .filter(Boolean)
+              .join('\n')
+          : `Opened Amark Workspace Home: ${snapshot.workspace.activeWorkspace} (${snapshot.workspace.entries.length} entries)`;
+
+        return {
+          content: [{ type: 'text', text: summary }],
+          structuredContent: buildCompactStructuredSnapshot(snapshot),
+        };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: `Failed to open: ${err instanceof Error ? err.message : String(err)}`,
+            },
+          ],
+        };
+      }
+    }
+  );
+
+  // 2. Model tool: amark_read
+  server.registerTool(
+    'amark_read',
+    {
+      title: 'Read Amark Document & Selection',
+      description:
+        'Read the current active document buffer, revision token, active selection, workspace directory, and pending AI review status from Amark.',
+      inputSchema: {
+        filePath: z.string().optional().describe('Optional filePath if reading a cached file'),
+      },
+    },
+    async (args) => {
+      const snapshot = store.getSnapshot(args.filePath);
+      return {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify(
+              {
+                hasActiveDocument: snapshot.hasActiveDocument,
+                docId: snapshot.docId,
+                filePath: snapshot.filePath,
+                title: snapshot.title,
+                revision: snapshot.revision,
+                dirty: snapshot.dirty,
+                externalModified: snapshot.externalModified,
+                selection: snapshot.selection,
+                hasPendingProposal: Boolean(snapshot.pendingProposal),
+                activeWorkspace: snapshot.workspace.activeWorkspace,
+                content: snapshot.content,
+              },
+              null,
+              2
+            ),
+          },
+        ],
+        structuredContent: buildCompactStructuredSnapshot(snapshot),
+      };
+    }
+  );
+
+  // 3. Model tool: amark_edit
+  server.registerTool(
+    'amark_edit',
+    {
+      title: 'Edit Amark Document (Propose or Apply)',
+      description:
+        'Edit the active Amark document with optimistic revision locking. Defaults to delivery="propose" so changes appear as an inline diff review banner in the side pane.',
+      inputSchema: {
+        action: z
+          .enum([
+            'write',
+            'replace_selection',
+            'replace_match',
+            'cjk_format',
+            'cjk_spacing',
+            'cjk_punctuation',
+          ])
+          .describe('Edit action to perform'),
+        filePath: z.string().optional().describe('Optional filePath to open before editing'),
+        expected_revision: z
+          .string()
+          .optional()
+          .describe('Expected revision token from amark_read/amark_open for optimistic concurrency'),
+        content: z.string().optional().describe('New content for write or replace_selection'),
+        search: z.string().optional().describe('Exact substring to locate for replace_match'),
+        replace: z.string().optional().describe('Replacement string for replace_match'),
+        delivery: z
+          .enum(['propose', 'apply'])
+          .optional()
+          .default('propose')
+          .describe('propose = show inline diff review banner; apply = update buffer & save disk immediately'),
+        summary: z.string().optional().describe('Short human-readable summary shown on diff review banner'),
+      },
+      _meta: {
+        ui: { resourceUri: APP_URI },
+      },
+    },
+    async (args) => {
+      const result = store.applyAgentEdit({
+        action: args.action,
+        filePath: args.filePath,
+        expectedRevision: args.expected_revision,
+        content: args.content,
+        search: args.search,
+        replace: args.replace,
+        delivery: args.delivery,
+        summary: args.summary,
+      });
+
+      if (!result.ok) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: `${result.code}: ${result.message}` }],
+          structuredContent: {
+            code: result.code,
+            current_revision: result.current_revision,
+            dirty: result.dirty,
+          },
+        };
+      }
+
+      const { snapshot, mode } = result;
+      const text =
+        mode === 'proposed'
+          ? `Proposed edit (${snapshot.pendingProposal?.summary}) on ${snapshot.filePath} at base ${snapshot.revision}. Waiting for user Accept/Reject in Amark.`
+          : `Applied edit to ${snapshot.filePath}. New revision: ${snapshot.revision}, dirty: ${snapshot.dirty}.`;
+
+      return {
+        content: [{ type: 'text', text }],
+        structuredContent: buildCompactStructuredSnapshot(snapshot),
+      };
+    }
+  );
+
+  // 4. App-only tools (hidden from model; callable only by iframe UI via app.callServerTool)
+  const APP_ONLY_META = { ui: { visibility: ['app'] as ('app' | 'model')[] } };
+
+  server.registerTool(
+    'amark_app_state',
+    {
+      title: 'App State Snapshot',
+      description: 'Internal app-only tool to fetch full DocumentSnapshot.',
+      inputSchema: {
+        filePath: z.string().optional(),
+      },
+      _meta: APP_ONLY_META,
+    },
+    async (args) => {
+      const snapshot = store.getSnapshot(args.filePath);
+      return {
+        content: [{ type: 'text', text: snapshot.revision }],
+        structuredContent: snapshot as unknown as Record<string, unknown>,
+      };
+    }
+  );
+
+  server.registerTool(
+    'amark_app_sync',
+    {
+      title: 'App Sync Buffer',
+      description: 'Internal app-only tool to sync UI edits & selection to server state with auto-save.',
+      inputSchema: {
+        docId: z.string(),
+        content: z.string(),
+        expectedRevision: z.string().optional(),
+        selection: SELECTION_SCHEMA,
+      },
+      _meta: APP_ONLY_META,
+    },
+    async (args) => {
+      const res = store.syncFromUi({
+        docId: args.docId,
+        content: args.content,
+        expectedRevision: args.expectedRevision,
+        selection: args.selection as SelectionInfo | null | undefined,
+      });
+      return {
+        content: [{ type: 'text', text: res.snapshot.revision }],
+        structuredContent: {
+          accepted: res.accepted,
+          conflict: res.conflict,
+          snapshot: res.conflict ? res.snapshot : buildCompactStructuredSnapshot(res.snapshot),
+        },
+      };
+    }
+  );
+
+  server.registerTool(
+    'amark_app_save',
+    {
+      title: 'App Flush Save Document',
+      description: 'Internal app-only tool to flush current buffer to disk immediately.',
+      inputSchema: {
+        docId: z.string().optional(),
+        saveAsPath: z.string().optional(),
+      },
+      _meta: APP_ONLY_META,
+    },
+    async (args) => {
+      try {
+        const snapshot = store.saveDocument(args.docId, args.saveAsPath);
+        return {
+          content: [{ type: 'text', text: `Saved ${snapshot.filePath} (${snapshot.revision})` }],
+          structuredContent: snapshot as unknown as Record<string, unknown>,
+        };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: err instanceof Error ? err.message : String(err) }],
+        };
+      }
+    }
+  );
+
+  server.registerTool(
+    'amark_app_open_file',
+    {
+      title: 'App Open File',
+      description: 'Internal app-only tool to open an existing file.',
+      inputSchema: {
+        filePath: z.string(),
+      },
+      _meta: APP_ONLY_META,
+    },
+    async (args) => {
+      try {
+        const snapshot = store.openFile(args.filePath);
+        return {
+          content: [{ type: 'text', text: snapshot.filePath ?? snapshot.title }],
+          structuredContent: snapshot as unknown as Record<string, unknown>,
+        };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: err instanceof Error ? err.message : String(err) }],
+        };
+      }
+    }
+  );
+
+  server.registerTool(
+    'amark_app_workspace',
+    {
+      title: 'App Workspace Operations',
+      description: 'Internal app-only tool for browsing directories, creating new files, returning to workspace home, and saving copies.',
+      inputSchema: {
+        action: z.enum(['browse_dir', 'create_file', 'close_to_workspace', 'save_copy']),
+        dirPath: z.string().optional(),
+        setAsWorkspace: z.boolean().optional(),
+        fileName: z.string().optional(),
+        initialContent: z.string().optional(),
+        docId: z.string().optional(),
+        targetPath: z.string().optional(),
+      },
+      _meta: APP_ONLY_META,
+    },
+    async (args) => {
+      try {
+        let snapshot: DocumentSnapshot;
+        switch (args.action) {
+          case 'browse_dir':
+            snapshot = store.browseDirectory(args.dirPath, Boolean(args.setAsWorkspace));
+            break;
+          case 'create_file':
+            snapshot = store.createFileInDir({
+              dirPath: args.dirPath,
+              fileName: args.fileName ?? '',
+              initialContent: args.initialContent,
+            });
+            break;
+          case 'close_to_workspace':
+            snapshot = store.closeToWorkspace();
+            break;
+          case 'save_copy':
+            snapshot = store.saveCopy(args.docId, args.targetPath ?? '');
+            break;
+        }
+        return {
+          content: [{ type: 'text', text: snapshot.filePath ?? snapshot.workspace.currentDir }],
+          structuredContent: snapshot as unknown as Record<string, unknown>,
+        };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: err instanceof Error ? err.message : String(err) }],
+        };
+      }
+    }
+  );
+
+  server.registerTool(
+    'amark_app_review',
+    {
+      title: 'App Review Proposal',
+      description: 'Internal app-only tool to accept or reject a pending AI diff proposal.',
+      inputSchema: {
+        docId: z.string(),
+        decision: z.enum(['accept', 'reject']),
+      },
+      _meta: APP_ONLY_META,
+    },
+    async (args) => {
+      const snapshot = store.resolveProposal(args.docId, args.decision);
+      return {
+        content: [{ type: 'text', text: `${args.decision}:${snapshot.revision}` }],
+        structuredContent: snapshot as unknown as Record<string, unknown>,
+      };
+    }
+  );
+
+  return server;
+}
