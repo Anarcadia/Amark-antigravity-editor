@@ -19,13 +19,14 @@ export class AdaptiveEditorTransport {
   private readonly boot: BootConfig;
   private readonly cb: TransportCallbacks;
 
+  private sessionId: string | undefined;
   private ws: WebSocket | null = null;
   private wsReady = false;
   private destroyed = false;
 
-  // Bounded RPC queue (Antigravity enforces <= 4 in-flight serverTools calls; we keep <= 2)
   private inFlightRpc = 0;
   private pendingSyncArgs: {
+    sessionId?: string;
     docId: string;
     content: string;
     expectedRevision?: string;
@@ -33,10 +34,23 @@ export class AdaptiveEditorTransport {
   } | null = null;
   private syncDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
-  constructor(app: App, boot: BootConfig, cb: TransportCallbacks) {
+  constructor(app: App, boot: BootConfig, initialSessionId: string | undefined, cb: TransportCallbacks) {
     this.app = app;
     this.boot = boot;
+    this.sessionId = initialSessionId || boot.defaultSessionId;
     this.cb = cb;
+  }
+
+  getSessionId(): string | undefined {
+    return this.sessionId;
+  }
+
+  bindSession(nextSessionId: string): void {
+    if (!nextSessionId || nextSessionId === this.sessionId) return;
+    this.sessionId = nextSessionId;
+    if (!this.sendWs({ type: 'bind_session', sessionId: nextSessionId })) {
+      void this.fetchStateViaRpc();
+    }
   }
 
   async start(): Promise<void> {
@@ -68,7 +82,10 @@ export class AdaptiveEditorTransport {
 
       let socket: WebSocket;
       try {
-        socket = new WebSocket(`ws://127.0.0.1:${port}/?token=${encodeURIComponent(token)}`);
+        const sidParam = this.sessionId ? `&sessionId=${encodeURIComponent(this.sessionId)}` : '';
+        socket = new WebSocket(
+          `ws://127.0.0.1:${port}/?token=${encodeURIComponent(token)}${sidParam}`
+        );
       } catch {
         finish(false);
         return;
@@ -92,6 +109,9 @@ export class AdaptiveEditorTransport {
           const msg = JSON.parse(String(evt.data)) as WsServerMessage;
           if (msg.type === 'auth_ok') {
             clearTimeout(timeout);
+            if (!this.sessionId && msg.sessionId) {
+              this.sessionId = msg.sessionId;
+            }
             this.wsReady = true;
             this.cb.onTransportKind('ws');
             finish(true);
@@ -104,6 +124,9 @@ export class AdaptiveEditorTransport {
             return;
           }
           if (msg.type === 'state') {
+            if (msg.snapshot.sessionId) {
+              this.sessionId = msg.snapshot.sessionId;
+            }
             this.cb.onSnapshot(msg.snapshot);
             return;
           }
@@ -156,7 +179,8 @@ export class AdaptiveEditorTransport {
     if (this.destroyed) return null;
     this.inFlightRpc += 1;
     try {
-      const result = await this.app.callServerTool({ name, arguments: args });
+      const fullArgs = this.sessionId ? { sessionId: this.sessionId, ...args } : args;
+      const result = await this.app.callServerTool({ name, arguments: fullArgs });
       if (result.isError) {
         const errText = result.content
           ?.map((c) => ('text' in c ? c.text : ''))
@@ -177,12 +201,13 @@ export class AdaptiveEditorTransport {
   }
 
   async fetchStateViaRpc(filePath?: string): Promise<void> {
-    if (this.sendWs({ type: 'get_state' })) return;
+    if (this.sendWs({ type: 'get_state', sessionId: this.sessionId })) return;
     const snap = await this.callAppTool<DocumentSnapshot & Record<string, unknown>>(
       'amark_app_state',
       filePath ? { filePath } : {}
     );
     if (snap && snap.workspace) {
+      if (snap.sessionId) this.sessionId = snap.sessionId;
       this.cb.onSnapshot(snap as unknown as DocumentSnapshot);
     }
   }
@@ -194,7 +219,7 @@ export class AdaptiveEditorTransport {
     selection?: SelectionInfo | null;
   }): void {
     if (!params.docId) return;
-    this.pendingSyncArgs = params;
+    this.pendingSyncArgs = { ...params, sessionId: this.sessionId };
     if (this.syncDebounceTimer) {
       clearTimeout(this.syncDebounceTimer);
     }
@@ -215,6 +240,7 @@ export class AdaptiveEditorTransport {
     if (
       this.sendWs({
         type: 'sync',
+        sessionId: payload.sessionId ?? this.sessionId,
         docId: payload.docId,
         content: payload.content,
         expectedRevision: payload.expectedRevision,
@@ -243,7 +269,7 @@ export class AdaptiveEditorTransport {
 
   async save(docId: string): Promise<void> {
     await this.flushPendingSync();
-    if (this.sendWs({ type: 'save', docId })) return;
+    if (this.sendWs({ type: 'save', sessionId: this.sessionId, docId })) return;
     const snap = await this.callAppTool<DocumentSnapshot & Record<string, unknown>>(
       'amark_app_save',
       { docId }
@@ -253,7 +279,7 @@ export class AdaptiveEditorTransport {
 
   async saveCopy(docId: string, targetPath: string): Promise<void> {
     await this.flushPendingSync();
-    if (this.sendWs({ type: 'save_copy', docId, targetPath })) return;
+    if (this.sendWs({ type: 'save_copy', sessionId: this.sessionId, docId, targetPath })) return;
     const snap = await this.callAppTool<DocumentSnapshot & Record<string, unknown>>(
       'amark_app_workspace',
       { action: 'save_copy', docId, targetPath }
@@ -263,7 +289,7 @@ export class AdaptiveEditorTransport {
 
   async openFile(filePath: string): Promise<void> {
     await this.flushPendingSync();
-    if (this.sendWs({ type: 'open_file', filePath })) return;
+    if (this.sendWs({ type: 'open_file', sessionId: this.sessionId, filePath })) return;
     const snap = await this.callAppTool<DocumentSnapshot & Record<string, unknown>>(
       'amark_app_open_file',
       { filePath }
@@ -271,19 +297,19 @@ export class AdaptiveEditorTransport {
     if (snap && snap.workspace) this.cb.onSnapshot(snap as unknown as DocumentSnapshot);
   }
 
-  async browseDir(dirPath?: string, setAsWorkspace = false): Promise<void> {
+  async browseDir(dirPath?: string): Promise<void> {
     await this.flushPendingSync();
-    if (this.sendWs({ type: 'browse_dir', dirPath, setAsWorkspace })) return;
+    if (this.sendWs({ type: 'browse_dir', sessionId: this.sessionId, dirPath })) return;
     const snap = await this.callAppTool<DocumentSnapshot & Record<string, unknown>>(
       'amark_app_workspace',
-      { action: 'browse_dir', ...(dirPath ? { dirPath } : {}), setAsWorkspace }
+      { action: 'browse_dir', ...(dirPath ? { dirPath } : {}) }
     );
     if (snap && snap.workspace) this.cb.onSnapshot(snap as unknown as DocumentSnapshot);
   }
 
   async createFile(fileName: string, dirPath?: string): Promise<void> {
     await this.flushPendingSync();
-    if (this.sendWs({ type: 'create_file', dirPath, fileName })) return;
+    if (this.sendWs({ type: 'create_file', sessionId: this.sessionId, dirPath, fileName })) return;
     const snap = await this.callAppTool<DocumentSnapshot & Record<string, unknown>>(
       'amark_app_workspace',
       { action: 'create_file', ...(dirPath ? { dirPath } : {}), fileName }
@@ -293,7 +319,7 @@ export class AdaptiveEditorTransport {
 
   async closeToWorkspace(): Promise<void> {
     await this.flushPendingSync();
-    if (this.sendWs({ type: 'close_to_workspace' })) return;
+    if (this.sendWs({ type: 'close_to_workspace', sessionId: this.sessionId })) return;
     const snap = await this.callAppTool<DocumentSnapshot & Record<string, unknown>>(
       'amark_app_workspace',
       { action: 'close_to_workspace' }
@@ -302,7 +328,7 @@ export class AdaptiveEditorTransport {
   }
 
   async reviewProposal(docId: string, decision: 'accept' | 'reject'): Promise<void> {
-    if (this.sendWs({ type: 'review', docId, decision })) return;
+    if (this.sendWs({ type: 'review', sessionId: this.sessionId, docId, decision })) return;
     const snap = await this.callAppTool<DocumentSnapshot & Record<string, unknown>>(
       'amark_app_review',
       { docId, decision }

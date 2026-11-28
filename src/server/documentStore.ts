@@ -15,6 +15,8 @@ import type {
   WorkspaceState,
 } from '../shared/protocol.js';
 
+export const DEFAULT_SESSION_ID = 'default';
+
 export interface DocumentStoreOptions {
   dataDir: string;
   workspaceDir?: string;
@@ -37,15 +39,29 @@ interface InternalDoc {
   pendingProposal: ReviewProposal | null;
 }
 
-interface PersistedState {
+interface SessionView {
+  sessionId: string;
+  workspaceRoot: string;
+  currentDir: string;
   activeDocId: string | null;
-  activeWorkspace?: string;
-  currentDir?: string;
-  userLockedWorkspace?: boolean;
+}
+
+interface PersistedState {
+  lastSessionId?: string;
   recentFiles: string[];
+  sessions?: Record<string, SessionView>;
+}
+
+interface HookSessionRecord {
+  conversationId?: string;
+  workspaceRoot?: string;
+  workspacePaths?: string[];
+  cwd?: string;
+  updatedAt?: string;
 }
 
 export interface AgentEditInput {
+  sessionId?: string;
   action:
     | 'write'
     | 'replace_selection'
@@ -71,6 +87,7 @@ export type AgentEditResult =
         | 'NO_ACTIVE_DOCUMENT'
         | 'EMPTY_SELECTION'
         | 'MATCH_NOT_FOUND'
+        | 'OUTSIDE_WORKSPACE'
         | 'INVALID_ARGS'
         | 'FILE_ERROR';
       message: string;
@@ -78,7 +95,7 @@ export type AgentEditResult =
       dirty: boolean;
     };
 
-const IGNORED_DIRS = new Set(['node_modules', 'dist', '__pycache__', '.git', '.obsidian']);
+const IGNORED_DIRS = new Set(['node_modules', 'dist', 'release', '__pycache__', '.git', '.obsidian']);
 const EDITABLE_EXT_RE = /\.(md|markdown|mdown|mkd|mdx|txt)$/i;
 
 function sha256(text: string): string {
@@ -105,101 +122,279 @@ export function isInternalPluginOrHiddenDir(dirPath: string): boolean {
   return false;
 }
 
+/**
+ * True iff `candidate` is `rootDir` itself or a strict descendant inside `rootDir`.
+ */
+export function isWithinRoot(candidate: string, rootDir: string): boolean {
+  const rel = path.relative(path.resolve(rootDir), path.resolve(candidate));
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
 export class DocumentStore {
   private readonly dataDir: string;
   private readonly draftsDir: string;
+  private readonly sessionsDir: string;
   private readonly statePath: string;
+  private readonly explicitWorkspaceDir?: string;
   private readonly autoSaveDelayMs: number;
-  private readonly docs = new Map<string, InternalDoc>();
-  private readonly autoSaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  private readonly listeners = new Set<(snapshot: DocumentSnapshot) => void>();
 
-  private activeDocId: string | null = null;
-  private activeWorkspace = '';
-  private currentDir = '';
-  private userLockedWorkspace = false;
-  private hostWorkspaces: string[] = [];
+  private readonly docs = new Map<string, InternalDoc>();
+  private readonly sessions = new Map<string, SessionView>();
+  private readonly autoSaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly listeners = new Set<(sessionId: string, snapshot: DocumentSnapshot) => void>();
+
+  private hostRoots: string[] = [];
+  private lastSessionId: string = DEFAULT_SESSION_ID;
   private recentFiles: string[] = [];
+  private sessionsWatcher?: fs.FSWatcher;
 
   constructor(options: DocumentStoreOptions) {
     this.dataDir = path.resolve(options.dataDir);
     this.draftsDir = path.join(this.dataDir, 'drafts');
+    this.sessionsDir = path.join(this.dataDir, 'sessions');
     this.statePath = path.join(this.dataDir, 'state.json');
+    this.explicitWorkspaceDir =
+      options.workspaceDir && !isInternalPluginOrHiddenDir(options.workspaceDir)
+        ? path.resolve(options.workspaceDir)
+        : undefined;
     this.autoSaveDelayMs = options.autoSaveDelayMs ?? 450;
 
     fs.mkdirSync(this.draftsDir, { recursive: true });
-    this.restoreFromDisk(options.workspaceDir, options.initialFilePath);
+    fs.mkdirSync(this.sessionsDir, { recursive: true });
+
+    this.restoreFromDisk(options.initialFilePath);
+    this.startWatchingHookSessions();
   }
 
-  subscribe(fn: (snapshot: DocumentSnapshot) => void): () => void {
+  subscribe(fn: (sessionId: string, snapshot: DocumentSnapshot) => void): () => void {
     this.listeners.add(fn);
     return () => this.listeners.delete(fn);
   }
 
-  private emitChange(): void {
-    const snap = this.getSnapshot();
+  getLastSessionId(): string {
+    return this.lastSessionId;
+  }
+
+  markSessionActive(sessionId?: string): string {
+    const resolvedId = sessionId?.trim() || this.lastSessionId || DEFAULT_SESSION_ID;
+    this.lastSessionId = resolvedId;
+    this.ensureSession(resolvedId);
+    return resolvedId;
+  }
+
+  private emitSessionChange(sessionId: string): void {
+    const snap = this.getSnapshot(sessionId);
     for (const fn of this.listeners) {
       try {
-        fn(snap);
+        fn(sessionId, snap);
       } catch {
-        // Ignore subscriber errors
+        // ignore subscriber errors
       }
     }
   }
 
-  private resolveDefaultWorkspace(explicitWorkspace?: string): string {
-    if (
-      explicitWorkspace &&
-      fs.existsSync(explicitWorkspace) &&
-      fs.statSync(explicitWorkspace).isDirectory() &&
-      !isInternalPluginOrHiddenDir(explicitWorkspace)
-    ) {
-      return path.resolve(explicitWorkspace);
+  private emitDocChange(docId: string): void {
+    const notified = new Set<string>();
+    for (const [sid, s] of this.sessions.entries()) {
+      if (s.activeDocId === docId) {
+        notified.add(sid);
+        this.emitSessionChange(sid);
+      }
+    }
+    if (notified.size === 0) {
+      this.emitSessionChange(this.lastSessionId);
+    }
+  }
+
+  private startWatchingHookSessions(): void {
+    try {
+      this.sessionsWatcher = fs.watch(this.sessionsDir, (_event, filename) => {
+        if (!filename || !filename.endsWith('.json') || filename.endsWith('.tmp')) return;
+        const sid = filename === '_latest.json' ? null : filename.replace(/\.json$/, '');
+        if (sid && this.sessions.has(sid)) {
+          const fromHook = this.readHookWorkspaceForSession(sid);
+          if (fromHook) {
+            this.bindSessionWorkspace(sid, fromHook);
+          }
+        } else if (!sid) {
+          // If default session is still on fallback, align it with _latest.json
+          const def = this.sessions.get(DEFAULT_SESSION_ID);
+          const latestRoot = this.readHookWorkspaceForSession('_latest');
+          if (def && latestRoot && def.workspaceRoot !== latestRoot && !def.activeDocId) {
+            this.bindSessionWorkspace(DEFAULT_SESSION_ID, latestRoot);
+          }
+        }
+      });
+      this.sessionsWatcher.unref?.();
+    } catch {
+      // fs.watch optional
+    }
+  }
+
+  closeWatchers(): void {
+    try {
+      this.sessionsWatcher?.close();
+    } catch {
+      // ignore
+    }
+  }
+
+  private readHookWorkspaceForSession(sessionKey: string): string | null {
+    const file = path.join(this.sessionsDir, `${sessionKey}.json`);
+    if (!fs.existsSync(file)) return null;
+    try {
+      const data = JSON.parse(fs.readFileSync(file, 'utf8')) as HookSessionRecord;
+      const candidate =
+        data.workspaceRoot ||
+        (Array.isArray(data.workspacePaths) ? data.workspacePaths[0] : undefined) ||
+        data.cwd;
+      if (
+        candidate &&
+        !isInternalPluginOrHiddenDir(candidate) &&
+        fs.existsSync(candidate) &&
+        fs.statSync(candidate).isDirectory()
+      ) {
+        return path.resolve(candidate);
+      }
+    } catch {
+      // ignore malformed hook file
+    }
+    return null;
+  }
+
+  recordConversationWorkspace(sessionId: string, workspaceDir: string): void {
+    if (!sessionId || !workspaceDir || isInternalPluginOrHiddenDir(workspaceDir)) return;
+    const resolved = path.resolve(workspaceDir);
+    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) return;
+
+    const payload: HookSessionRecord = {
+      conversationId: sessionId,
+      workspaceRoot: resolved,
+      updatedAt: new Date().toISOString(),
+    };
+    atomicWriteFileSync(
+      path.join(this.sessionsDir, `${sessionId}.json`),
+      JSON.stringify(payload, null, 2)
+    );
+    atomicWriteFileSync(
+      path.join(this.sessionsDir, '_latest.json'),
+      JSON.stringify(payload, null, 2)
+    );
+    this.bindSessionWorkspace(sessionId, resolved);
+  }
+
+  bindSessionWorkspace(sessionId: string, workspaceRoot: string): void {
+    if (isInternalPluginOrHiddenDir(workspaceRoot)) return;
+    const resolvedRoot = path.resolve(workspaceRoot);
+    if (!fs.existsSync(resolvedRoot) || !fs.statSync(resolvedRoot).isDirectory()) return;
+
+    const existing = this.sessions.get(sessionId);
+    if (!existing) {
+      this.sessions.set(sessionId, {
+        sessionId,
+        workspaceRoot: resolvedRoot,
+        currentDir: resolvedRoot,
+        activeDocId: null,
+      });
+      this.persistMeta();
+      this.emitSessionChange(sessionId);
+      return;
     }
 
+    if (existing.workspaceRoot !== resolvedRoot) {
+      existing.workspaceRoot = resolvedRoot;
+      if (!isWithinRoot(existing.currentDir, resolvedRoot)) {
+        existing.currentDir = resolvedRoot;
+      }
+      if (existing.activeDocId) {
+        const doc = this.docs.get(existing.activeDocId);
+        if (!doc || !isWithinRoot(doc.filePath, resolvedRoot)) {
+          existing.activeDocId = null;
+        }
+      }
+      this.persistMeta();
+      this.emitSessionChange(sessionId);
+    }
+  }
+
+  private resolveWorkspaceForSession(sessionId: string): string {
+    // 1. Exact conversation session file written by SessionStart / PreInvocation hook
+    if (sessionId && sessionId !== DEFAULT_SESSION_ID) {
+      const exact = this.readHookWorkspaceForSession(sessionId);
+      if (exact) return exact;
+    }
+
+    // 2. Explicit CLI --workspace or MCP roots/list
+    if (this.explicitWorkspaceDir && fs.existsSync(this.explicitWorkspaceDir)) {
+      return this.explicitWorkspaceDir;
+    }
+    if (this.hostRoots.length > 0 && fs.existsSync(this.hostRoots[0])) {
+      return this.hostRoots[0];
+    }
+
+    // 3. Latest active Antigravity conversation workspace recorded by hook
+    const latest = this.readHookWorkspaceForSession('_latest');
+    if (latest) return latest;
+
+    // 4. Generic safe fallback
     const docsDir = path.join(os.homedir(), 'Documents');
     if (fs.existsSync(docsDir) && fs.statSync(docsDir).isDirectory()) {
       return docsDir;
     }
-
     return os.homedir();
   }
 
-  private computeSuggestedWorkspaces(): string[] {
-    const candidates: string[] = [];
-    const seen = new Set<string>();
-    const add = (p: string) => {
-      if (!p) return;
-      const resolved = path.resolve(p);
-      if (seen.has(resolved) || isInternalPluginOrHiddenDir(resolved)) return;
-      try {
-        if (fs.existsSync(resolved) && fs.statSync(resolved).isDirectory()) {
-          seen.add(resolved);
-          candidates.push(resolved);
-        }
-      } catch {
-        // ignore
+  private ensureSession(sessionId?: string): SessionView {
+    const id = sessionId?.trim() || this.lastSessionId || DEFAULT_SESSION_ID;
+    const hookRoot =
+      id !== DEFAULT_SESSION_ID
+        ? this.readHookWorkspaceForSession(id)
+        : this.explicitWorkspaceDir || this.hostRoots[0] || this.readHookWorkspaceForSession('_latest');
+
+    let session = this.sessions.get(id);
+    if (!session) {
+      const root = hookRoot || this.resolveWorkspaceForSession(id);
+      session = {
+        sessionId: id,
+        workspaceRoot: root,
+        currentDir: root,
+        activeDocId: null,
+      };
+      this.sessions.set(id, session);
+      return session;
+    }
+
+    // Always keep workspaceRoot strictly synced with authoritative conversation root if known
+    if (hookRoot && session.workspaceRoot !== hookRoot) {
+      session.workspaceRoot = hookRoot;
+      if (!isWithinRoot(session.currentDir, hookRoot)) {
+        session.currentDir = hookRoot;
       }
-    };
-
-    for (const hw of this.hostWorkspaces) add(hw);
-    add(this.activeWorkspace);
-
-    const docsDir = path.join(os.homedir(), 'Documents');
-    if (fs.existsSync(docsDir)) {
-      try {
-        const entries = fs.readdirSync(docsDir, { withFileTypes: true });
-        for (const ent of entries) {
-          if (ent.isDirectory() && !ent.name.startsWith('.') && !IGNORED_DIRS.has(ent.name)) {
-            add(path.join(docsDir, ent.name));
-          }
-          if (candidates.length >= 12) break;
+      if (session.activeDocId) {
+        const doc = this.docs.get(session.activeDocId);
+        if (!doc || !isWithinRoot(doc.filePath, hookRoot)) {
+          session.activeDocId = null;
         }
-      } catch {
-        // ignore
       }
     }
-    return candidates.slice(0, 12);
+
+    if (!fs.existsSync(session.currentDir) || !isWithinRoot(session.currentDir, session.workspaceRoot)) {
+      session.currentDir = session.workspaceRoot;
+    }
+    return session;
+  }
+
+  setHostWorkspaces(paths: string[]): void {
+    const valid = paths
+      .map((p) => path.resolve(p))
+      .filter((p) => !isInternalPluginOrHiddenDir(p) && fs.existsSync(p));
+    if (valid.length === 0) return;
+
+    this.hostRoots = Array.from(new Set(valid));
+    const def = this.sessions.get(DEFAULT_SESSION_ID);
+    if (def && !this.readHookWorkspaceForSession(DEFAULT_SESSION_ID)) {
+      this.bindSessionWorkspace(DEFAULT_SESSION_ID, this.hostRoots[0]);
+    }
   }
 
   private listDirectoryEntries(dirPath: string): DirectoryEntry[] {
@@ -244,48 +439,59 @@ export class DocumentStore {
     }
   }
 
-  private buildWorkspaceState(): WorkspaceState {
+  private buildWorkspaceState(session: SessionView): WorkspaceState {
+    const root = session.workspaceRoot;
     const dir =
-      this.currentDir && fs.existsSync(this.currentDir)
-        ? this.currentDir
-        : this.activeWorkspace;
-    const parsedParent = path.dirname(dir);
-    const parentDir = parsedParent && parsedParent !== dir ? parsedParent : null;
+      session.currentDir && fs.existsSync(session.currentDir) && isWithinRoot(session.currentDir, root)
+        ? session.currentDir
+        : root;
+    const rel = path.relative(root, dir);
+    const relativeDir = rel === '' ? '/' : `/${rel.replace(/\\/g, '/')}`;
+
+    // Strict root lock: parentDir is null when already at workspaceRoot (cannot navigate above root!)
+    let parentDir: string | null = null;
+    if (dir !== root) {
+      const candidateParent = path.dirname(dir);
+      if (isWithinRoot(candidateParent, root)) {
+        parentDir = candidateParent;
+      }
+    }
 
     return {
-      activeWorkspace: this.activeWorkspace,
+      workspaceRoot: root,
+      workspaceName: path.basename(root) || root,
       currentDir: dir,
+      relativeDir,
       parentDir,
-      hostWorkspaces: [...this.hostWorkspaces],
-      suggestedWorkspaces: this.computeSuggestedWorkspaces(),
       entries: this.listDirectoryEntries(dir),
     };
   }
 
-  private computeRecentFiles(): string[] {
+  private computeRecentFilesForRoot(workspaceRoot: string): string[] {
     const out: string[] = [];
     const seen = new Set<string>();
     for (const f of this.recentFiles) {
       const resolved = path.resolve(f);
-      if (!seen.has(resolved) && fs.existsSync(resolved)) {
+      if (!seen.has(resolved) && isWithinRoot(resolved, workspaceRoot) && fs.existsSync(resolved)) {
         seen.add(resolved);
         out.push(resolved);
       }
-      if (out.length >= 12) break;
+      if (out.length >= 10) break;
     }
     return out;
   }
 
-  private toSnapshot(doc: InternalDoc | null): DocumentSnapshot {
-    const workspace = this.buildWorkspaceState();
-    const recentFiles = this.computeRecentFiles();
+  private toSnapshot(session: SessionView, doc: InternalDoc | null): DocumentSnapshot {
+    const workspace = this.buildWorkspaceState(session);
+    const recentFiles = this.computeRecentFilesForRoot(session.workspaceRoot);
 
     if (!doc) {
       return {
+        sessionId: session.sessionId,
         hasActiveDocument: false,
         docId: '',
         filePath: null,
-        title: path.basename(workspace.activeWorkspace) || '选择工作区',
+        title: workspace.workspaceName,
         content: '',
         revision: 'rev-0',
         dirty: false,
@@ -301,6 +507,7 @@ export class DocumentStore {
     }
 
     return {
+      sessionId: session.sessionId,
       hasActiveDocument: true,
       docId: doc.docId,
       filePath: doc.filePath,
@@ -320,12 +527,14 @@ export class DocumentStore {
   }
 
   private persistMeta(): void {
+    const sessionsObj: Record<string, SessionView> = {};
+    for (const [k, v] of this.sessions.entries()) {
+      sessionsObj[k] = v;
+    }
     const state: PersistedState = {
-      activeDocId: this.activeDocId,
-      activeWorkspace: this.activeWorkspace,
-      currentDir: this.currentDir,
-      userLockedWorkspace: this.userLockedWorkspace,
-      recentFiles: this.recentFiles.slice(0, 15),
+      lastSessionId: this.lastSessionId,
+      recentFiles: this.recentFiles.slice(0, 30),
+      sessions: sessionsObj,
     };
     atomicWriteFileSync(this.statePath, JSON.stringify(state, null, 2));
   }
@@ -336,7 +545,7 @@ export class DocumentStore {
     this.persistMeta();
   }
 
-  private restoreFromDisk(explicitWorkspace?: string, initialFilePath?: string): void {
+  private restoreFromDisk(initialFilePath?: string): void {
     let savedState: PersistedState | null = null;
     if (fs.existsSync(this.statePath)) {
       try {
@@ -344,8 +553,8 @@ export class DocumentStore {
         if (Array.isArray(savedState.recentFiles)) {
           this.recentFiles = savedState.recentFiles;
         }
-        if (typeof savedState.userLockedWorkspace === 'boolean') {
-          this.userLockedWorkspace = savedState.userLockedWorkspace;
+        if (savedState.lastSessionId) {
+          this.lastSessionId = savedState.lastSessionId;
         }
       } catch {
         // ignore corrupted state
@@ -354,9 +563,7 @@ export class DocumentStore {
 
     if (fs.existsSync(this.draftsDir)) {
       for (const name of fs.readdirSync(this.draftsDir)) {
-        if (!name.endsWith('.json')) continue;
-        // Skip legacy v0.1.0 untitled welcome draft
-        if (name === 'scratch_welcome.json' || name.startsWith('scratch_')) continue;
+        if (!name.endsWith('.json') || name.startsWith('scratch_')) continue;
         try {
           const doc = JSON.parse(
             fs.readFileSync(path.join(this.draftsDir, name), 'utf8')
@@ -379,81 +586,52 @@ export class DocumentStore {
       }
     }
 
-    if (
-      explicitWorkspace &&
-      fs.existsSync(explicitWorkspace) &&
-      fs.statSync(explicitWorkspace).isDirectory() &&
-      !isInternalPluginOrHiddenDir(explicitWorkspace)
-    ) {
-      this.activeWorkspace = path.resolve(explicitWorkspace);
-      this.hostWorkspaces = [this.activeWorkspace];
-    } else if (
-      savedState?.activeWorkspace &&
-      fs.existsSync(savedState.activeWorkspace) &&
-      fs.statSync(savedState.activeWorkspace).isDirectory() &&
-      !isInternalPluginOrHiddenDir(savedState.activeWorkspace)
-    ) {
-      this.activeWorkspace = path.resolve(savedState.activeWorkspace);
-    } else {
-      this.activeWorkspace = this.resolveDefaultWorkspace(explicitWorkspace);
+    if (savedState?.sessions && typeof savedState.sessions === 'object') {
+      for (const [sid, s] of Object.entries(savedState.sessions)) {
+        if (
+          s &&
+          s.workspaceRoot &&
+          !isInternalPluginOrHiddenDir(s.workspaceRoot) &&
+          fs.existsSync(s.workspaceRoot)
+        ) {
+          const validDocId = s.activeDocId && this.docs.has(s.activeDocId) ? s.activeDocId : null;
+          const validDir =
+            s.currentDir && fs.existsSync(s.currentDir) && isWithinRoot(s.currentDir, s.workspaceRoot)
+              ? s.currentDir
+              : s.workspaceRoot;
+          this.sessions.set(sid, {
+            sessionId: sid,
+            workspaceRoot: path.resolve(s.workspaceRoot),
+            currentDir: path.resolve(validDir),
+            activeDocId: validDocId,
+          });
+        }
+      }
     }
 
-    if (
-      savedState?.currentDir &&
-      fs.existsSync(savedState.currentDir) &&
-      fs.statSync(savedState.currentDir).isDirectory() &&
-      !isInternalPluginOrHiddenDir(savedState.currentDir)
-    ) {
-      this.currentDir = path.resolve(savedState.currentDir);
-    } else {
-      this.currentDir = this.activeWorkspace;
-    }
+    this.ensureSession(DEFAULT_SESSION_ID);
 
     if (initialFilePath) {
-      this.openFile(initialFilePath, { createIfMissing: false });
-      return;
+      const resolvedFile = path.resolve(initialFilePath);
+      if (!this.explicitWorkspaceDir) {
+        this.bindSessionWorkspace(DEFAULT_SESSION_ID, path.dirname(resolvedFile));
+      }
+      this.openFile(resolvedFile, { sessionId: DEFAULT_SESSION_ID, createIfMissing: false });
     }
-
-    if (savedState?.activeDocId && this.docs.has(savedState.activeDocId)) {
-      this.activeDocId = savedState.activeDocId;
-    } else {
-      this.activeDocId = null;
-    }
-    this.persistMeta();
   }
 
-  setHostWorkspaces(paths: string[]): void {
-    const valid = paths
-      .map((p) => path.resolve(p))
-      .filter((p) => !isInternalPluginOrHiddenDir(p) && fs.existsSync(p));
-    if (valid.length === 0) return;
-
-    this.hostWorkspaces = Array.from(new Set(valid));
-    // Auto-align default workspace when user hasn't manually pinned another and has no active doc
-    if (!this.userLockedWorkspace && !this.activeDocId) {
-      this.activeWorkspace = this.hostWorkspaces[0];
-      this.currentDir = this.hostWorkspaces[0];
-    }
-    this.persistMeta();
-    this.emitChange();
-  }
-
-  private getActiveDoc(): InternalDoc | null {
-    if (!this.activeDocId) return null;
-    return this.docs.get(this.activeDocId) ?? null;
-  }
-
-  getSnapshot(filePath?: string): DocumentSnapshot {
+  getSnapshot(sessionId?: string, filePath?: string): DocumentSnapshot {
+    const session = this.ensureSession(sessionId);
     if (filePath) {
       const resolved = path.resolve(filePath);
       const doc = this.docs.get(docIdForPath(resolved));
-      if (doc) return this.toSnapshot(doc);
+      if (doc) return this.toSnapshot(session, doc);
     }
-    const active = this.getActiveDoc();
+    const active = session.activeDocId ? (this.docs.get(session.activeDocId) ?? null) : null;
     if (active) {
       this.refreshExternalStatus(active);
     }
-    return this.toSnapshot(active);
+    return this.toSnapshot(session, active);
   }
 
   private refreshExternalStatus(doc: InternalDoc): void {
@@ -480,47 +658,66 @@ export class DocumentStore {
     }
   }
 
-  browseDirectory(dirPath?: string, setAsWorkspace = false): DocumentSnapshot {
-    const target = dirPath ? path.resolve(dirPath) : this.activeWorkspace;
+  /**
+   * Navigate subdirectories STRICTLY within the session's locked workspaceRoot.
+   * Never alters workspaceRoot, and refuses to climb above workspaceRoot.
+   */
+  browseDirectory(dirPath?: string, sessionId?: string): DocumentSnapshot {
+    const session = this.ensureSession(sessionId);
+    const target = dirPath ? path.resolve(dirPath) : session.workspaceRoot;
+    if (!isWithinRoot(target, session.workspaceRoot)) {
+      throw new Error(`目录超出当前会话工作区范围（已锁定在 ${session.workspaceRoot}）`);
+    }
     if (!fs.existsSync(target) || !fs.statSync(target).isDirectory()) {
-      throw new Error(`Directory not found: ${target}`);
+      throw new Error(`目录不存在：${target}`);
     }
-    this.currentDir = target;
-    if (setAsWorkspace) {
-      this.activeWorkspace = target;
-      this.userLockedWorkspace = true;
-    }
+    session.currentDir = target;
     this.persistMeta();
-    this.emitChange();
-    return this.getSnapshot();
+    this.emitSessionChange(session.sessionId);
+    return this.getSnapshot(session.sessionId);
   }
 
-  closeToWorkspace(): DocumentSnapshot {
+  closeToWorkspace(sessionId?: string): DocumentSnapshot {
     this.flushAllDirtyToDisk();
-    const cur = this.getActiveDoc();
-    if (cur) {
-      this.currentDir = path.dirname(cur.filePath);
+    const session = this.ensureSession(sessionId);
+    const cur = session.activeDocId ? (this.docs.get(session.activeDocId) ?? null) : null;
+    if (cur && isWithinRoot(path.dirname(cur.filePath), session.workspaceRoot)) {
+      session.currentDir = path.dirname(cur.filePath);
+    } else {
+      session.currentDir = session.workspaceRoot;
     }
-    this.activeDocId = null;
+    session.activeDocId = null;
     this.persistMeta();
-    this.emitChange();
-    return this.getSnapshot();
+    this.emitSessionChange(session.sessionId);
+    return this.getSnapshot(session.sessionId);
   }
 
-  openFile(filePath: string, opts?: { createIfMissing?: boolean }): DocumentSnapshot {
+  openFile(
+    filePath: string,
+    opts?: { sessionId?: string; createIfMissing?: boolean; allowOutsideWorkspace?: boolean }
+  ): DocumentSnapshot {
     this.flushAllDirtyToDisk();
-    const resolved = path.resolve(filePath);
+    const session = this.ensureSession(opts?.sessionId);
+    const resolved = path.isAbsolute(filePath)
+      ? path.resolve(filePath)
+      : path.resolve(session.currentDir, filePath);
+
+    if (!opts?.allowOutsideWorkspace && !isWithinRoot(resolved, session.workspaceRoot)) {
+      throw new Error(`仅允许打开当前工作区（${session.workspaceRoot}）内的文档`);
+    }
+
     const docId = docIdForPath(resolved);
-
     const existing = this.docs.get(docId);
     if (existing) {
       this.refreshExternalStatus(existing);
-      this.activeDocId = docId;
-      this.currentDir = path.dirname(resolved);
+      session.activeDocId = docId;
+      if (isWithinRoot(path.dirname(resolved), session.workspaceRoot)) {
+        session.currentDir = path.dirname(resolved);
+      }
       this.pushRecent(resolved);
       this.persistMeta();
-      this.emitChange();
-      return this.toSnapshot(existing);
+      this.emitSessionChange(session.sessionId);
+      return this.toSnapshot(session, existing);
     }
 
     let content = '';
@@ -549,26 +746,37 @@ export class DocumentStore {
       pendingProposal: null,
     };
     this.docs.set(docId, doc);
-    this.activeDocId = docId;
-    this.currentDir = path.dirname(resolved);
+    session.activeDocId = docId;
+    if (isWithinRoot(path.dirname(resolved), session.workspaceRoot)) {
+      session.currentDir = path.dirname(resolved);
+    }
     this.pushRecent(resolved);
     this.persistDoc(doc);
-    this.emitChange();
-    return this.toSnapshot(doc);
+    this.emitSessionChange(session.sessionId);
+    return this.toSnapshot(session, doc);
   }
 
   createFileInDir(params: {
+    sessionId?: string;
     dirPath?: string;
     fileName: string;
     initialContent?: string;
   }): DocumentSnapshot {
-    const dir = path.resolve(params.dirPath || this.currentDir || this.activeWorkspace);
+    const session = this.ensureSession(params.sessionId);
+    const dir = path.resolve(params.dirPath || session.currentDir || session.workspaceRoot);
+    if (!isWithinRoot(dir, session.workspaceRoot)) {
+      throw new Error(`新建位置必须在当前工作区（${session.workspaceRoot}）内`);
+    }
+
     const trimmed = params.fileName.trim();
     if (!trimmed) {
       throw new Error('文件名不能为空');
     }
     const cleanName = EDITABLE_EXT_RE.test(trimmed) ? trimmed : `${trimmed}.md`;
     const targetPath = path.resolve(dir, cleanName);
+    if (!isWithinRoot(targetPath, session.workspaceRoot)) {
+      throw new Error(`文件名不能跳出当前工作区根目录（${session.workspaceRoot}）`);
+    }
     if (fs.existsSync(targetPath)) {
       throw new Error(`文件已存在：${cleanName}（为避免误覆盖，请直接点击打开或换一个文件名）`);
     }
@@ -576,12 +784,15 @@ export class DocumentStore {
     const baseTitle = path.basename(cleanName, path.extname(cleanName));
     const content = params.initialContent ?? `# ${baseTitle}\n\n`;
     atomicWriteFileSync(targetPath, content);
-    return this.openFile(targetPath, { createIfMissing: false });
+    return this.openFile(targetPath, { sessionId: session.sessionId, createIfMissing: false });
   }
 
-  saveCopy(docId: string | undefined, targetPathInput: string): DocumentSnapshot {
+  saveCopy(docId: string | undefined, targetPathInput: string, sessionId?: string): DocumentSnapshot {
     this.flushAllDirtyToDisk();
-    const doc = (docId ? this.docs.get(docId) : undefined) ?? this.getActiveDoc();
+    const session = this.ensureSession(sessionId);
+    const doc =
+      (docId ? this.docs.get(docId) : undefined) ??
+      (session.activeDocId ? this.docs.get(session.activeDocId) : undefined);
     if (!doc) {
       throw new Error('No active document to copy');
     }
@@ -592,13 +803,16 @@ export class DocumentStore {
     const baseDir = path.dirname(doc.filePath);
     const resolvedRaw = path.isAbsolute(trimmed) ? trimmed : path.resolve(baseDir, trimmed);
     const resolved = EDITABLE_EXT_RE.test(resolvedRaw) ? resolvedRaw : `${resolvedRaw}.md`;
+    if (!isWithinRoot(resolved, session.workspaceRoot)) {
+      throw new Error(`副本路径必须位于当前工作区（${session.workspaceRoot}）内`);
+    }
 
     atomicWriteFileSync(resolved, doc.content);
-    return this.openFile(resolved, { createIfMissing: false });
+    return this.openFile(resolved, { sessionId: session.sessionId, createIfMissing: false });
   }
 
   private pushRecent(resolved: string): void {
-    this.recentFiles = [resolved, ...this.recentFiles.filter((p) => p !== resolved)].slice(0, 15);
+    this.recentFiles = [resolved, ...this.recentFiles.filter((p) => p !== resolved)].slice(0, 30);
   }
 
   private scheduleAutoSave(doc: InternalDoc): void {
@@ -631,7 +845,7 @@ export class DocumentStore {
     doc.lastSavedAt = new Date().toISOString();
     doc.updatedAt = doc.lastSavedAt;
     this.persistDoc(doc);
-    this.emitChange();
+    this.emitDocChange(docId);
     return true;
   }
 
@@ -649,6 +863,7 @@ export class DocumentStore {
   }
 
   syncFromUi(params: {
+    sessionId?: string;
     docId: string;
     content: string;
     expectedRevision?: string;
@@ -658,12 +873,15 @@ export class DocumentStore {
     conflict: boolean;
     snapshot: DocumentSnapshot;
   } {
-    const doc = this.docs.get(params.docId) ?? this.getActiveDoc();
+    const session = this.ensureSession(params.sessionId);
+    const doc =
+      this.docs.get(params.docId) ??
+      (session.activeDocId ? (this.docs.get(session.activeDocId) ?? null) : null);
     if (!doc) {
       return {
         accepted: false,
         conflict: false,
-        snapshot: this.getSnapshot(),
+        snapshot: this.getSnapshot(session.sessionId),
       };
     }
 
@@ -673,7 +891,7 @@ export class DocumentStore {
         return {
           accepted: false,
           conflict: true,
-          snapshot: this.toSnapshot(doc),
+          snapshot: this.toSnapshot(session, doc),
         };
       }
     }
@@ -696,33 +914,41 @@ export class DocumentStore {
     }
     this.persistDoc(doc);
     if (changed) {
-      this.emitChange();
+      this.emitDocChange(doc.docId);
     }
     return {
       accepted: true,
       conflict: false,
-      snapshot: this.toSnapshot(doc),
+      snapshot: this.toSnapshot(session, doc),
     };
   }
 
-  saveDocument(docId?: string, saveAsPath?: string): DocumentSnapshot {
+  saveDocument(docId?: string, saveAsPath?: string, sessionId?: string): DocumentSnapshot {
+    const session = this.ensureSession(sessionId);
     if (saveAsPath) {
-      return this.saveCopy(docId, saveAsPath);
+      return this.saveCopy(docId, saveAsPath, session.sessionId);
     }
-    const doc = (docId ? this.docs.get(docId) : undefined) ?? this.getActiveDoc();
+    const doc =
+      (docId ? this.docs.get(docId) : undefined) ??
+      (session.activeDocId ? this.docs.get(session.activeDocId) : undefined);
     if (!doc) {
       throw new Error('No active document to save');
     }
     this.flushDocToDisk(doc.docId);
-    return this.toSnapshot(doc);
+    return this.toSnapshot(session, doc);
   }
 
   applyAgentEdit(input: AgentEditInput): AgentEditResult {
+    const session = this.ensureSession(input.sessionId);
     if (input.filePath) {
       try {
-        this.openFile(input.filePath, { createIfMissing: false });
+        this.openFile(input.filePath, {
+          sessionId: session.sessionId,
+          createIfMissing: false,
+          allowOutsideWorkspace: true,
+        });
       } catch (err) {
-        const active = this.getActiveDoc();
+        const active = session.activeDocId ? this.docs.get(session.activeDocId) : undefined;
         return {
           ok: false,
           code: 'FILE_ERROR',
@@ -733,7 +959,7 @@ export class DocumentStore {
       }
     }
 
-    const doc = this.getActiveDoc();
+    const doc = session.activeDocId ? (this.docs.get(session.activeDocId) ?? null) : null;
     if (!doc) {
       return {
         ok: false,
@@ -844,8 +1070,8 @@ export class DocumentStore {
         createdAt: new Date().toISOString(),
       };
       this.persistDoc(doc);
-      this.emitChange();
-      return { ok: true, snapshot: this.toSnapshot(doc), mode: 'proposed' };
+      this.emitDocChange(doc.docId);
+      return { ok: true, snapshot: this.toSnapshot(session, doc), mode: 'proposed' };
     }
 
     doc.content = nextContent;
@@ -853,14 +1079,17 @@ export class DocumentStore {
     doc.pendingProposal = null;
     doc.dirty = true;
     this.flushDocToDisk(doc.docId);
-    return { ok: true, snapshot: this.toSnapshot(doc), mode: 'applied' };
+    return { ok: true, snapshot: this.toSnapshot(session, doc), mode: 'applied' };
   }
 
-  resolveProposal(docId: string, decision: 'accept' | 'reject'): DocumentSnapshot {
-    const doc = this.docs.get(docId) ?? this.getActiveDoc();
-    if (!doc) return this.getSnapshot();
+  resolveProposal(docId: string, decision: 'accept' | 'reject', sessionId?: string): DocumentSnapshot {
+    const session = this.ensureSession(sessionId);
+    const doc =
+      this.docs.get(docId) ??
+      (session.activeDocId ? (this.docs.get(session.activeDocId) ?? null) : null);
+    if (!doc) return this.getSnapshot(session.sessionId);
     if (!doc.pendingProposal) {
-      return this.toSnapshot(doc);
+      return this.toSnapshot(session, doc);
     }
 
     if (decision === 'accept') {
@@ -869,12 +1098,12 @@ export class DocumentStore {
       doc.pendingProposal = null;
       doc.dirty = true;
       this.flushDocToDisk(doc.docId);
-      return this.toSnapshot(doc);
+      return this.toSnapshot(session, doc);
     }
 
     doc.pendingProposal = null;
     this.persistDoc(doc);
-    this.emitChange();
-    return this.toSnapshot(doc);
+    this.emitDocChange(doc.docId);
+    return this.toSnapshot(session, doc);
   }
 }

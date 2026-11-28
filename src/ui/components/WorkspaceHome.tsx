@@ -6,7 +6,7 @@ import {
   FilePlus2,
   FileText,
   Folder,
-  FolderKanban,
+  Lock,
   Search,
   Wifi,
   Link2,
@@ -17,14 +17,9 @@ interface WorkspaceHomeProps {
   workspace: WorkspaceState;
   recentFiles: string[];
   transportKind: TransportKind;
-  onBrowseDir: (dirPath?: string, setAsWorkspace?: boolean) => void;
+  onBrowseDir: (dirPath?: string) => void;
   onOpenFile: (filePath: string) => void;
   onCreateFile: (fileName: string, dirPath?: string) => void;
-}
-
-function baseName(p: string): string {
-  const parts = p.split('/').filter(Boolean);
-  return parts[parts.length - 1] || p;
 }
 
 export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
@@ -37,17 +32,12 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
 }) => {
   const [newFileName, setNewFileName] = useState('');
   const [filterText, setFilterText] = useState('');
-  const [customDirOpen, setCustomDirOpen] = useState(false);
-  const [customDirInput, setCustomDirInput] = useState('');
 
   const filteredEntries = useMemo(() => {
     const q = filterText.trim().toLowerCase();
     if (!q) return workspace.entries;
     return workspace.entries.filter((e) => e.name.toLowerCase().includes(q));
   }, [workspace.entries, filterText]);
-
-  const currentFolderName = baseName(workspace.currentDir);
-  const isHostWorkspace = workspace.hostWorkspaces.includes(workspace.activeWorkspace);
 
   const handleCreateSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -57,26 +47,23 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
     setNewFileName('');
   };
 
-  const handleCustomDirSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const dir = customDirInput.trim();
-    if (!dir) return;
-    onBrowseDir(dir, true);
-    setCustomDirInput('');
-    setCustomDirOpen(false);
-  };
+  const relDisplay =
+    workspace.relativeDir === '/'
+      ? workspace.workspaceName
+      : `${workspace.workspaceName}${workspace.relativeDir}`;
 
   return (
     <div className="vmark-home">
+      {/* Locked Session Workspace Header */}
       <div className="vmark-home-header">
-        <div>
+        <div style={{ minWidth: 0 }}>
           <div className="vmark-home-title">
-            <FolderKanban size={16} />
-            <span>Amark 工作区</span>
-            {isHostWorkspace && <span className="vmark-pill-tag">当前 Antigravity 工作区</span>}
+            <Lock size={13} style={{ opacity: 0.7 }} />
+            <span>{workspace.workspaceName}</span>
+            <span className="vmark-pill-tag">当前会话工作区</span>
           </div>
-          <div className="vmark-home-sub" title={workspace.activeWorkspace}>
-            {workspace.activeWorkspace}
+          <div className="vmark-home-sub" title={workspace.workspaceRoot}>
+            {workspace.workspaceRoot}
           </div>
         </div>
         <span className="vmark-badge" title={`同步通道：${transportKind}`}>
@@ -85,58 +72,11 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
         </span>
       </div>
 
-      {/* Workspace Quick Switcher */}
-      <div className="vmark-home-section">
-        <div className="vmark-section-head">
-          <span>切换工作区</span>
-          <button
-            type="button"
-            className="vmark-link-btn"
-            onClick={() => setCustomDirOpen((v) => !v)}
-          >
-            {customDirOpen ? '收起路径输入' : '输入其他目录…'}
-          </button>
-        </div>
-
-        <div className="vmark-recent-list">
-          {workspace.suggestedWorkspaces.map((wsPath) => {
-            const active = wsPath === workspace.activeWorkspace;
-            const isHost = workspace.hostWorkspaces.includes(wsPath);
-            return (
-              <button
-                key={wsPath}
-                type="button"
-                className={`vmark-ws-chip ${active ? 'active' : ''}`}
-                title={wsPath}
-                onClick={() => onBrowseDir(wsPath, true)}
-              >
-                <span>{baseName(wsPath)}</span>
-                {isHost && <span className="vmark-ws-host-dot" title="Antigravity 宿主工作区" />}
-              </button>
-            );
-          })}
-        </div>
-
-        {customDirOpen && (
-          <form className="vmark-file-input-row" style={{ marginTop: 6 }} onSubmit={handleCustomDirSubmit}>
-            <input
-              className="vmark-input"
-              placeholder="输入本地工作区绝对路径，如 /Users/.../Writing"
-              value={customDirInput}
-              onChange={(e) => setCustomDirInput(e.target.value)}
-            />
-            <button type="submit" className="vmark-btn vmark-btn-primary">
-              切换
-            </button>
-          </form>
-        )}
-      </div>
-
-      {/* New Document in Current Directory */}
+      {/* Create New Document Inside Current Subdirectory */}
       <form className="vmark-create-box" onSubmit={handleCreateSubmit}>
         <input
           className="vmark-input"
-          placeholder={`在 ${currentFolderName}/ 下新建文档，如 笔记.md（自动实时保存）`}
+          placeholder={`在 ${relDisplay}/ 下新建文档，如 笔记.md`}
           value={newFileName}
           onChange={(e) => setNewFileName(e.target.value)}
         />
@@ -146,46 +86,51 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
         </button>
       </form>
 
-      {/* Recent Files */}
+      {/* Recent Files Within Locked Workspace */}
       {recentFiles.length > 0 && (
         <div className="vmark-home-section">
           <div className="vmark-section-head">
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
               <Clock size={12} />
-              <span>最近打开</span>
+              <span>本工作区最近打开</span>
             </span>
           </div>
           <div className="vmark-recent-list">
-            {recentFiles.slice(0, 6).map((f) => (
-              <button
-                key={f}
-                type="button"
-                className="vmark-recent-chip"
-                title={f}
-                onClick={() => onOpenFile(f)}
-              >
-                {f.split('/').slice(-2).join('/')}
-              </button>
-            ))}
+            {recentFiles.slice(0, 6).map((f) => {
+              const rel = f.startsWith(workspace.workspaceRoot + '/')
+                ? f.slice(workspace.workspaceRoot.length + 1)
+                : f.split('/').slice(-2).join('/');
+              return (
+                <button
+                  key={f}
+                  type="button"
+                  className="vmark-recent-chip"
+                  title={f}
+                  onClick={() => onOpenFile(f)}
+                >
+                  {rel}
+                </button>
+              );
+            })}
           </div>
         </div>
       )}
 
-      {/* Directory Browser */}
+      {/* Workspace-Scoped Directory Browser */}
       <div className="vmark-dir-browser">
         <div className="vmark-dir-bar">
           <div className="vmark-dir-crumb" title={workspace.currentDir}>
-            {workspace.parentDir && (
+            {workspace.parentDir !== null && (
               <button
                 type="button"
                 className="vmark-btn"
-                title={`返回上级 (${workspace.parentDir})`}
-                onClick={() => onBrowseDir(workspace.parentDir!, false)}
+                title={`返回上一级 (${workspace.parentDir})`}
+                onClick={() => onBrowseDir(workspace.parentDir!)}
               >
                 <ArrowUp size={12} />
               </button>
             )}
-            <span className="vmark-dir-path">{workspace.currentDir}</span>
+            <span className="vmark-dir-path">{relDisplay}</span>
           </div>
           <div className="vmark-search-wrap">
             <Search size={12} />
@@ -201,7 +146,7 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
         <div className="vmark-entry-list">
           {filteredEntries.length === 0 ? (
             <div className="vmark-empty-dir">
-              当前目录暂无匹配的 Markdown 文档或子文件夹，可在上方直接输入文件名新建。
+              当前目录暂无匹配的 Markdown 文档或子文件夹，可在上方输入文件名直接新建。
             </div>
           ) : (
             filteredEntries.map((entry) => (
@@ -211,7 +156,7 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
                 className="vmark-entry-row"
                 onClick={() => {
                   if (entry.kind === 'directory') {
-                    onBrowseDir(entry.path, false);
+                    onBrowseDir(entry.path);
                   } else {
                     onOpenFile(entry.path);
                   }
@@ -229,7 +174,9 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
                   {entry.kind === 'directory' ? (
                     <ChevronRight size={13} />
                   ) : entry.size !== undefined ? (
-                    <span>{entry.size < 1024 ? `${entry.size} B` : `${Math.round(entry.size / 1024)} KB`}</span>
+                    <span>
+                      {entry.size < 1024 ? `${entry.size} B` : `${Math.round(entry.size / 1024)} KB`}
+                    </span>
                   ) : null}
                 </span>
               </button>

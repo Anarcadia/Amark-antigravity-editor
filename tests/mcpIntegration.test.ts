@@ -81,11 +81,11 @@ describe('Amark MCP + WS v0.3.0-beta.1 integration', () => {
     expect(openHome.isError).toBeFalsy();
     const homeSc = openHome.structuredContent as {
       hasActiveDocument: boolean;
-      workspace: { activeWorkspace: string; hostWorkspaces: string[] };
+      workspace: { workspaceRoot: string; parentDir: string | null };
     };
     expect(homeSc.hasActiveDocument).toBe(false);
-    expect(homeSc.workspace.activeWorkspace).toBe(path.resolve(hostWs));
-    expect(homeSc.workspace.hostWorkspaces).toContain(path.resolve(hostWs));
+    expect(homeSc.workspace.workspaceRoot).toBe(path.resolve(hostWs));
+    expect(homeSc.workspace.parentDir).toBeNull();
 
     // 3. Create new document in workspace via app-only amark_app_workspace
     const createRes = await client.callTool({

@@ -2,6 +2,13 @@
 
 All notable changes to **Amark** (`Amark-antigravity-editor`) are documented in this file.
 
+## [0.3.0-beta.2] - 2026-11-28
+
+### Changed
+- **Session-Locked Immutable Workspace Root**:
+  - Each Antigravity conversation session now binds to its own workspace root (via `SessionStart`/`PreInvocation` plugin hooks + `antigravity.google/conversation_id` MCP request metadata).
+  - Removed manual workspace-switching UI controls from the home view: the conversation's workspace root is fixed and read-only, while the directory browser strictly navigates subdirectories inside that workspace root to open or create Markdown documents.
+
 ## [0.3.0-beta.1] - 2026-11-28
 
 ### Added

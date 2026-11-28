@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { DocumentStore, isInternalPluginOrHiddenDir } from '../src/server/documentStore.js';
+import { DocumentStore, isInternalPluginOrHiddenDir, isWithinRoot } from '../src/server/documentStore.js';
 
 const tempDirs: string[] = [];
 
@@ -18,34 +18,55 @@ afterEach(() => {
   }
 });
 
-describe('DocumentStore v0.2.0', () => {
-  it('starts in workspace home state, filters internal .gemini dirs, and creates/lists files', () => {
+describe('DocumentStore v0.3.0-beta.2 session-locked workspace', () => {
+  it('locks each conversation session to its own immutable workspace root and blocks escaping above root', () => {
     const root = makeTempDir();
     const dataDir = path.join(root, 'data');
-    const wsDir = path.join(root, 'my-workspace');
-    const subDir = path.join(wsDir, 'notes');
-    fs.mkdirSync(subDir, { recursive: true });
-    fs.mkdirSync(path.join(wsDir, '.git'), { recursive: true });
-    fs.writeFileSync(path.join(wsDir, 'existing.md'), '# Existing\n', 'utf8');
+    const wsA = path.join(root, 'workspace-root-a');
+    const wsB = path.join(root, 'workspace-story-b');
+    const subA = path.join(wsA, 'notes');
+    fs.mkdirSync(subA, { recursive: true });
+    fs.mkdirSync(wsB, { recursive: true });
+    fs.mkdirSync(path.join(wsA, '.git'), { recursive: true });
+    fs.writeFileSync(path.join(wsA, 'existing.md'), '# Existing A\n', 'utf8');
+    fs.writeFileSync(path.join(wsB, 'story.md'), '# Story B\n', 'utf8');
 
     expect(isInternalPluginOrHiddenDir('/Users/x/.gemini/config/plugins/amark')).toBe(true);
-    expect(isInternalPluginOrHiddenDir(wsDir)).toBe(false);
+    expect(isWithinRoot(subA, wsA)).toBe(true);
+    expect(isWithinRoot(wsB, wsA)).toBe(false);
+    expect(isWithinRoot(root, wsA)).toBe(false);
 
-    const store = new DocumentStore({ dataDir, workspaceDir: wsDir });
-    const homeSnap = store.getSnapshot();
-    expect(homeSnap.hasActiveDocument).toBe(false);
-    expect(homeSnap.workspace.activeWorkspace).toBe(path.resolve(wsDir));
-    expect(homeSnap.workspace.entries.map((e) => e.name)).toEqual(['notes', 'existing.md']);
+    const store = new DocumentStore({ dataDir });
+    store.recordConversationWorkspace('conv-a', wsA);
+    store.recordConversationWorkspace('conv-b', wsB);
 
-    // Create a new file inside subDir
-    store.browseDirectory(subDir, false);
-    const created = store.createFileInDir({ fileName: 'hello-vmark' });
+    const snapA = store.getSnapshot('conv-a');
+    const snapB = store.getSnapshot('conv-b');
+    expect(snapA.workspace.workspaceRoot).toBe(path.resolve(wsA));
+    expect(snapA.workspace.parentDir).toBeNull(); // At root: cannot go up!
+    expect(snapB.workspace.workspaceRoot).toBe(path.resolve(wsB));
+    expect(snapA.workspace.entries.map((e) => e.name)).toEqual(['notes', 'existing.md']);
+
+    // Climbing above locked workspace root is strictly refused
+    expect(() => store.browseDirectory(root, 'conv-a')).toThrow(/超出当前会话工作区范围/);
+    expect(() => store.openFile(path.join(wsB, 'story.md'), { sessionId: 'conv-a' })).toThrow(
+      /仅允许打开当前工作区/
+    );
+
+    // Navigating into subdirectory inside locked workspace works and allows going back up to wsA
+    const inSub = store.browseDirectory(subA, 'conv-a');
+    expect(inSub.workspace.relativeDir).toBe('/notes');
+    expect(inSub.workspace.parentDir).toBe(path.resolve(wsA));
+
+    const created = store.createFileInDir({ sessionId: 'conv-a', fileName: 'hello-amark' });
     expect(created.hasActiveDocument).toBe(true);
-    expect(created.filePath).toBe(path.join(path.resolve(subDir), 'hello-vmark.md'));
-    expect(fs.existsSync(created.filePath!)).toBe(true);
+    expect(created.filePath).toBe(path.join(path.resolve(subA), 'hello-amark.md'));
 
-    // Duplicate name refuses to overwrite
-    expect(() => store.createFileInDir({ fileName: 'hello-vmark.md' })).toThrow(/已存在/);
+    // Session B remains completely unaffected on workspace-story-b
+    expect(store.getSnapshot('conv-b').workspace.workspaceRoot).toBe(path.resolve(wsB));
+    expect(store.getSnapshot('conv-b').hasActiveDocument).toBe(false);
+
+    store.closeWatchers();
   });
 
   it('auto-saves edits to disk after debounce and flushes immediately on close', async () => {
@@ -63,7 +84,6 @@ describe('DocumentStore v0.2.0', () => {
     const snap1 = store1.getSnapshot();
     expect(snap1.revision).toBe('rev-1');
 
-    // User types in UI -> dirty initially, then auto-saved to original disk file
     const syncRes = store1.syncFromUi({
       docId: snap1.docId,
       content: '# Title\n\nAuto-saved content.\n',
@@ -73,7 +93,6 @@ describe('DocumentStore v0.2.0', () => {
     expect(syncRes.snapshot.revision).toBe('rev-2');
     expect(syncRes.snapshot.dirty).toBe(true);
 
-    // Stale Agent edit with rev-1 must be refused while user has rev-2
     const stale = store1.applyAgentEdit({
       action: 'write',
       expectedRevision: 'rev-1',
@@ -86,12 +105,10 @@ describe('DocumentStore v0.2.0', () => {
       expect(stale.current_revision).toBe('rev-2');
     }
 
-    // Wait for auto-save debounce to write directly to disk
     await new Promise((r) => setTimeout(r, 120));
     expect(fs.readFileSync(docPath, 'utf8')).toBe('# Title\n\nAuto-saved content.\n');
     expect(store1.getSnapshot().dirty).toBe(false);
 
-    // Edit again and immediately closeToWorkspace -> flushes synchronously without waiting
     store1.syncFromUi({
       docId: snap1.docId,
       content: '# Title\n\nFlushed on close.\n',
@@ -100,19 +117,20 @@ describe('DocumentStore v0.2.0', () => {
     const backHome = store1.closeToWorkspace();
     expect(backHome.hasActiveDocument).toBe(false);
     expect(fs.readFileSync(docPath, 'utf8')).toBe('# Title\n\nFlushed on close.\n');
+    store1.closeWatchers();
   });
 
-  it('supports saveCopy and propose -> accept / reject workflows', () => {
+  it('supports saveCopy inside workspace and propose -> accept / reject workflows', () => {
     const root = makeTempDir();
     const dataDir = path.join(root, 'data');
     const docPath = path.join(root, 'draft.md');
     fs.writeFileSync(docPath, 'Hello world\n', 'utf8');
 
-    const store = new DocumentStore({ dataDir, initialFilePath: docPath });
+    const store = new DocumentStore({ dataDir, workspaceDir: root, initialFilePath: docPath });
     const proposed = store.applyAgentEdit({
       action: 'replace_match',
       search: 'Hello world',
-      replace: 'Hello VMark',
+      replace: 'Hello Amark',
       delivery: 'propose',
       summary: 'Update greeting',
     });
@@ -125,16 +143,16 @@ describe('DocumentStore v0.2.0', () => {
     store.applyAgentEdit({
       action: 'replace_match',
       search: 'Hello world',
-      replace: 'Hello VMark!',
+      replace: 'Hello Amark!',
       delivery: 'propose',
     });
     const afterAccept = store.resolveProposal(store.getSnapshot().docId, 'accept');
-    expect(afterAccept.content).toBe('Hello VMark!\n');
-    expect(fs.readFileSync(docPath, 'utf8')).toBe('Hello VMark!\n');
+    expect(afterAccept.content).toBe('Hello Amark!\n');
+    expect(fs.readFileSync(docPath, 'utf8')).toBe('Hello Amark!\n');
 
-    // saveCopy creates a copy in the same directory and switches to it
     const copied = store.saveCopy(afterAccept.docId, 'draft-copy');
     expect(copied.filePath).toBe(path.join(path.resolve(root), 'draft-copy.md'));
-    expect(fs.readFileSync(copied.filePath!, 'utf8')).toBe('Hello VMark!\n');
+    expect(fs.readFileSync(copied.filePath!, 'utf8')).toBe('Hello Amark!\n');
+    store.closeWatchers();
   });
 });

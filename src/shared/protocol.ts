@@ -25,15 +25,16 @@ export interface DirectoryEntry {
 }
 
 export interface WorkspaceState {
-  activeWorkspace: string;
+  workspaceRoot: string;
+  workspaceName: string;
   currentDir: string;
+  relativeDir: string;
   parentDir: string | null;
-  hostWorkspaces: string[];
-  suggestedWorkspaces: string[];
   entries: DirectoryEntry[];
 }
 
 export interface DocumentSnapshot {
+  sessionId: string;
   hasActiveDocument: boolean;
   docId: string;
   filePath: string | null;
@@ -54,38 +55,42 @@ export interface DocumentSnapshot {
 export interface BootConfig {
   wsPort?: number;
   wsToken?: string;
+  defaultSessionId?: string;
 }
 
 export type TransportKind = 'ws' | 'rpc' | 'connecting';
 
 export type WsClientMessage =
-  | { type: 'auth'; token: string }
-  | { type: 'get_state' }
+  | { type: 'auth'; token: string; sessionId?: string }
+  | { type: 'bind_session'; sessionId: string }
+  | { type: 'get_state'; sessionId?: string }
   | {
       type: 'sync';
       requestId?: string;
+      sessionId?: string;
       docId: string;
       content: string;
       expectedRevision?: string;
       selection?: SelectionInfo | null;
     }
-  | { type: 'save'; requestId?: string; docId: string; saveAsPath?: string }
-  | { type: 'save_copy'; requestId?: string; docId?: string; targetPath: string }
-  | { type: 'open_file'; requestId?: string; filePath: string }
-  | { type: 'browse_dir'; requestId?: string; dirPath?: string; setAsWorkspace?: boolean }
+  | { type: 'save'; requestId?: string; sessionId?: string; docId: string; saveAsPath?: string }
+  | { type: 'save_copy'; requestId?: string; sessionId?: string; docId?: string; targetPath: string }
+  | { type: 'open_file'; requestId?: string; sessionId?: string; filePath: string }
+  | { type: 'browse_dir'; requestId?: string; sessionId?: string; dirPath?: string }
   | {
       type: 'create_file';
       requestId?: string;
+      sessionId?: string;
       dirPath?: string;
       fileName: string;
       initialContent?: string;
     }
-  | { type: 'close_to_workspace'; requestId?: string }
-  | { type: 'review'; requestId?: string; docId: string; decision: 'accept' | 'reject' }
+  | { type: 'close_to_workspace'; requestId?: string; sessionId?: string }
+  | { type: 'review'; requestId?: string; sessionId?: string; docId: string; decision: 'accept' | 'reject' }
   | { type: 'ping' };
 
 export type WsServerMessage =
-  | { type: 'auth_ok' }
+  | { type: 'auth_ok'; sessionId: string }
   | { type: 'auth_error'; message: string }
   | { type: 'state'; snapshot: DocumentSnapshot }
   | {

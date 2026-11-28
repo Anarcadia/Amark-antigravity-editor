@@ -118,42 +118,42 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             <button
               type="button"
               className="vmark-btn"
-              title="更多操作（CJK 排版、另存为副本、切换工作区）"
-              aria-expanded={menuOpen}
-              onClick={() => setMenuOpen((v) => !v)}
-            >
-              <MoreHorizontal size={14} />
-            </button>
+            title="更多操作（CJK 排版、另存为副本、返回目录）"
+            aria-expanded={menuOpen}
+            onClick={() => setMenuOpen((v) => !v)}
+          >
+            <MoreHorizontal size={14} />
+          </button>
 
-            {menuOpen && (
-              <div className="vmark-dropdown">
-                <button
-                  type="button"
-                  className="vmark-dropdown-item"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onFormatCjk();
-                  }}
-                >
-                  <Sparkles size={13} />
-                  <span>CJK 全文排版</span>
-                  <span className="vmark-dropdown-kbd">⌥⇧F</span>
-                </button>
-                <button type="button" className="vmark-dropdown-item" onClick={handleOpenSaveCopy}>
-                  <CopyPlus size={13} />
-                  <span>另存为副本…</span>
-                </button>
-                <button
-                  type="button"
-                  className="vmark-dropdown-item"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onBackToWorkspace();
-                  }}
-                >
-                  <FolderOpen size={13} />
-                  <span>切换工作区 / 打开文档</span>
-                </button>
+          {menuOpen && (
+            <div className="vmark-dropdown">
+              <button
+                type="button"
+                className="vmark-dropdown-item"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onFormatCjk();
+                }}
+              >
+                <Sparkles size={13} />
+                <span>CJK 全文排版</span>
+                <span className="vmark-dropdown-kbd">⌥⇧F</span>
+              </button>
+              <button type="button" className="vmark-dropdown-item" onClick={handleOpenSaveCopy}>
+                <CopyPlus size={13} />
+                <span>另存为副本…</span>
+              </button>
+              <button
+                type="button"
+                className="vmark-dropdown-item"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onBackToWorkspace();
+                }}
+              >
+                <FolderOpen size={13} />
+                <span>返回目录 / 打开文档</span>
+              </button>
                 <div className="vmark-dropdown-sep" />
                 <div className="vmark-dropdown-meta">
                   通道：{transportKind === 'ws' ? '⚡ Live WS' : '🔗 Native RPC'} · {revision}

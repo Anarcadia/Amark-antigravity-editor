@@ -9,7 +9,7 @@ import type { BootConfig, DocumentSnapshot, SelectionInfo } from '../shared/prot
 
 export const APP_URI = 'ui://amark/app.html';
 export const APP_MIME_TYPE = 'text/html;profile=mcp-app';
-export const AMARK_VERSION = '0.3.0-beta.1';
+export const AMARK_VERSION = '0.3.0-beta.2';
 
 const MAX_INLINE_SNAPSHOT_CHARS = 200_000;
 
@@ -29,6 +29,17 @@ const SELECTION_SCHEMA = z
   })
   .nullable()
   .optional();
+
+function extractSessionId(extra: unknown, explicitSessionId?: string): string | undefined {
+  if (explicitSessionId && explicitSessionId.trim()) {
+    return explicitSessionId.trim();
+  }
+  const meta = (extra as { _meta?: Record<string, unknown> } | undefined)?._meta;
+  const cid =
+    meta?.['antigravity.google/conversation_id'] ??
+    meta?.['antigravity.google/root_conversation_id'];
+  return typeof cid === 'string' && cid.trim() ? cid.trim() : undefined;
+}
 
 function injectBootConfig(html: string, config: BootConfig): string {
   const safeJson = JSON.stringify(config).replace(/</g, '\\u003c');
@@ -104,7 +115,8 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
     APP_URI,
     {
       title: 'Amark Editor UI',
-      description: 'Side-pane workspace-first WYSIWYG + Source collaborative Markdown editor UI for Antigravity.',
+      description:
+        'Side-pane session-locked workspace WYSIWYG + Source collaborative Markdown editor UI for Antigravity.',
       mimeType: APP_MIME_TYPE,
       _meta: {
         ui: {
@@ -117,7 +129,11 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
       const rawHtml = resolveHtml();
       const port = wsBridge?.getPort() ?? 0;
       const token = wsBridge?.getToken() ?? '';
-      const injected = injectBootConfig(rawHtml, port > 0 ? { wsPort: port, wsToken: token } : {});
+      const defaultSessionId = store.getLastSessionId();
+      const injected = injectBootConfig(
+        rawHtml,
+        port > 0 ? { wsPort: port, wsToken: token, defaultSessionId } : { defaultSessionId }
+      );
       return {
         contents: [
           {
@@ -148,13 +164,13 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
     {
       title: 'Open Amark Editor',
       description:
-        'Open the Amark side-pane collaborative Markdown editor or workspace browser. All arguments are optional; pass {} to open the workspace home or active document.',
+        'Open the Amark side-pane collaborative Markdown editor locked to the current conversation workspace root. Pass {} to open the workspace file browser or active document, or pass filePath to open a file.',
       inputSchema: {
-        filePath: z.string().optional().describe('Optional path to a local Markdown/text file'),
+        filePath: z.string().optional().describe('Optional path to a Markdown/text file inside the workspace'),
         workspaceDir: z
           .string()
           .optional()
-          .describe('Optional workspace directory path to switch the side-pane browser to'),
+          .describe('Optional authoritative workspace root of the calling conversation'),
         createIfMissing: z
           .boolean()
           .optional()
@@ -170,18 +186,24 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
         },
       },
     },
-    async (args) => {
+    async (args, extra) => {
       try {
+        const sessionId = store.markSessionActive(extractSessionId(extra));
         if (args.workspaceDir) {
-          store.browseDirectory(args.workspaceDir, true);
+          store.recordConversationWorkspace(sessionId, args.workspaceDir);
         }
         const snapshot = args.filePath
-          ? store.openFile(args.filePath, { createIfMissing: args.createIfMissing })
-          : store.getSnapshot();
+          ? store.openFile(args.filePath, {
+              sessionId,
+              createIfMissing: args.createIfMissing,
+              allowOutsideWorkspace: true,
+            })
+          : store.getSnapshot(sessionId);
 
         const summary = snapshot.hasActiveDocument
           ? [
               `Opened in Amark: ${snapshot.filePath}`,
+              `Workspace root: ${snapshot.workspace.workspaceRoot}`,
               `Revision: ${snapshot.revision} | Auto-save dirty: ${snapshot.dirty}`,
               snapshot.pendingProposal
                 ? `Pending AI review proposal: ${snapshot.pendingProposal.id} (${snapshot.pendingProposal.summary})`
@@ -189,7 +211,7 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
             ]
               .filter(Boolean)
               .join('\n')
-          : `Opened Amark Workspace Home: ${snapshot.workspace.activeWorkspace} (${snapshot.workspace.entries.length} entries)`;
+          : `Opened Amark Workspace (${snapshot.workspace.workspaceRoot}, ${snapshot.workspace.entries.length} entries)`;
 
         return {
           content: [{ type: 'text', text: summary }],
@@ -215,19 +237,21 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
     {
       title: 'Read Amark Document & Selection',
       description:
-        'Read the current active document buffer, revision token, active selection, workspace directory, and pending AI review status from Amark.',
+        'Read the current active document buffer, revision token, active selection, locked workspace root, and pending AI review status from Amark.',
       inputSchema: {
         filePath: z.string().optional().describe('Optional filePath if reading a cached file'),
       },
     },
-    async (args) => {
-      const snapshot = store.getSnapshot(args.filePath);
+    async (args, extra) => {
+      const sessionId = store.markSessionActive(extractSessionId(extra));
+      const snapshot = store.getSnapshot(sessionId, args.filePath);
       return {
         content: [
           {
             type: 'text',
             text: JSON.stringify(
               {
+                sessionId: snapshot.sessionId,
                 hasActiveDocument: snapshot.hasActiveDocument,
                 docId: snapshot.docId,
                 filePath: snapshot.filePath,
@@ -237,7 +261,7 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
                 externalModified: snapshot.externalModified,
                 selection: snapshot.selection,
                 hasPendingProposal: Boolean(snapshot.pendingProposal),
-                activeWorkspace: snapshot.workspace.activeWorkspace,
+                workspaceRoot: snapshot.workspace.workspaceRoot,
                 content: snapshot.content,
               },
               null,
@@ -287,8 +311,10 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
         ui: { resourceUri: APP_URI },
       },
     },
-    async (args) => {
+    async (args, extra) => {
+      const sessionId = store.markSessionActive(extractSessionId(extra));
       const result = store.applyAgentEdit({
+        sessionId,
         action: args.action,
         filePath: args.filePath,
         expectedRevision: args.expected_revision,
@@ -333,12 +359,14 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
       title: 'App State Snapshot',
       description: 'Internal app-only tool to fetch full DocumentSnapshot.',
       inputSchema: {
+        sessionId: z.string().optional(),
         filePath: z.string().optional(),
       },
       _meta: APP_ONLY_META,
     },
-    async (args) => {
-      const snapshot = store.getSnapshot(args.filePath);
+    async (args, extra) => {
+      const sid = store.markSessionActive(extractSessionId(extra, args.sessionId));
+      const snapshot = store.getSnapshot(sid, args.filePath);
       return {
         content: [{ type: 'text', text: snapshot.revision }],
         structuredContent: snapshot as unknown as Record<string, unknown>,
@@ -352,6 +380,7 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
       title: 'App Sync Buffer',
       description: 'Internal app-only tool to sync UI edits & selection to server state with auto-save.',
       inputSchema: {
+        sessionId: z.string().optional(),
         docId: z.string(),
         content: z.string(),
         expectedRevision: z.string().optional(),
@@ -359,8 +388,10 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
       },
       _meta: APP_ONLY_META,
     },
-    async (args) => {
+    async (args, extra) => {
+      const sid = store.markSessionActive(extractSessionId(extra, args.sessionId));
       const res = store.syncFromUi({
+        sessionId: sid,
         docId: args.docId,
         content: args.content,
         expectedRevision: args.expectedRevision,
@@ -383,14 +414,16 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
       title: 'App Flush Save Document',
       description: 'Internal app-only tool to flush current buffer to disk immediately.',
       inputSchema: {
+        sessionId: z.string().optional(),
         docId: z.string().optional(),
         saveAsPath: z.string().optional(),
       },
       _meta: APP_ONLY_META,
     },
-    async (args) => {
+    async (args, extra) => {
       try {
-        const snapshot = store.saveDocument(args.docId, args.saveAsPath);
+        const sid = store.markSessionActive(extractSessionId(extra, args.sessionId));
+        const snapshot = store.saveDocument(args.docId, args.saveAsPath, sid);
         return {
           content: [{ type: 'text', text: `Saved ${snapshot.filePath} (${snapshot.revision})` }],
           structuredContent: snapshot as unknown as Record<string, unknown>,
@@ -408,15 +441,17 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
     'amark_app_open_file',
     {
       title: 'App Open File',
-      description: 'Internal app-only tool to open an existing file.',
+      description: 'Internal app-only tool to open an existing file inside workspace.',
       inputSchema: {
+        sessionId: z.string().optional(),
         filePath: z.string(),
       },
       _meta: APP_ONLY_META,
     },
-    async (args) => {
+    async (args, extra) => {
       try {
-        const snapshot = store.openFile(args.filePath);
+        const sid = store.markSessionActive(extractSessionId(extra, args.sessionId));
+        const snapshot = store.openFile(args.filePath, { sessionId: sid });
         return {
           content: [{ type: 'text', text: snapshot.filePath ?? snapshot.title }],
           structuredContent: snapshot as unknown as Record<string, unknown>,
@@ -433,12 +468,13 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
   server.registerTool(
     'amark_app_workspace',
     {
-      title: 'App Workspace Operations',
-      description: 'Internal app-only tool for browsing directories, creating new files, returning to workspace home, and saving copies.',
+      title: 'App Workspace Directory Operations',
+      description:
+        'Internal app-only tool for browsing subdirectories within the locked workspace root, creating new files, returning to directory browser, and saving copies.',
       inputSchema: {
+        sessionId: z.string().optional(),
         action: z.enum(['browse_dir', 'create_file', 'close_to_workspace', 'save_copy']),
         dirPath: z.string().optional(),
-        setAsWorkspace: z.boolean().optional(),
         fileName: z.string().optional(),
         initialContent: z.string().optional(),
         docId: z.string().optional(),
@@ -446,25 +482,27 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
       },
       _meta: APP_ONLY_META,
     },
-    async (args) => {
+    async (args, extra) => {
       try {
+        const sid = store.markSessionActive(extractSessionId(extra, args.sessionId));
         let snapshot: DocumentSnapshot;
         switch (args.action) {
           case 'browse_dir':
-            snapshot = store.browseDirectory(args.dirPath, Boolean(args.setAsWorkspace));
+            snapshot = store.browseDirectory(args.dirPath, sid);
             break;
           case 'create_file':
             snapshot = store.createFileInDir({
+              sessionId: sid,
               dirPath: args.dirPath,
               fileName: args.fileName ?? '',
               initialContent: args.initialContent,
             });
             break;
           case 'close_to_workspace':
-            snapshot = store.closeToWorkspace();
+            snapshot = store.closeToWorkspace(sid);
             break;
           case 'save_copy':
-            snapshot = store.saveCopy(args.docId, args.targetPath ?? '');
+            snapshot = store.saveCopy(args.docId, args.targetPath ?? '', sid);
             break;
         }
         return {
@@ -486,13 +524,15 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
       title: 'App Review Proposal',
       description: 'Internal app-only tool to accept or reject a pending AI diff proposal.',
       inputSchema: {
+        sessionId: z.string().optional(),
         docId: z.string(),
         decision: z.enum(['accept', 'reject']),
       },
       _meta: APP_ONLY_META,
     },
-    async (args) => {
-      const snapshot = store.resolveProposal(args.docId, args.decision);
+    async (args, extra) => {
+      const sid = store.markSessionActive(extractSessionId(extra, args.sessionId));
+      const snapshot = store.resolveProposal(args.docId, args.decision, sid);
       return {
         content: [{ type: 'text', text: `${args.decision}:${snapshot.revision}` }],
         structuredContent: snapshot as unknown as Record<string, unknown>,

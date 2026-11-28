@@ -7,7 +7,7 @@ export class WsBridgeServer {
   private readonly store: DocumentStore;
   private readonly token: string;
   private readonly wss: WebSocketServer;
-  private readonly authedClients = new Set<WebSocket>();
+  private readonly clientSessions = new Map<WebSocket, string>();
   private unsubscribe?: () => void;
   private port = 0;
 
@@ -39,8 +39,12 @@ export class WsBridgeServer {
       this.wss.once('error', reject);
     });
 
-    this.unsubscribe = this.store.subscribe((snapshot) => {
-      this.broadcast({ type: 'state', snapshot });
+    this.unsubscribe = this.store.subscribe((sessionId, snapshot) => {
+      for (const [ws, clientSid] of this.clientSessions.entries()) {
+        if (clientSid === sessionId && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'state', snapshot } satisfies WsServerMessage));
+        }
+      }
     });
 
     this.wss.on('connection', (ws, req) => {
@@ -49,9 +53,10 @@ export class WsBridgeServer {
         const reqUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
         if (reqUrl.searchParams.get('token') === this.token) {
           authed = true;
-          this.authedClients.add(ws);
-          this.send(ws, { type: 'auth_ok' });
-          this.send(ws, { type: 'state', snapshot: this.store.getSnapshot() });
+          const sid = this.store.markSessionActive(reqUrl.searchParams.get('sessionId') ?? undefined);
+          this.clientSessions.set(ws, sid);
+          this.send(ws, { type: 'auth_ok', sessionId: sid });
+          this.send(ws, { type: 'state', snapshot: this.store.getSnapshot(sid) });
         }
       } catch {
         // fallback to message-based auth
@@ -79,9 +84,10 @@ export class WsBridgeServer {
           if (msg.type === 'auth' && msg.token === this.token) {
             authed = true;
             if (authTimer) clearTimeout(authTimer);
-            this.authedClients.add(ws);
-            this.send(ws, { type: 'auth_ok' });
-            this.send(ws, { type: 'state', snapshot: this.store.getSnapshot() });
+            const sid = this.store.markSessionActive(msg.sessionId);
+            this.clientSessions.set(ws, sid);
+            this.send(ws, { type: 'auth_ok', sessionId: sid });
+            this.send(ws, { type: 'state', snapshot: this.store.getSnapshot(sid) });
           } else {
             this.send(ws, { type: 'auth_error', message: 'Invalid token' });
             ws.close(4003, 'Invalid token');
@@ -94,13 +100,21 @@ export class WsBridgeServer {
 
       ws.on('close', () => {
         if (authTimer) clearTimeout(authTimer);
-        this.authedClients.delete(ws);
-        // Zero-Teardown safety: flush any buffered edits to disk immediately on pane close
+        this.clientSessions.delete(ws);
         this.store.flushAllDirtyToDisk();
       });
     });
 
     return this.port;
+  }
+
+  private resolveMsgSession(ws: WebSocket, explicitSid?: string): string {
+    if (explicitSid && explicitSid.trim()) {
+      const sid = this.store.markSessionActive(explicitSid);
+      this.clientSessions.set(ws, sid);
+      return sid;
+    }
+    return this.clientSessions.get(ws) ?? this.store.getLastSessionId();
   }
 
   private handleClientMessage(ws: WebSocket, msg: WsClientMessage): void {
@@ -109,11 +123,20 @@ export class WsBridgeServer {
         case 'ping':
           this.send(ws, { type: 'pong' });
           break;
-        case 'get_state':
-          this.send(ws, { type: 'state', snapshot: this.store.getSnapshot() });
+        case 'bind_session': {
+          const sid = this.resolveMsgSession(ws, msg.sessionId);
+          this.send(ws, { type: 'state', snapshot: this.store.getSnapshot(sid) });
           break;
+        }
+        case 'get_state': {
+          const sid = this.resolveMsgSession(ws, msg.sessionId);
+          this.send(ws, { type: 'state', snapshot: this.store.getSnapshot(sid) });
+          break;
+        }
         case 'sync': {
+          const sid = this.resolveMsgSession(ws, msg.sessionId);
           const res = this.store.syncFromUi({
+            sessionId: sid,
             docId: msg.docId,
             content: msg.content,
             expectedRevision: msg.expectedRevision,
@@ -130,27 +153,33 @@ export class WsBridgeServer {
           break;
         }
         case 'save': {
-          const snapshot = this.store.saveDocument(msg.docId, msg.saveAsPath);
+          const sid = this.resolveMsgSession(ws, msg.sessionId);
+          const snapshot = this.store.saveDocument(msg.docId, msg.saveAsPath, sid);
           this.send(ws, { type: 'state', snapshot });
           break;
         }
         case 'save_copy': {
-          const snapshot = this.store.saveCopy(msg.docId, msg.targetPath);
+          const sid = this.resolveMsgSession(ws, msg.sessionId);
+          const snapshot = this.store.saveCopy(msg.docId, msg.targetPath, sid);
           this.send(ws, { type: 'state', snapshot });
           break;
         }
         case 'open_file': {
-          const snapshot = this.store.openFile(msg.filePath);
+          const sid = this.resolveMsgSession(ws, msg.sessionId);
+          const snapshot = this.store.openFile(msg.filePath, { sessionId: sid });
           this.send(ws, { type: 'state', snapshot });
           break;
         }
         case 'browse_dir': {
-          const snapshot = this.store.browseDirectory(msg.dirPath, Boolean(msg.setAsWorkspace));
+          const sid = this.resolveMsgSession(ws, msg.sessionId);
+          const snapshot = this.store.browseDirectory(msg.dirPath, sid);
           this.send(ws, { type: 'state', snapshot });
           break;
         }
         case 'create_file': {
+          const sid = this.resolveMsgSession(ws, msg.sessionId);
           const snapshot = this.store.createFileInDir({
+            sessionId: sid,
             dirPath: msg.dirPath,
             fileName: msg.fileName,
             initialContent: msg.initialContent,
@@ -159,12 +188,14 @@ export class WsBridgeServer {
           break;
         }
         case 'close_to_workspace': {
-          const snapshot = this.store.closeToWorkspace();
+          const sid = this.resolveMsgSession(ws, msg.sessionId);
+          const snapshot = this.store.closeToWorkspace(sid);
           this.send(ws, { type: 'state', snapshot });
           break;
         }
         case 'review': {
-          const snapshot = this.store.resolveProposal(msg.docId, msg.decision);
+          const sid = this.resolveMsgSession(ws, msg.sessionId);
+          const snapshot = this.store.resolveProposal(msg.docId, msg.decision, sid);
           this.send(ws, { type: 'state', snapshot });
           break;
         }
@@ -185,22 +216,14 @@ export class WsBridgeServer {
     }
   }
 
-  private broadcast(msg: WsServerMessage): void {
-    const raw = JSON.stringify(msg);
-    for (const ws of this.authedClients) {
-      if (ws.readyState === WebSocket.OPEN) {
-        ws.send(raw);
-      }
-    }
-  }
-
   async stop(): Promise<void> {
     this.store.flushAllDirtyToDisk();
+    this.store.closeWatchers();
     this.unsubscribe?.();
-    for (const ws of this.authedClients) {
+    for (const ws of this.clientSessions.keys()) {
       ws.close();
     }
-    this.authedClients.clear();
+    this.clientSessions.clear();
     await new Promise<void>((resolve) => {
       this.wss.close(() => resolve());
     });

@@ -78,6 +78,9 @@ export const AppRoot: React.FC<AppRootProps> = ({
         | (DocumentSnapshot & { deferredContent?: boolean })
         | undefined;
       if (sc && sc.workspace) {
+        if (sc.sessionId) {
+          transportRef.current?.bindSession(sc.sessionId);
+        }
         if (sc.deferredContent) {
           void transportRef.current?.fetchStateViaRpc(sc.filePath ?? undefined);
         } else {
@@ -89,11 +92,16 @@ export const AppRoot: React.FC<AppRootProps> = ({
     mcpApp.addEventListener('hostcontextchanged', onCtxChanged);
     mcpApp.addEventListener('toolresult', onToolResult as never);
 
-    const transport = new AdaptiveEditorTransport(mcpApp, bootConfig, {
-      onSnapshot: applyServerSnapshot,
-      onTransportKind: setTransportKind,
-      onError: setErrorBanner,
-    });
+    const transport = new AdaptiveEditorTransport(
+      mcpApp,
+      bootConfig,
+      initialSnapshot?.sessionId,
+      {
+        onSnapshot: applyServerSnapshot,
+        onTransportKind: setTransportKind,
+        onError: setErrorBanner,
+      }
+    );
     transportRef.current = transport;
     void transport.start();
 
@@ -234,9 +242,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
           workspace={snapshot.workspace}
           recentFiles={snapshot.recentFiles}
           transportKind={transportKind}
-          onBrowseDir={(dirPath, setAsWorkspace) =>
-            void transportRef.current?.browseDir(dirPath, setAsWorkspace)
-          }
+          onBrowseDir={(dirPath) => void transportRef.current?.browseDir(dirPath)}
           onOpenFile={(filePath) => void transportRef.current?.openFile(filePath)}
           onCreateFile={(fileName, dirPath) =>
             void transportRef.current?.createFile(fileName, dirPath)
