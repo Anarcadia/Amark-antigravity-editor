@@ -94,6 +94,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
   const [roundtripGuardNotice, setRoundtripGuardNotice] = useState<string | null>(
     initialModeEval.guardReason
   );
+  const [dismissedAiUndoId, setDismissedAiUndoId] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [systemDark, setSystemDark] = useState<boolean>(() =>
     typeof window !== 'undefined'
@@ -272,6 +273,19 @@ export const AppRoot: React.FC<AppRootProps> = ({
     setMode(targetMode);
   }, []);
 
+  // Fallback RPC polling (`P2-4`): when WebSocket is unavailable (`transportKind === 'rpc'`),
+  // poll server state every 2.5s while visible so direct `amark_edit` changes still appear seamlessly!
+  useEffect(() => {
+    if (transportKind !== 'rpc') return;
+    const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      const curDocId = snapshotRef.current?.docId ?? '';
+      if (curDocId && transportRef.current?.hasUnsentSyncFor(curDocId)) return;
+      void transportRef.current?.fetchStateViaRpc();
+    }, 2500);
+    return () => clearInterval(timer);
+  }, [transportKind]);
+
   // Track OS prefers-color-scheme in real time for "system" auto-follow mode
   useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return;
@@ -374,6 +388,9 @@ export const AppRoot: React.FC<AppRootProps> = ({
   const handleFullContentUpdate = useCallback(
     (nextContent: string) => {
       setCjkRollback(null);
+      if (snapshotRef.current?.lastAiEdit?.id) {
+        setDismissedAiUndoId(snapshotRef.current.lastAiEdit.id);
+      }
       localContentRef.current = nextContent;
       setLocalContent(nextContent);
       const cur = snapshotRef.current;
@@ -598,6 +615,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
               expectedRevision: cur.revision,
               selection: sel,
               nativeContextActive: caps.canContext,
+              forceSelectionInject: true,
             });
             await transportRef.current?.flushPendingSync();
           }
@@ -636,9 +654,9 @@ export const AppRoot: React.FC<AppRootProps> = ({
   const canUndoAiEdit = Boolean(
     snapshot?.hasActiveDocument &&
       snapshot.lastAiEdit &&
-      !snapshot.pendingProposal &&
-      localContent.replace(/\r\n/g, '\n') ===
-        snapshot.lastAiEdit.afterContent.replace(/\r\n/g, '\n')
+      snapshot.lastAiEdit.id !== dismissedAiUndoId &&
+      snapshot.revision === snapshot.lastAiEdit.afterRevision &&
+      !snapshot.pendingProposal
   );
 
   const pinnedQuotes = snapshot?.pinnedQuotes ?? [];

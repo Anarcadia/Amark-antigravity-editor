@@ -237,28 +237,54 @@ function runVmarkDefaultPipeline(markdown: string): string {
 
 function formatEnglishProseSegment(segment: string): string {
   if (!segment) return segment;
-  let s = segment;
+
+  // Shield bare URLs (`https://...`, `www....`), GFM table separator rows (`|--|--|`),
+  // reference-style link definitions (`[id]: url "title"`), and CLI long flags (`--force`)
+  // using a dynamic PUA vault so quotes/dashes inside them are never altered!
+  const vault: string[] = [];
+  let puaBase = 0xe600;
+  while (segment.includes(String.fromCharCode(puaBase)) && puaBase < 0xf700) {
+    puaBase += 0x40;
+  }
+  const mask = (m: string): string => {
+    const tok = `\uE001${String.fromCharCode(puaBase + vault.length)}\uE002`;
+    vault.push(m);
+    return tok;
+  };
+
+  let s = segment
+    .replace(/^[ \t]*\[[^\^\]\r\n]+\]:[ \t]+\S+.*$/gm, mask)
+    .replace(/^[ \t]*\|[ \t:|-]+\|[ \t]*$/gm, mask)
+    .replace(
+      /\b(?:https?:\/\/|www\.)(?:[^\s<>)"']|'(?=[A-Za-z0-9/_~%#?&=+-]))+(?:\([^\s<>)]*\)(?:[^\s<>)"']|'(?=[A-Za-z0-9/_~%#?&=+-]))*)*/gi,
+      (rawUrl) => {
+        const trailingPunct = rawUrl.match(/[.,;:!?]+$/)?.[0] ?? '';
+        const coreUrl = trailingPunct ? rawUrl.slice(0, -trailingPunct.length) : rawUrl;
+        return mask(coreUrl) + trailingPunct;
+      }
+    )
+    .replace(/(?<=^|[\s(])--(?=[A-Za-z0-9][\w-]*)/g, mask);
 
   // 1. Standard 3-dot ellipsis -> horizontal ellipsis `…` (avoiding 4+ dot leaders)
   s = s.replace(/(?<!\.)\.{3}(?!\.)/g, '…');
 
-  // 2. Double hyphen `--` -> typographic em-dash `—` (avoiding `---` rules or `-->` arrows)
-  s = s.replace(/(?<!-)--(?![->])/g, '—');
+  // 2. Double hyphen `--` -> typographic em-dash `—` (avoiding `---` rules, `-->` arrows, or pipe table cells)
+  s = s.replace(/(?<![-|])--(?![->|])/g, '—');
 
   // 3. Smart curly double quotes `“` / `”` (skipping backslash-escaped `\"`)
   s = s.replace(/(?<!\\)"/g, (_match, offset: number, str: string) => {
     const prev = offset > 0 ? str[offset - 1] : '';
-    const isOpening =
-      offset === 0 || /[\s([{\u2014\u2013\u2018-]/.test(prev);
+    const isOpening = offset === 0 || /[\s([{\u2014\u2013\u2018-]/.test(prev);
     return isOpening ? '“' : '”';
   });
 
   // 4. Smart apostrophes & single quotes `‘` / `’`:
-  // 4a. Intra-word contractions & possessives (`don't`, `it's`, `writer's`)
+  // 4a. Intra-word contractions & possessives (`don't`, `it's`, `writer's`) + `'n'` (`rock 'n' roll`)
   s = s.replace(/(?<=[A-Za-z0-9])'(?=[A-Za-z0-9])/g, '’');
-  // 4b. Decade abbreviations (`'90s`, `'20s`) & classic apheresis (`'tis`, `'twas`, `'cause`, `'em`)
+  s = s.replace(/(?<=\s)'([nN])'(?=\s)/g, '’$1’');
+  // 4b. Decade abbreviations (`'90s`, `'20s`) & classic apheresis (`'tis`, `'twas`, `'cause`, `'em`, `'bout`, `'til`)
   s = s.replace(
-    /(?<=^|[\s([{"“\u2014\u2013])'(?=\d{2}s\b|(?:tis|twas|twere|twill|cause|em|neath|round)\b)/gi,
+    /(?<=^|[\s([{"“\u2014\u2013])'(?=\d{2}s?\b|(?:tis|twas|twere|twill|cause|em|neath|round|bout|til)\b)/gi,
     '’'
   );
   // 4c. Remaining single quotes: opening `‘` after whitespace/open-punct, closing/possessive `’` otherwise
@@ -272,6 +298,11 @@ function formatEnglishProseSegment(segment: string): string {
     return isOpening ? '‘' : '’';
   });
 
+  // Restore shielded tokens
+  for (let i = 0; i < vault.length; i++) {
+    const tok = `\uE001${String.fromCharCode(puaBase + i)}\uE002`;
+    s = s.split(tok).join(vault[i]);
+  }
   return s;
 }
 

@@ -67,13 +67,13 @@ const uploads = [
     localFile: path.join(releaseDir, manifest.updateBundle.filename),
     r2Key: `plugins/amark/${manifest.updateBundle.filename}`,
     contentType: 'application/gzip',
-    cacheControl: 'public, max-age=31536000, immutable',
+    cacheControl: 'public, max-age=3600',
   },
   {
     localFile: path.join(releaseDir, manifest.fullBundle.filename),
     r2Key: `plugins/amark/${manifest.fullBundle.filename}`,
     contentType: 'application/zip',
-    cacheControl: 'public, max-age=31536000, immutable',
+    cacheControl: 'public, max-age=3600',
   },
   {
     localFile: latestPath,

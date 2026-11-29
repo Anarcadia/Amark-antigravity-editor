@@ -14,7 +14,11 @@ import {
 import { ZH_CN_MESSAGES } from '../src/shared/i18n/zh-CN.js';
 import { EN_MESSAGES } from '../src/shared/i18n/en.js';
 import { optimizeCjkTypography } from '../src/shared/cjkTransform.js';
-import { assessWysiwygCompatibility } from '../src/shared/markdownCodec.js';
+import {
+  assessWysiwygCompatibility,
+  htmlToMarkdownBody,
+  markdownBodyToHtml,
+} from '../src/shared/markdownCodec.js';
 import { DocumentStore } from '../src/server/documentStore.js';
 import { runHookFromPayload } from '../src/hook/index.js';
 
@@ -232,6 +236,137 @@ describe('Multilingual i18n Pack (zh-CN / en + ja/ko Roadmap) & English Prose Ty
     expect(output).toContain('https://example.com/a--b?q="test"');
     expect(output).toContain('const raw = "don\'t touch -- or ... inside code";');
     expect(output.trimEnd().endsWith('---')).toBe(true);
+
+    // Sonnet P1-2 / P2-8 regression guards:
+    // 2-dash GFM table separator `|--|--|`, bare URLs with `'`/`--`, `[ref]:` definitions, CLI `--force`, and `rock 'n' roll`
+    const edgeInput = [
+      '| Col A | Col B |',
+      '|--|--|',
+      '| "cell" | --force |',
+      '',
+      'Visit https://a.com/it\'s/page--x and listen to rock \'n\' roll.',
+      '',
+      '[ref]: https://a.com "Title"',
+      '',
+    ].join('\n');
+    const edgeOut = optimizeCjkTypography(edgeInput, 'english-prose');
+    expect(edgeOut).toContain('https://a.com/it\'s/page--x');
+    expect(edgeOut).toContain('--force');
+    expect(edgeOut).toContain('rock ’n’ roll');
+    expect(edgeOut).toContain('[ref]: https://a.com "Title"');
+    expect(edgeOut).not.toContain('|—|');
+  });
+
+  it('preserves explicit [example.com](https://...) and [**https://a.com**](https://a.com) links on WYSIWYG roundtrip (Sonnet P1-1)', () => {
+    const md = [
+      'Explicit domain link: [example.com](https://example.com) and [a.com](https://a.com/).',
+      '',
+      'Styled URL link: [**https://a.com**](https://a.com).',
+      '',
+      'Bare domain in prose: www.nationalaffairs.com stays bare.',
+      '',
+    ].join('\n');
+    const rt = htmlToMarkdownBody(markdownBodyToHtml(md));
+    expect(rt).toContain('[example.com](https://example.com)');
+    expect(rt).toContain('[a.com](https://a.com/)');
+    expect(rt).toContain('[**https://a.com**](https://a.com)');
+    expect(rt).toContain('www.nationalaffairs.com stays bare.');
+    expect(rt).not.toContain('[www.nationalaffairs.com]');
+  });
+
+  it('coalesces multi-step AI apply edits into a single full-turn undo, enforces forceSelectionInject, and sanitizes malformed settings patches', () => {
+    const dataDir = mkTemp('amark-sonnet-p1-');
+    const wsDir = mkTemp('amark-sonnet-p1-ws-');
+    const filePath = path.join(wsDir, 'multi.md');
+    fs.writeFileSync(filePath, '第一处原文。\n\n第二处原文。\n', 'utf8');
+
+    const store = new DocumentStore({ dataDir, workspaceDir: wsDir });
+    try {
+      // Runtime settings sanitizer rejects bogus non-string / invalid enum values (`P2-1`)
+      const sanitizedSnap = store.updateSettings(
+        {
+          deAiPrompt: 12345 as unknown as string,
+          locale: 'evil-locale' as unknown as 'en',
+        },
+        's-multi'
+      );
+      expect(typeof sanitizedSnap.settings.deAiPrompt).toBe('string');
+      expect(sanitizedSnap.settings.locale).toBe('zh-CN');
+
+      const opened = store.openFile(filePath, { sessionId: 's-multi' });
+
+      // Agent performs 2 consecutive `replace_match` edits in a single turn (`P1-6`)
+      store.applyAgentEdit({
+        sessionId: 's-multi',
+        action: 'replace_match',
+        search: '第一处原文。',
+        replace: '第一处 AI 改稿。',
+        summary: '润色',
+      });
+      const step2 = store.applyAgentEdit({
+        sessionId: 's-multi',
+        action: 'replace_match',
+        search: '第二处原文。',
+        replace: '第二处 AI 改稿。',
+        summary: '润色',
+      });
+      expect(step2.ok).toBe(true);
+      if (!step2.ok) return;
+      expect(step2.snapshot.lastAiEdit?.stepCount).toBe(2);
+      // Lightweight snapshot must NOT carry raw beforeContent/afterContent (`P2-2`)
+      expect('beforeContent' in (step2.snapshot.lastAiEdit ?? {})).toBe(false);
+
+      // Clicking Undo reverts BOTH steps back to the original document!
+      const undone = store.resolveProposal(opened.docId, 'undo_ai', 's-multi');
+      expect(undone.content).toBe('第一处原文。\n\n第二处原文。\n');
+
+      // Scheme B `forceSelectionInject` guarantees re-clicking an AI preset on the SAME selection re-injects (`P1-5`)
+      const sel = {
+        text: '第一处原文。',
+        isEmpty: false,
+        fromLine: 1,
+        toLine: 1,
+        mode: 'wysiwyg' as const,
+      };
+      store.syncFromUi({
+        sessionId: 's-multi',
+        docId: opened.docId,
+        content: undone.content,
+        selection: sel,
+        forceSelectionInject: true,
+      });
+      const hook1 = runHookFromPayload(
+        { conversationId: 's-multi', invocationNum: 1, workspacePaths: [wsDir] },
+        'pre-invocation',
+        dataDir
+      ) as { injectSteps?: Array<{ systemMessage?: { systemMessage?: string } }> };
+      expect(hook1.injectSteps?.[0]?.systemMessage?.systemMessage).toContain('第一处原文。');
+
+      // Mid-turn tool step (`invocationNum: 2`) does NOT inflate sameCount or spam selection noise
+      const hookMid = runHookFromPayload(
+        { conversationId: 's-multi', invocationNum: 2, workspacePaths: [wsDir] },
+        'pre-invocation',
+        dataDir
+      ) as { injectSteps?: unknown[] };
+      expect(hookMid.injectSteps).toBeUndefined();
+
+      // Re-clicking another quick-AI action (`forceSelectionInject: true`) on the EXACT same selection injects again!
+      store.syncFromUi({
+        sessionId: 's-multi',
+        docId: opened.docId,
+        content: undone.content,
+        selection: sel,
+        forceSelectionInject: true,
+      });
+      const hook2 = runHookFromPayload(
+        { conversationId: 's-multi', invocationNum: 1, workspacePaths: [wsDir] },
+        'pre-invocation',
+        dataDir
+      ) as { injectSteps?: Array<{ systemMessage?: { systemMessage?: string } }> };
+      expect(hook2.injectSteps?.[0]?.systemMessage?.systemMessage).toContain('第一处原文。');
+    } finally {
+      store.closeWatchers();
+    }
   });
 
   it('keeps WYSIWYG unlocked on Unicode plain-text layouts with bare www/https URLs & <strong> tags, and supports direct AI apply + 1-click undo + auto-clear on typing', () => {

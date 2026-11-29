@@ -159,6 +159,7 @@ export class WsBridgeServer {
             expectedRevision: msg.expectedRevision,
             selection: msg.selection,
             nativeContextActive: msg.nativeContextActive,
+            forceSelectionInject: msg.forceSelectionInject,
           });
           this.send(ws, {
             type: 'sync_ack',

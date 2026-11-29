@@ -184,21 +184,30 @@ function getTurndown(): TurndownService {
   });
 
   // Preserve GFM bare autolinks (`www.example.com`, `https://...`, `user@example.com`) as bare text
-  // instead of expanding `www.foo.com` into `[www.foo.com](http://www.foo.com)` on WYSIWYG roundtrip!
+  // instead of expanding `www.foo.com` into `[www.foo.com](http://www.foo.com)` on WYSIWYG roundtrip.
+  // Strictly requires zero child elements (`children.length === 0`) so `[**https://a.com**](https://a.com)`
+  // keeps its bold formatting, and never strips explicit `[example.com](https://example.com)` links!
   td.addRule('cleanBareAutolink', {
     filter: (node) => {
       if (node.nodeName !== 'A') return false;
       const el = node as Element;
       if (el.getAttribute('title')) return false;
+      if (el.children && el.children.length > 0) return false;
+      const hasNonTextChild = Array.from(el.childNodes).some((c) => c.nodeType !== 3);
+      if (hasNonTextChild) return false;
       const href = (el.getAttribute('href') ?? '').trim().replace(/\/$/, '');
       const rawText = (el.textContent ?? '').trim().replace(/\/$/, '');
       if (!href || !rawText) return false;
-      return (
-        href === rawText ||
-        href === `http://${rawText}` ||
-        href === `https://${rawText}` ||
-        href === `mailto:${rawText}`
-      );
+      if (/^https?:\/\/\S+$/i.test(rawText) && href === rawText) {
+        return true;
+      }
+      if (/^www\.[^\s.]+\.\S+$/i.test(rawText) && href === `http://${rawText}`) {
+        return true;
+      }
+      if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawText) && href === `mailto:${rawText}`) {
+        return true;
+      }
+      return false;
     },
     replacement: (_content, node) => (node.textContent ?? '').trim(),
   });

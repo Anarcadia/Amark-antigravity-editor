@@ -221,6 +221,10 @@ export class DocumentStore {
   private readonly fileWatchers = new Map<string, fs.FSWatcher>();
   private readonly dirCache = new Map<string, { expiresAt: number; entries: DirectoryEntry[] }>();
   private readonly listeners = new Set<StoreSubscriber>();
+  private readonly aiUndoBuffers = new Map<
+    string,
+    { beforeContent: string; afterContent: string; stepCount: number }
+  >();
 
   private persistMetaTimer: ReturnType<typeof setTimeout> | null = null;
   private hostRoots: string[] = [];
@@ -779,6 +783,7 @@ export class DocumentStore {
       const liveSel = this.getEffectiveSelection(session, doc);
       const payload = {
         sessionId: session.sessionId,
+        locale: this.settings.locale ?? 'zh-CN',
         hasActiveDocument: Boolean(doc),
         docId: doc?.docId ?? '',
         filePath: doc?.filePath ?? null,
@@ -977,7 +982,7 @@ export class DocumentStore {
         if (savedState.settings && typeof savedState.settings === 'object') {
           this.settings = {
             ...DEFAULT_AMARK_SETTINGS,
-            ...savedState.settings,
+            ...this.sanitizeSettingsPatch(savedState.settings),
           };
         }
       } catch {
@@ -1013,6 +1018,8 @@ export class DocumentStore {
             } else if (doc.lastSavedContent === undefined) {
               doc.lastSavedContent = diskRaw;
             }
+            // Do not carry transient in-memory AI undo banner across server process restarts
+            doc.lastAiEdit = null;
             this.docs.set(doc.docId, doc);
             this.watchDocumentFile(doc);
           }
@@ -1093,6 +1100,8 @@ export class DocumentStore {
           doc.lastSavedHash = diskHash;
           doc.lastSavedContent = diskRaw;
           doc.revisionNum += 1;
+          doc.lastAiEdit = null;
+          this.aiUndoBuffers.delete(doc.docId);
           doc.externalModified = false;
           doc.diskConflict = null;
           doc.diskConflictContent = null;
@@ -1529,6 +1538,8 @@ export class DocumentStore {
           doc.eol = detectEol(currentDiskRaw);
           doc.content = mergeRes.merged;
           doc.revisionNum += 1;
+          doc.lastAiEdit = null;
+          this.aiUndoBuffers.delete(doc.docId);
           this.recordRevisionBase(doc);
           doc.externalModified = false;
           doc.diskConflict = null;
@@ -1618,6 +1629,8 @@ export class DocumentStore {
       doc.lastSavedHash = sha256(diskRaw);
       doc.lastSavedContent = diskRaw;
       doc.revisionNum += 1;
+      doc.lastAiEdit = null;
+      this.aiUndoBuffers.delete(doc.docId);
       this.recordRevisionBase(doc);
       doc.dirty = false;
       doc.externalModified = false;
@@ -1648,6 +1661,15 @@ export class DocumentStore {
     }
   }
 
+  private resetInjectedSelectionTrack(sessionId: string): void {
+    try {
+      const injectedTrackPath = path.join(this.focusDir, `${sessionId}.injected.json`);
+      atomicWriteFileSync(injectedTrackPath, JSON.stringify({ lastHash: null, sameCount: 0 }));
+    } catch {
+      // ignore
+    }
+  }
+
   syncFromUi(params: {
     sessionId?: string;
     clientId?: string;
@@ -1656,6 +1678,7 @@ export class DocumentStore {
     expectedRevision?: string;
     selection?: SelectionInfo | null;
     nativeContextActive?: boolean;
+    forceSelectionInject?: boolean;
   }): {
     accepted: boolean;
     conflict: boolean;
@@ -1664,6 +1687,9 @@ export class DocumentStore {
     const session = this.ensureSession(params.sessionId);
     if (params.nativeContextActive !== undefined) {
       session.nativeContextActive = params.nativeContextActive;
+    }
+    if (params.forceSelectionInject) {
+      this.resetInjectedSelectionTrack(session.sessionId);
     }
 
     // Strict docId lookup: NEVER fall back to `session.activeDocId` on unknown/stale `docId`!
@@ -1691,6 +1717,7 @@ export class DocumentStore {
             doc.content = applyEol(merged.merged, doc.eol ?? '\n');
             doc.revisionNum += 1;
             doc.lastAiEdit = null;
+            this.aiUndoBuffers.delete(doc.docId);
             this.recordRevisionBase(doc);
             doc.dirty = sha256(doc.content) !== doc.lastSavedHash;
             doc.updatedAt = new Date().toISOString();
@@ -1712,6 +1739,13 @@ export class DocumentStore {
             };
           }
         }
+        // Even when content sync is rejected due to revision conflict, ALWAYS persist the user's fresh live selection (`P1-3`)!
+        if (params.selection !== undefined) {
+          session.liveSelection = params.selection;
+          session.selectionUpdatedAt = new Date().toISOString();
+          doc.selection = params.selection;
+          this.writeSessionFocusFile(session, doc);
+        }
         return {
           accepted: false,
           conflict: true,
@@ -1726,6 +1760,7 @@ export class DocumentStore {
       doc.content = applyEol(incomingLf, doc.eol ?? '\n');
       doc.revisionNum += 1;
       doc.lastAiEdit = null;
+      this.aiUndoBuffers.delete(doc.docId);
       this.recordRevisionBase(doc);
       doc.dirty = sha256(doc.content) !== doc.lastSavedHash;
       doc.updatedAt = new Date().toISOString();
@@ -1832,14 +1867,63 @@ export class DocumentStore {
     return this.toSnapshot(session, doc);
   }
 
+  private sanitizeSettingsPatch(raw: Partial<AmarkSettings> | Record<string, unknown>): Partial<AmarkSettings> {
+    const clean: Partial<AmarkSettings> = {};
+    if (raw.locale === 'zh-CN' || raw.locale === 'en' || raw.locale === 'ja' || raw.locale === 'ko') {
+      clean.locale = raw.locale;
+    }
+    if (raw.themeMode === 'system' || raw.themeMode === 'light' || raw.themeMode === 'dark') {
+      clean.themeMode = raw.themeMode;
+    }
+    if (raw.skinPreset === 'meadow-inkstone' || raw.skinPreset === 'forest-night') {
+      clean.skinPreset = raw.skinPreset;
+    }
+    if (
+      raw.cjkTemplateId === 'vmark-default' ||
+      raw.cjkTemplateId === 'light-novel-corner' ||
+      raw.cjkTemplateId === 'clean-no-space' ||
+      raw.cjkTemplateId === 'english-prose'
+    ) {
+      clean.cjkTemplateId = raw.cjkTemplateId;
+    }
+    if (typeof raw.cjkVisualSpacing === 'boolean') {
+      clean.cjkVisualSpacing = raw.cjkVisualSpacing;
+    }
+    if (raw.editorFontSize === 'sm' || raw.editorFontSize === 'md' || raw.editorFontSize === 'lg') {
+      clean.editorFontSize = raw.editorFontSize;
+    }
+    if (raw.defaultMode === 'wysiwyg' || raw.defaultMode === 'source') {
+      clean.defaultMode = raw.defaultMode;
+    }
+    if (typeof raw.deAiPrompt === 'string') {
+      clean.deAiPrompt = raw.deAiPrompt.slice(0, 4000);
+    }
+    if (typeof raw.expandPrompt === 'string') {
+      clean.expandPrompt = raw.expandPrompt.slice(0, 4000);
+    }
+    if (
+      raw.reformatPresetId === 'unicode-plain' ||
+      raw.reformatPresetId === 'markdown-repair' ||
+      raw.reformatPresetId === 'obsidian-syntax'
+    ) {
+      clean.reformatPresetId = raw.reformatPresetId;
+    }
+    return clean;
+  }
+
   updateSettings(patch: Partial<AmarkSettings>, sessionId?: string): DocumentSnapshot {
     const session = this.ensureSession(sessionId);
+    const sanitized = this.sanitizeSettingsPatch(patch);
     this.settings = {
       ...this.settings,
-      ...patch,
+      ...sanitized,
     };
     this.persistMetaNow();
-    for (const sid of this.sessions.keys()) {
+    for (const [sid, sess] of this.sessions.entries()) {
+      if (sanitized.locale !== undefined) {
+        const activeDoc = sess.activeDocId ? (this.docs.get(sess.activeDocId) ?? null) : null;
+        this.writeSessionFocusFile(sess, activeDoc);
+      }
       this.emitSessionChange(sid);
     }
     const doc = session.activeDocId ? (this.docs.get(session.activeDocId) ?? null) : null;
@@ -2077,9 +2161,9 @@ export class DocumentStore {
     const nextContent = applyEol(nextLf, doc.eol ?? '\n');
 
     // Direct in-place edit by default (`apply`) with 1-click undo (`lastAiEdit`);
-    // fall back to `propose` only when explicitly requested or when an external disk conflict is active.
+    // fall back to `propose` when explicitly requested OR when an external disk conflict or unreviewed proposal exists (`P1-6`).
     const delivery =
-      Boolean(doc.diskConflict)
+      Boolean(doc.diskConflict || doc.pendingProposal)
         ? 'propose'
         : (input.delivery ?? 'apply');
 
@@ -2102,15 +2186,38 @@ export class DocumentStore {
     doc.content = nextContent;
     doc.revisionNum += 1;
     this.recordRevisionBase(doc);
-    doc.pendingProposal = null;
     if (nextContent !== prevContent) {
-      doc.lastAiEdit = {
-        id: `ai_undo_${Date.now()}`,
-        summary: input.summary?.trim() || `AI ${input.action}`,
-        beforeContent: prevContent,
+      const nowIso = new Date().toISOString();
+      const existingUndo = this.aiUndoBuffers.get(doc.docId);
+      const prevCreatedMs = doc.lastAiEdit?.createdAt ? Date.parse(doc.lastAiEdit.createdAt) : 0;
+      const canCoalesceTurn = Boolean(
+        existingUndo &&
+          doc.lastAiEdit &&
+          existingUndo.afterContent === prevContent &&
+          Date.now() - prevCreatedMs < 3 * 60 * 1000
+      );
+
+      const stepCount = canCoalesceTurn ? (existingUndo!.stepCount + 1) : 1;
+      const baseBefore = canCoalesceTurn ? existingUndo!.beforeContent : prevContent;
+      const rawSummary = input.summary?.trim() || `AI ${input.action}`;
+      const mergedSummary =
+        stepCount > 1
+          ? (this.settings.locale === 'en'
+              ? `${rawSummary} (${stepCount} edits)`
+              : `${rawSummary}（共 ${stepCount} 处修改）`)
+          : rawSummary;
+
+      this.aiUndoBuffers.set(doc.docId, {
+        beforeContent: baseBefore,
         afterContent: nextContent,
+        stepCount,
+      });
+      doc.lastAiEdit = {
+        id: canCoalesceTurn ? doc.lastAiEdit!.id : `ai_undo_${Date.now()}`,
+        summary: mergedSummary,
         afterRevision: `rev-${doc.revisionNum}`,
-        createdAt: new Date().toISOString(),
+        stepCount,
+        createdAt: nowIso,
       };
     }
     doc.dirty = true;
@@ -2131,13 +2238,18 @@ export class DocumentStore {
     }
 
     if (decision === 'undo_ai') {
-      if (!doc.lastAiEdit) {
+      const undoBuf = this.aiUndoBuffers.get(doc.docId);
+      const curRev = `rev-${doc.revisionNum}`;
+      if (!doc.lastAiEdit || !undoBuf || doc.lastAiEdit.afterRevision !== curRev) {
+        doc.lastAiEdit = null;
+        this.aiUndoBuffers.delete(doc.docId);
         return this.toSnapshot(session, doc);
       }
       this.recordRevisionBase(doc);
-      doc.content = applyEol(doc.lastAiEdit.beforeContent, doc.eol ?? '\n');
+      doc.content = applyEol(undoBuf.beforeContent, doc.eol ?? '\n');
       doc.revisionNum += 1;
       doc.lastAiEdit = null;
+      this.aiUndoBuffers.delete(doc.docId);
       this.recordRevisionBase(doc);
       doc.dirty = true;
       this.flushDocToDisk(doc.docId);
@@ -2145,10 +2257,8 @@ export class DocumentStore {
     }
 
     if (decision === 'dismiss_ai_undo') {
-      if (!doc.lastAiEdit) {
-        return this.toSnapshot(session, doc);
-      }
       doc.lastAiEdit = null;
+      this.aiUndoBuffers.delete(doc.docId);
       this.persistDocNow(doc);
       this.emitDocChange(doc.docId);
       return this.toSnapshot(session, doc);
@@ -2181,6 +2291,8 @@ export class DocumentStore {
 
       doc.revisionNum += 1;
       doc.pendingProposal = null;
+      doc.lastAiEdit = null;
+      this.aiUndoBuffers.delete(doc.docId);
       doc.dirty = true;
       this.flushDocToDisk(doc.docId);
       return this.toSnapshot(session, doc);

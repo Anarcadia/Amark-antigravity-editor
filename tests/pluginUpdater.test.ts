@@ -144,6 +144,12 @@ describe('PluginUpdater (Dual-Source Manifest, Security Gates, Hot Upgrade & Rol
       { name: 'amark/evil-link', content: '', typeFlag: '2' },
     ]);
     expect(() => extractPluginTarGzToDir(symlinkTar, outDir)).toThrow(/Symbolic or hard links/);
+
+    // Reject Windows NTFS reserved device filenames (`CON`, `NUL`, `AUX`) inside TAR (`Sonnet P2-5`)
+    const ntfsReservedTar = buildTestTarGz([
+      { name: 'amark/bin/NUL.mjs', content: 'bad' },
+    ]);
+    expect(() => extractPluginTarGzToDir(ntfsReservedTar, outDir)).toThrow(/Unsafe path/);
   });
 
   it('performs loopback check, blocks on pending AI proposal & SHA-256 tamper, upgrades in-place, and rolls back cleanly', async () => {

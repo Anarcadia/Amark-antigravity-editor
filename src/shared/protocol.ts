@@ -73,9 +73,8 @@ export interface ReviewProposal {
 export interface LastAiEditInfo {
   id: string;
   summary: string;
-  beforeContent: string;
-  afterContent: string;
   afterRevision: string;
+  stepCount?: number;
   createdAt: string;
 }
 
@@ -190,6 +189,7 @@ export type WsClientMessage =
       expectedRevision?: string;
       selection?: SelectionInfo | null;
       nativeContextActive?: boolean;
+      forceSelectionInject?: boolean;
     }
   | {
       type: 'pin_add';

@@ -156,11 +156,17 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
       })
     : null;
 
+  const handleCloseWithFlush = () => {
+    if (deAiDirty) commitDeAiPreset(deAiDraft);
+    if (expandDirty) commitExpandPreset(expandDraft);
+    onClose();
+  };
+
   return (
     <div className="vmark-settings-page">
       <div className="vmark-toolbar">
         <div className="vmark-toolbar-group" style={{ flex: 1 }}>
-          <button type="button" className="vmark-btn" onClick={onClose}>
+          <button type="button" className="vmark-btn" onClick={handleCloseWithFlush}>
             <ArrowLeft size={13} />
             <span>{s.backBtn}</span>
           </button>
@@ -172,7 +178,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
           settingsOpen={true}
           hasUpdate={Boolean(updateStatus?.hasUpdate)}
           latestVersion={updateStatus?.latestVersion}
-          onToggleSettings={onClose}
+          onToggleSettings={handleCloseWithFlush}
         />
       </div>
 
@@ -391,6 +397,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                       type="button"
                       className="vmark-btn vmark-btn-primary"
                       style={{ height: 22, fontSize: 11, padding: '0 8px' }}
+                      onMouseDown={(e) => e.preventDefault()}
                       onClick={() => commitDeAiPreset(deAiDraft)}
                     >
                       <Check size={11} />
@@ -402,6 +409,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                       type="button"
                       className="vmark-btn"
                       style={{ height: 22, fontSize: 11, padding: '0 8px' }}
+                      onMouseDown={(e) => e.preventDefault()}
                       onClick={() => {
                         setDeAiDraft(m.floatingAi.deAiDefaultPrompt);
                         onUpdateSettings({ deAiPrompt: '' });
@@ -439,6 +447,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                       type="button"
                       className="vmark-btn vmark-btn-primary"
                       style={{ height: 22, fontSize: 11, padding: '0 8px' }}
+                      onMouseDown={(e) => e.preventDefault()}
                       onClick={() => commitExpandPreset(expandDraft)}
                     >
                       <Check size={11} />
@@ -450,6 +459,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                       type="button"
                       className="vmark-btn"
                       style={{ height: 22, fontSize: 11, padding: '0 8px' }}
+                      onMouseDown={(e) => e.preventDefault()}
                       onClick={() => {
                         setExpandDraft(m.floatingAi.expandDefaultPrompt);
                         onUpdateSettings({ expandPrompt: '' });

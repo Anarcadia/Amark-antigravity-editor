@@ -43,6 +43,7 @@ export class AdaptiveEditorTransport {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
   private readonly lastKnownRevisions = new Map<string, string>();
+  private readonly pendingWsAckResolvers = new Map<string, () => void>();
   private rpcSyncInFlight = false;
   private rpcSyncPromise: Promise<void> | null = null;
   private pendingSyncArgs: {
@@ -52,6 +53,7 @@ export class AdaptiveEditorTransport {
     expectedRevision?: string;
     selection?: SelectionInfo | null;
     nativeContextActive?: boolean;
+    forceSelectionInject?: boolean;
   } | null = null;
   private syncDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -201,6 +203,13 @@ export class AdaptiveEditorTransport {
             return;
           }
           if (msg.type === 'sync_ack') {
+            if (msg.requestId) {
+              const resolveAck = this.pendingWsAckResolvers.get(msg.requestId);
+              if (resolveAck) {
+                this.pendingWsAckResolvers.delete(msg.requestId);
+                resolveAck();
+              }
+            }
             if (msg.conflict && msg.snapshot) {
               this.deliverSnapshot(msg.snapshot, { isSelfEcho: false });
             } else if (msg.revision) {
@@ -216,6 +225,13 @@ export class AdaptiveEditorTransport {
             return;
           }
           if (msg.type === 'error') {
+            if (msg.requestId) {
+              const resolveAck = this.pendingWsAckResolvers.get(msg.requestId);
+              if (resolveAck) {
+                this.pendingWsAckResolvers.delete(msg.requestId);
+                resolveAck();
+              }
+            }
             this.cb.onError(msg.message);
           }
         } catch {
@@ -231,6 +247,10 @@ export class AdaptiveEditorTransport {
 
       socket.onclose = () => {
         clearTimeout(timeout);
+        for (const fn of this.pendingWsAckResolvers.values()) {
+          fn();
+        }
+        this.pendingWsAckResolvers.clear();
         const wasReady = this.wsReady;
         this.wsReady = false;
         this.ws = null;
@@ -294,11 +314,16 @@ export class AdaptiveEditorTransport {
     expectedRevision?: string;
     selection?: SelectionInfo | null;
     nativeContextActive?: boolean;
+    forceSelectionInject?: boolean;
   }): void {
     if (!params.docId) return;
     const latestRev = this.lastKnownRevisions.get(params.docId) ?? params.expectedRevision;
+    const preserveForce = Boolean(
+      params.forceSelectionInject || this.pendingSyncArgs?.forceSelectionInject
+    );
     this.pendingSyncArgs = {
       ...params,
+      forceSelectionInject: preserveForce || undefined,
       expectedRevision: latestRev,
       sessionId: this.sessionId,
     };
@@ -321,20 +346,37 @@ export class AdaptiveEditorTransport {
 
     const effectiveExpectedRev =
       this.lastKnownRevisions.get(payload.docId) ?? payload.expectedRevision;
+    const reqId = `sync_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 
-    if (
-      this.sendWs({
-        type: 'sync',
-        clientId: this.clientId,
-        sessionId: payload.sessionId ?? this.sessionId,
-        docId: payload.docId,
-        content: payload.content,
-        expectedRevision: effectiveExpectedRev,
-        selection: payload.selection,
-        nativeContextActive: payload.nativeContextActive,
-      })
-    ) {
+    if (this.wsReady && this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.pendingSyncArgs = null;
+      await new Promise<void>((resolve) => {
+        const ackTimer = setTimeout(() => {
+          this.pendingWsAckResolvers.delete(reqId);
+          resolve();
+        }, 650);
+        this.pendingWsAckResolvers.set(reqId, () => {
+          clearTimeout(ackTimer);
+          resolve();
+        });
+        const sent = this.sendWs({
+          type: 'sync',
+          requestId: reqId,
+          clientId: this.clientId,
+          sessionId: payload.sessionId ?? this.sessionId,
+          docId: payload.docId,
+          content: payload.content,
+          expectedRevision: effectiveExpectedRev,
+          selection: payload.selection,
+          nativeContextActive: payload.nativeContextActive,
+          forceSelectionInject: payload.forceSelectionInject,
+        });
+        if (!sent) {
+          clearTimeout(ackTimer);
+          this.pendingWsAckResolvers.delete(reqId);
+          resolve();
+        }
+      });
       return;
     }
 

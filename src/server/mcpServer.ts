@@ -431,6 +431,7 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
         expectedRevision: z.string().optional(),
         selection: SELECTION_SCHEMA,
         nativeContextActive: z.boolean().optional(),
+        forceSelectionInject: z.boolean().optional(),
       },
       _meta: APP_ONLY_META,
     },
@@ -444,6 +445,7 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
         expectedRevision: args.expectedRevision,
         selection: args.selection as SelectionInfo | null | undefined,
         nativeContextActive: args.nativeContextActive,
+        forceSelectionInject: args.forceSelectionInject,
       });
       return {
         content: [{ type: 'text', text: res.snapshot.revision }],

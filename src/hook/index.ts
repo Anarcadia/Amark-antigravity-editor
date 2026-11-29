@@ -13,6 +13,7 @@ import { resolveEffectiveLocale } from '../shared/i18n/index.js';
 
 interface FocusFilePayload {
   sessionId?: string;
+  locale?: LocaleId;
   hasActiveDocument?: boolean;
   docId?: string;
   filePath?: string | null;
@@ -185,10 +186,14 @@ export function runHookFromPayload(
   const resolvedWs = hasValidWs ? normalizeCanonicalPath(wsRaw) : '';
   const sessionsDir = path.join(dataDir, 'sessions');
   const focusDir = path.join(dataDir, 'focus');
-  const persistedState = readJsonSafe<{ settings?: { locale?: LocaleId } }>(
-    path.join(dataDir, 'state.json')
-  );
-  const isEn = resolveEffectiveLocale(persistedState?.settings?.locale) === 'en';
+  const exactFocusPath = cid ? path.join(focusDir, `${cid}.json`) : '';
+  const focus = exactFocusPath ? readJsonSafe<FocusFilePayload>(exactFocusPath) : null;
+  // Prefer lightweight `focus.locale` on PreInvocation hot path (`P2-7`); only read `state.json` if absent
+  const rawLocale =
+    focus?.locale ??
+    readJsonSafe<{ settings?: { locale?: LocaleId } }>(path.join(dataDir, 'state.json'))?.settings
+      ?.locale;
+  const isEn = resolveEffectiveLocale(rawLocale) === 'en';
 
   // Persist session -> workspaceRoot only when absent or changed (avoiding redundant per-step disk writes)
   if (cid && resolvedWs) {
@@ -314,9 +319,9 @@ export function runHookFromPayload(
   }
 
   // PreInvocation:
-  const exactFocusPath = path.join(focusDir, `${cid}.json`);
-  const focus = readJsonSafe<FocusFilePayload>(exactFocusPath);
   const blocks: string[] = [];
+  const isFirstStepOfTurn =
+    typeof payload.invocationNum !== 'number' || payload.invocationNum <= 1;
 
   // 0) Consume pending Global -> Chat action handoff ONLY if this session already bound to the matching workspace
   //    (and skip subagent sessions that have no matching workspace / focus)
@@ -406,7 +411,7 @@ export function runHookFromPayload(
         injectedTrackPath,
         JSON.stringify({ lastHash: selHash, sameCount: 0 })
       );
-    } else {
+    } else if (isFirstStepOfTurn) {
       const nextCount = (prevTrack.sameCount || 0) + 1;
       if (nextCount >= 3) {
         const docLabel = focus.title || focus.filePath || (isEn ? 'Current Document' : '当前文档');
@@ -426,7 +431,7 @@ export function runHookFromPayload(
         );
       }
     }
-  } else if (prevTrack.lastHash) {
+  } else if (prevTrack.lastHash && isFirstStepOfTurn) {
     blocks.push(
       isEn
         ? '[Amark Live Selection Monitor] The user cleared the live text selection in the right editor (no active live selection).'
