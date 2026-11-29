@@ -48,10 +48,17 @@ if (!s3Cfg?.bucketName) {
 }
 
 const req = createRequire(import.meta.url);
-const { PutObjectCommand } = req(path.join(picgoNodeModules, '@aws-sdk/client-s3'));
-const uploaderMod = req(path.join(picgoNodeModules, 'picgo-plugin-s3/dist/uploader'));
-const uploader = uploaderMod.default ?? uploaderMod;
-const client = uploader.createS3Client(s3Cfg);
+const { S3Client, PutObjectCommand } = req(path.join(picgoNodeModules, '@aws-sdk/client-s3'));
+const directClient = new S3Client({
+  region: s3Cfg.region || 'auto',
+  endpoint: s3Cfg.endpoint,
+  forcePathStyle: Boolean(s3Cfg.pathStyleAccess),
+  maxAttempts: 4,
+  credentials: {
+    accessKeyId: s3Cfg.accessKeyID,
+    secretAccessKey: s3Cfg.secretAccessKey,
+  },
+});
 const urlPrefix = (s3Cfg.urlPrefix || 'https://img.chuanban.cc').replace(/\/+$/, '');
 
 // Upload immutable archives FIRST, then `latest.json` LAST so readers never observe a dangling manifest
@@ -78,7 +85,7 @@ const uploads = [
 
 for (const item of uploads) {
   const body = fs.readFileSync(item.localFile);
-  await client.send(
+  await directClient.send(
     new PutObjectCommand({
       Bucket: s3Cfg.bucketName,
       Key: item.r2Key,
