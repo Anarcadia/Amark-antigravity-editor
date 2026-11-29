@@ -156,7 +156,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
               </button>
                 <div className="vmark-dropdown-sep" />
                 <div className="vmark-dropdown-meta">
-                  通道：{transportKind === 'ws' ? '⚡ Live WS' : '🔗 Native RPC'} · {revision}
+                  通道：{transportKind === 'ws' ? '⚡ 强化同步' : transportKind === 'rpc' ? '🔗 兜底同步' : '⏳ 握手中'} · {revision}
                 </div>
               </div>
             )}

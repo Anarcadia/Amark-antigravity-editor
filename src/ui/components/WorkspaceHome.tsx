@@ -66,9 +66,12 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
             {workspace.workspaceRoot}
           </div>
         </div>
-        <span className="vmark-badge" title={`同步通道：${transportKind}`}>
+        <span
+          className="vmark-badge"
+          title={`同步通道：${transportKind === 'ws' ? '强化同步 (WebSocket)' : transportKind === 'rpc' ? '兜底同步 (RPC)' : '握手中'}`}
+        >
           {transportKind === 'ws' ? <Wifi size={11} /> : <Link2 size={11} />}
-          <span>{transportKind === 'ws' ? 'Live WS' : transportKind === 'rpc' ? 'RPC' : '...'}</span>
+          <span>{transportKind === 'ws' ? '强化同步' : transportKind === 'rpc' ? '兜底同步' : '握手中'}</span>
         </span>
       </div>
 
