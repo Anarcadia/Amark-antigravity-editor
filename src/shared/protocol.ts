@@ -20,8 +20,11 @@ export interface PinnedQuote {
   createdAt: string;
 }
 
+export type ThemeMode = 'system' | 'light' | 'dark';
+
 export interface AmarkSettings {
-  skinPreset: 'meadow-inkstone' | 'host-default';
+  themeMode: ThemeMode;
+  skinPreset: 'meadow-inkstone' | 'forest-night';
   cjkTemplateId: 'vmark-default';
   cjkVisualSpacing: boolean;
   editorFontSize: 'sm' | 'md' | 'lg';
@@ -29,6 +32,7 @@ export interface AmarkSettings {
 }
 
 export const DEFAULT_AMARK_SETTINGS: AmarkSettings = {
+  themeMode: 'system',
   skinPreset: 'meadow-inkstone',
   cjkTemplateId: 'vmark-default',
   cjkVisualSpacing: true,

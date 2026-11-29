@@ -51,6 +51,11 @@ export const AppRoot: React.FC<AppRootProps> = ({
     initialSnapshot?.settings?.defaultMode ?? 'wysiwyg'
   );
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [systemDark, setSystemDark] = useState<boolean>(() =>
+    typeof window !== 'undefined'
+      ? Boolean(window.matchMedia?.('(prefers-color-scheme: dark)').matches)
+      : false
+  );
   const [transportKind, setTransportKind] = useState<TransportKind>('connecting');
   const [selection, setSelection] = useState<SelectionInfo | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
@@ -161,13 +166,28 @@ export const AppRoot: React.FC<AppRootProps> = ({
     setErrorBanner(null);
   }, []);
 
+  // Track OS prefers-color-scheme in real time for "system" auto-follow mode
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = (e: MediaQueryListEvent) => setSystemDark(e.matches);
+    setSystemDark(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  const themeMode = snapshot?.settings?.themeMode ?? DEFAULT_AMARK_SETTINGS.themeMode;
+  const effectiveTheme: 'light' | 'dark' =
+    themeMode === 'dark' ? 'dark' : themeMode === 'light' ? 'light' : systemDark ? 'dark' : 'light';
+
+  useEffect(() => {
+    applyDocumentTheme(effectiveTheme);
+    document.documentElement.dataset.theme = effectiveTheme;
+    document.documentElement.classList.toggle('dark', effectiveTheme === 'dark');
+  }, [effectiveTheme]);
+
   useEffect(() => {
     const syncHostContext = () => {
-      const ctx = mcpApp.getHostContext();
-      if (ctx?.theme) {
-        applyDocumentTheme(ctx.theme);
-        document.documentElement.dataset.theme = ctx.theme;
-      }
       const hostCaps = mcpApp.getHostCapabilities();
       setCaps({
         canMessage: Boolean(hostCaps?.message),
@@ -523,6 +543,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
         {errorBanner && <div className="vmark-alert-warn">⚠️ {errorBanner}</div>}
         <SettingsPanel
           settings={activeSettings}
+          effectiveTheme={effectiveTheme}
           workspaceRoot={snapshot.workspace.workspaceRoot}
           transportKind={transportKind}
           onClose={() => setSettingsOpen(false)}

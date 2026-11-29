@@ -1,21 +1,30 @@
 import React from 'react';
-import { ArrowLeft, Check, FileCode2, Palette, Sliders, Sparkles } from 'lucide-react';
+import {
+  ArrowLeft,
+  Check,
+  FileCode2,
+  Monitor,
+  Moon,
+  Palette,
+  Sliders,
+  Sparkles,
+  Sun,
+} from 'lucide-react';
 import type { AmarkSettings, TransportKind } from '../../shared/protocol.js';
 import { HeaderRightCluster } from './HeaderRightCluster.js';
 
 interface SettingsPanelProps {
   settings: AmarkSettings;
+  effectiveTheme: 'light' | 'dark';
   workspaceRoot: string;
   transportKind: TransportKind;
   onClose: () => void;
   onUpdateSettings: (patch: Partial<AmarkSettings>) => void;
 }
 
-const RESERVED_SKINS = [
-  { id: 'meadow-inkstone', label: '🌱 草墨石砚（夜间配对幽林深色）', active: true, badge: '默认启用' },
-  { id: 'morandi', label: 'MO 莫兰迪矿物', active: false, badge: '待实装' },
-  { id: 'absolutely', label: '✳️ 暖白羊皮纸', active: false, badge: '待实装' },
-  { id: 'host-native', label: 'A 原生默认色', active: false, badge: '待实装' },
+const FUTURE_SKINS = [
+  { id: 'morandi', label: 'MO 莫兰迪矿物', badge: '待实装' },
+  { id: 'absolutely', label: '✳️ 暖白羊皮纸', badge: '待实装' },
 ] as const;
 
 const CJK_TEMPLATES = [
@@ -44,11 +53,14 @@ const CJK_TEMPLATES = [
 
 export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   settings,
+  effectiveTheme,
   workspaceRoot,
   transportKind,
   onClose,
   onUpdateSettings,
 }) => {
+  const isSystemFollow = (settings.themeMode ?? 'system') === 'system';
+
   return (
     <div className="vmark-settings-page">
       <div className="vmark-toolbar">
@@ -68,26 +80,102 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
       </div>
 
       <div className="vmark-settings-body">
-        {/* 1. Core Reserved: Editor Skin Switcher */}
+        {/* 1. Built-in Day/Night Skins (草墨石砚 × 幽森模式) + System Follow */}
         <section className="vmark-settings-card">
           <div className="vmark-settings-card-head">
             <div className="vmark-settings-card-title">
               <Palette size={14} />
-              <span>编辑器皮肤切换</span>
+              <span>外观模式与内置皮肤</span>
             </div>
-            <span className="vmark-settings-tag">界面预留</span>
+            <button
+              type="button"
+              className={`vmark-follow-sys-btn ${isSystemFollow ? 'is-on' : ''}`}
+              onClick={() =>
+                onUpdateSettings({
+                  themeMode: isSystemFollow ? effectiveTheme : 'system',
+                })
+              }
+              title="开启后根据系统日夜状态自动在「草墨石砚」与「幽森模式」间切换"
+            >
+              <Monitor size={12} />
+              <span>跟随系统夜间模式：{isSystemFollow ? '已开启' : '手动锁定'}</span>
+            </button>
           </div>
-          <p className="vmark-settings-desc">
-            当前默认独立内置「草墨石砚」定制配色体系（日间草墨石砚 × 夜间自动切换幽林深色），多皮肤内置切换将在后续版本开放。
-          </p>
+
+          <div className="vmark-setting-row" style={{ borderTop: 'none', paddingTop: 2 }}>
+            <div>
+              <div className="vmark-setting-label">日夜切换策略</div>
+              <div className="vmark-setting-sub">支持自动跟随系统日夜，或手动固定日间 / 夜间皮肤</div>
+            </div>
+            <div className="vmark-segmented">
+              <button
+                type="button"
+                className={settings.themeMode === 'system' ? 'active' : ''}
+                onClick={() => onUpdateSettings({ themeMode: 'system' })}
+              >
+                跟随系统
+              </button>
+              <button
+                type="button"
+                className={settings.themeMode === 'light' ? 'active' : ''}
+                onClick={() =>
+                  onUpdateSettings({ themeMode: 'light', skinPreset: 'meadow-inkstone' })
+                }
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                  <Sun size={11} /> 日间
+                </span>
+              </button>
+              <button
+                type="button"
+                className={settings.themeMode === 'dark' ? 'active' : ''}
+                onClick={() =>
+                  onUpdateSettings({ themeMode: 'dark', skinPreset: 'forest-night' })
+                }
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                  <Moon size={11} /> 夜间
+                </span>
+              </button>
+            </div>
+          </div>
+
           <div className="vmark-skin-grid">
-            {RESERVED_SKINS.map((skin) => (
+            <button
+              type="button"
+              className={`vmark-skin-option ${effectiveTheme === 'light' ? 'is-selected' : ''}`}
+              onClick={() =>
+                onUpdateSettings({ themeMode: 'light', skinPreset: 'meadow-inkstone' })
+              }
+              title="点击手动切换至日间皮肤：草墨石砚"
+            >
+              <span>🌱 草墨石砚（日间）</span>
+              <span className="vmark-skin-badge">
+                {effectiveTheme === 'light' ? (isSystemFollow ? '自动生效' : '当前锁定') : '点击切换'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              className={`vmark-skin-option ${effectiveTheme === 'dark' ? 'is-selected' : ''}`}
+              onClick={() =>
+                onUpdateSettings({ themeMode: 'dark', skinPreset: 'forest-night' })
+              }
+              title="点击手动切换至夜间黑绿皮肤：幽森模式"
+            >
+              <span>🌲 幽森模式（夜间）</span>
+              <span className="vmark-skin-badge">
+                {effectiveTheme === 'dark' ? (isSystemFollow ? '自动生效' : '当前锁定') : '点击切换'}
+              </span>
+            </button>
+
+            {FUTURE_SKINS.map((skin) => (
               <button
                 key={skin.id}
                 type="button"
-                className={`vmark-skin-option ${skin.active ? 'is-selected' : 'is-reserved'}`}
-                disabled={!skin.active}
-                title={skin.active ? '当前正在使用' : '皮肤槽位已预留，后续版本实装'}
+                className="vmark-skin-option is-reserved"
+                disabled
+                title="更多内置皮肤将在后续版本开放"
               >
                 <span>{skin.label}</span>
                 <span className="vmark-skin-badge">{skin.badge}</span>

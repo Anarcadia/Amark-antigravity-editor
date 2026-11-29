@@ -21,9 +21,9 @@
 .dark {
   --bg-primary: #181b18;
   --bg-secondary: #202420;
-  --bg-tertiary: #292f2a;
+  --bg-tertiary: #2b382d;
   --text-primary: #eaefea;
-  --text-secondary: #8d968e;
+  --text-secondary: #9aa49b;
   --text-tertiary: #687169;
   --border-primary: #2d342e;
   --border-secondary: #242a25;
@@ -32,6 +32,76 @@
   --accent-warning: #e5a93c;
   --accent-danger: #ec625e;
   --selection-bg: rgba(92, 184, 112, 0.28);
+}
+
+.ProseMirror a {
+  color: var(--accent-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+[data-theme="dark"] .ProseMirror a {
+  color: #7ad482;
+}
+
+[data-theme="dark"] .vmark-source-host .cm-cursor,
+[data-theme="dark"] .vmark-source-host .cm-dropCursor {
+  border-left-color: #74cf7b !important;
+}
+
+[data-theme="dark"] .vmark-source-host .cm-activeLine {
+  background-color: rgba(92, 184, 112, 0.08) !important;
+}
+
+[data-theme="dark"] .vmark-source-host .cm-activeLineGutter {
+  background-color: #243026 !important;
+  color: #cfe4d1 !important;
+}
+
+[data-theme="dark"] .vmark-source-host .cm-content {
+  caret-color: #74cf7b;
+}
+
+/* Dark-readable CodeMirror 6 syntax overrides for 幽森模式 */
+[data-theme="dark"] .vmark-source-host .ͼb { color: #80c776; font-weight: 600; }
+[data-theme="dark"] .vmark-source-host .ͼc,
+[data-theme="dark"] .vmark-source-host .ͼd { color: #7ad482; }
+[data-theme="dark"] .vmark-source-host .ͼe { color: #a6e8ac; }
+[data-theme="dark"] .vmark-source-host .ͼi,
+[data-theme="dark"] .vmark-source-host .ͼj { color: #e5b976; }
+[data-theme="dark"] .vmark-source-host .ͼm { color: #7f8880; }
+
+.vmark-follow-sys-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-primary);
+  background: var(--bg-primary);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 140ms ease;
+}
+
+.vmark-follow-sys-btn:hover {
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+
+.vmark-follow-sys-btn.is-on {
+  background: #e5f3e6;
+  border-color: rgba(56, 107, 75, 0.45);
+  color: #234930;
+}
+
+[data-theme="dark"] .vmark-follow-sys-btn.is-on {
+  background: rgba(70, 145, 85, 0.24);
+  border-color: rgba(115, 205, 148, 0.45);
+  color: #80c776;
 }
 
 ::selection {

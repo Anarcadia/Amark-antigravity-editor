@@ -56,23 +56,26 @@ async function bootstrap(): Promise<void> {
     }
   };
 
-  mcpApp.onhostcontextchanged = (ctx) => {
-    if (ctx.theme) {
-      applyDocumentTheme(ctx.theme);
-      document.documentElement.dataset.theme = ctx.theme;
+  const resolveBootTheme = (): 'light' | 'dark' => {
+    const mode = initialSnapshot?.settings?.themeMode ?? 'system';
+    if (mode === 'dark') return 'dark';
+    if (mode === 'light') return 'light';
+    if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches) {
+      return 'dark';
     }
+    return 'light';
   };
 
   try {
     await mcpApp.connect();
-    const ctx = mcpApp.getHostContext();
-    if (ctx?.theme) {
-      applyDocumentTheme(ctx.theme);
-      document.documentElement.dataset.theme = ctx.theme;
-    }
   } catch {
     // Allow standalone preview outside MCP host during local browser debugging
   }
+
+  const bootTheme = resolveBootTheme();
+  applyDocumentTheme(bootTheme);
+  document.documentElement.dataset.theme = bootTheme;
+  document.documentElement.classList.toggle('dark', bootTheme === 'dark');
 
   const rootEl = document.getElementById('root');
   if (!rootEl) return;
