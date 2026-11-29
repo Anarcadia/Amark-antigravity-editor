@@ -2,6 +2,19 @@
 
 All notable changes to **Amark** (`Amark-antigravity-editor`) are documented in this file.
 
+## [0.3.0-beta.6] - 2026-11-30
+
+### Added
+- **Native Japanese UI Edition (`日本語` Pack + Anti-中華フォント Font Stack & JIS Kinsoku)**:
+  - Enabled one-click **`日本語`** interface language switching across all UI panels, tooltips, Roundtrip Guard notices, updater statuses, and `SessionStart`/`PreInvocation` hook blocks (with 100% 3-way key & `{placeholder}` parity across `zh-CN`, `en`, and `ja`, decoupled from manuscript typography template selection).
+  - Automatically applies native macOS/Windows Japanese UI & prose font stacks (`Hiragino Sans` / `Hiragino Kaku Gothic ProN` / `Yu Gothic UI` / `Meiryo` / `Noto Sans JP`) under `data-locale="ja"` and Japanese typography templates to eliminate Chinese Han unification glyph bleed, paired with `line-break: strict` JIS X 4051 kinsoku shori.
+- **Dual Japanese Typography Engine (`ja-standard` JTF / Web & `ja-novel` JIS / Pixiv)**:
+  - **`日本語・標準組版（JTF / Web記事）` (`ja-standard`)**: Normalizes reader comma `、` (`U+3001`) & period `。`, surgically composes halfwidth katakana + dakuten/handakuten (`ｶﾞ→ガ`, `ﾊﾟ→パ`) without corrupting fullwidth space `　`, `①`, or `℃`, converts `--` / `——` to tight 2-em `――` (`U+2015 × 2`), enforces even-paired `……` (`U+2026`), cleans stray spaces around brackets & `・`, and follows JTF §3.1.1 (no forced ASCII hard spaces between Japanese and Latin/numbers).
+  - **`日本語・小説／文芸組版（JIS / Pixiv）` (`ja-novel`)**: Adds automatic fullwidth space `　` (`U+3000`) after `！` / `？` / `！？` before prose (exempting closing brackets and kaomoji), converts 3-dot nakaguro `・・・` to `……`, preserves narrative leading `　` indent while de-indenting opening dialogue `「` / `『` (`行頭括弧の字下げなし`), and shields `｜漢字《かんじ》` ruby & kaomoji.
+- **Lossless WYSIWYG Furigana `<ruby>` Node & Native Japanese Quick-AI Prompts**:
+  - Added inline `JapaneseRuby` TipTap extension + Turndown serializer supporting lossless WYSIWYG rendering and roundtrip of `<ruby>漢字<rt>かんじ</rt></ruby>` (and `<rp>`) without triggering Source Guard.
+  - Transcreated native Japanese prompt presets targeting Japanese LLM habits: **`AI臭を消す`** (eliminating katakana buzzwords, mechanical conjunction chains, textbook endings, and `だ・である` / `です・ます` mixing), **`加筆`**, and 3 locked **`整形変換`** presets including dedicated CommonMark Japanese `**「鉤括弧」**` bold-boundary repair.
+
 ## [0.3.0-beta.5] - 2026-11-29
 
 ### Added
