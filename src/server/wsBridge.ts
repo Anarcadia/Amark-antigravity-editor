@@ -179,6 +179,12 @@ export class WsBridgeServer {
           this.send(ws, { type: 'state', snapshot });
           break;
         }
+        case 'update_settings': {
+          const sid = this.resolveMsgSession(ws, msg.sessionId);
+          const snapshot = this.store.updateSettings(msg.patch, sid);
+          this.send(ws, { type: 'state', snapshot });
+          break;
+        }
         case 'save': {
           const sid = this.resolveMsgSession(ws, msg.sessionId);
           const snapshot = this.store.saveDocument(msg.docId, msg.saveAsPath, sid);

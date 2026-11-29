@@ -8,15 +8,16 @@ import {
   Folder,
   Lock,
   Search,
-  Wifi,
-  Link2,
 } from 'lucide-react';
 import type { TransportKind, WorkspaceState } from '../../shared/protocol.js';
+import { HeaderRightCluster } from './HeaderRightCluster.js';
 
 interface WorkspaceHomeProps {
   workspace: WorkspaceState;
   recentFiles: string[];
   transportKind: TransportKind;
+  settingsOpen: boolean;
+  onToggleSettings: () => void;
   onBrowseDir: (dirPath?: string) => void;
   onOpenFile: (filePath: string) => void;
   onCreateFile: (fileName: string, dirPath?: string) => void;
@@ -26,6 +27,8 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
   workspace,
   recentFiles,
   transportKind,
+  settingsOpen,
+  onToggleSettings,
   onBrowseDir,
   onOpenFile,
   onCreateFile,
@@ -53,27 +56,29 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
       : `${workspace.workspaceName}${workspace.relativeDir}`;
 
   return (
-    <div className="vmark-home">
-      {/* Locked Session Workspace Header */}
-      <div className="vmark-home-header">
-        <div style={{ minWidth: 0 }}>
-          <div className="vmark-home-title">
-            <Lock size={13} style={{ opacity: 0.7 }} />
-            <span>{workspace.workspaceName}</span>
-            <span className="vmark-pill-tag">当前会话工作区</span>
-          </div>
-          <div className="vmark-home-sub" title={workspace.workspaceRoot}>
-            {workspace.workspaceRoot}
+    <div className="vmark-home-wrap">
+      <div className="vmark-toolbar">
+        <div className="vmark-toolbar-group" style={{ flex: 1, minWidth: 0 }}>
+          <div className="vmark-home-title" title={workspace.workspaceRoot}>
+            <Lock size={13} style={{ opacity: 0.7, flexShrink: 0 }} />
+            <span className="vmark-doc-name" style={{ maxWidth: 150 }}>
+              {workspace.workspaceName}
+            </span>
+            <span className="vmark-pill-tag">当前工作区</span>
           </div>
         </div>
-        <span
-          className="vmark-badge"
-          title={`同步通道：${transportKind === 'ws' ? '强化同步 (WebSocket)' : transportKind === 'rpc' ? '兜底同步 (RPC)' : '握手中'}`}
-        >
-          {transportKind === 'ws' ? <Wifi size={11} /> : <Link2 size={11} />}
-          <span>{transportKind === 'ws' ? '强化同步' : transportKind === 'rpc' ? '兜底同步' : '握手中'}</span>
-        </span>
+
+        <HeaderRightCluster
+          transportKind={transportKind}
+          settingsOpen={settingsOpen}
+          onToggleSettings={onToggleSettings}
+        />
       </div>
+
+      <div className="vmark-home">
+        <div className="vmark-home-sub" title={workspace.workspaceRoot}>
+          根路径已锁定：{workspace.workspaceRoot}
+        </div>
 
       {/* Create New Document Inside Current Subdirectory */}
       <form className="vmark-create-box" onSubmit={handleCreateSubmit}>
@@ -186,6 +191,7 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
             ))
           )}
         </div>
+      </div>
       </div>
     </div>
   );

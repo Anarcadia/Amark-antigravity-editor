@@ -20,6 +20,22 @@ export interface PinnedQuote {
   createdAt: string;
 }
 
+export interface AmarkSettings {
+  skinPreset: 'host-default';
+  cjkTemplateId: 'vmark-default';
+  cjkVisualSpacing: boolean;
+  editorFontSize: 'sm' | 'md' | 'lg';
+  defaultMode: EditorMode;
+}
+
+export const DEFAULT_AMARK_SETTINGS: AmarkSettings = {
+  skinPreset: 'host-default',
+  cjkTemplateId: 'vmark-default',
+  cjkVisualSpacing: true,
+  editorFontSize: 'md',
+  defaultMode: 'wysiwyg',
+};
+
 export interface ReviewProposal {
   id: string;
   baseRevision: string;
@@ -63,6 +79,7 @@ export interface DocumentSnapshot {
   pendingProposal: ReviewProposal | null;
   recentFiles: string[];
   workspace: WorkspaceState;
+  settings: AmarkSettings;
 }
 
 export interface BootConfig {
@@ -106,6 +123,12 @@ export type WsClientMessage =
       requestId?: string;
       sessionId?: string;
       nativeContextActive?: boolean;
+    }
+  | {
+      type: 'update_settings';
+      requestId?: string;
+      sessionId?: string;
+      patch: Partial<AmarkSettings>;
     }
   | { type: 'save'; requestId?: string; sessionId?: string; docId: string; saveAsPath?: string }
   | { type: 'save_copy'; requestId?: string; sessionId?: string; docId?: string; targetPath: string }

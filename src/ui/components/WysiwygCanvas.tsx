@@ -13,6 +13,7 @@ interface WysiwygCanvasProps {
   docId: string;
   bodyMarkdown: string;
   canSendMessage: boolean;
+  cjkVisualSpacing: boolean;
   onBodyChange: (nextBodyMarkdown: string) => void;
   onSelectionChange: (selection: SelectionInfo) => void;
   onPinSelection: (selection: SelectionInfo) => void;
@@ -23,6 +24,7 @@ export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
   docId,
   bodyMarkdown,
   canSendMessage,
+  cjkVisualSpacing,
   onBodyChange,
   onSelectionChange,
   onPinSelection,
@@ -31,6 +33,8 @@ export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
   const isApplyingExternal = useRef(false);
   const lastEmittedBody = useRef(bodyMarkdown);
   const lastDocId = useRef(docId);
+  const cjkSpacingRef = useRef(cjkVisualSpacing);
+  cjkSpacingRef.current = cjkVisualSpacing;
 
   const [bubblePos, setBubblePos] = useState<{
     top: number;
@@ -53,7 +57,7 @@ export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
       TableCell,
       TaskList,
       TaskItem.configure({ nested: true }),
-      CJKLetterSpacing.configure({ isEnabled: () => true }),
+      CJKLetterSpacing.configure({ isEnabled: () => cjkSpacingRef.current }),
     ],
     content: markdownBodyToHtml(bodyMarkdown),
     shouldRerenderOnTransaction: false,
@@ -127,6 +131,11 @@ export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
     }
     setBubblePos(null);
   }, [editor, docId, bodyMarkdown]);
+
+  useEffect(() => {
+    if (!editor) return;
+    editor.view.dispatch(editor.state.tr.setMeta('cjkSpacingToggle', cjkVisualSpacing));
+  }, [editor, cjkVisualSpacing]);
 
   return (
     <div className="vmark-wysiwyg-wrap tiptap-editor">

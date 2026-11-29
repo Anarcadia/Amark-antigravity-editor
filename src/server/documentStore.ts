@@ -7,13 +7,15 @@ import {
   formatCjkPunctuation,
   formatCjkSpacing,
 } from '../shared/cjkTransform.js';
-import type {
-  DirectoryEntry,
-  DocumentSnapshot,
-  PinnedQuote,
-  ReviewProposal,
-  SelectionInfo,
-  WorkspaceState,
+import {
+  DEFAULT_AMARK_SETTINGS,
+  type AmarkSettings,
+  type DirectoryEntry,
+  type DocumentSnapshot,
+  type PinnedQuote,
+  type ReviewProposal,
+  type SelectionInfo,
+  type WorkspaceState,
 } from '../shared/protocol.js';
 
 export const DEFAULT_SESSION_ID = 'default';
@@ -53,6 +55,7 @@ interface PersistedState {
   lastSessionId?: string;
   recentFiles: string[];
   sessions?: Record<string, SessionView>;
+  settings?: AmarkSettings;
 }
 
 interface HookSessionRecord {
@@ -150,6 +153,7 @@ export class DocumentStore {
   private hostRoots: string[] = [];
   private lastSessionId: string = DEFAULT_SESSION_ID;
   private recentFiles: string[] = [];
+  private settings: AmarkSettings = { ...DEFAULT_AMARK_SETTINGS };
   private sessionsWatcher?: fs.FSWatcher;
 
   constructor(options: DocumentStoreOptions) {
@@ -556,6 +560,7 @@ export class DocumentStore {
         pendingProposal: null,
         recentFiles,
         workspace,
+        settings: { ...this.settings },
       };
     }
 
@@ -577,6 +582,7 @@ export class DocumentStore {
       pendingProposal: doc.pendingProposal,
       recentFiles,
       workspace,
+      settings: { ...this.settings },
     };
   }
 
@@ -589,6 +595,7 @@ export class DocumentStore {
       lastSessionId: this.lastSessionId,
       recentFiles: this.recentFiles.slice(0, 30),
       sessions: sessionsObj,
+      settings: { ...this.settings },
     };
     atomicWriteFileSync(this.statePath, JSON.stringify(state, null, 2));
   }
@@ -609,6 +616,12 @@ export class DocumentStore {
         }
         if (savedState.lastSessionId) {
           this.lastSessionId = savedState.lastSessionId;
+        }
+        if (savedState.settings && typeof savedState.settings === 'object') {
+          this.settings = {
+            ...DEFAULT_AMARK_SETTINGS,
+            ...savedState.settings,
+          };
         }
       } catch {
         // ignore corrupted state
@@ -1067,6 +1080,20 @@ export class DocumentStore {
     this.writeSessionFocusFile(session, doc);
     this.persistMeta();
     this.emitSessionChange(session.sessionId);
+    return this.toSnapshot(session, doc);
+  }
+
+  updateSettings(patch: Partial<AmarkSettings>, sessionId?: string): DocumentSnapshot {
+    const session = this.ensureSession(sessionId);
+    this.settings = {
+      ...this.settings,
+      ...patch,
+    };
+    this.persistMeta();
+    for (const sid of this.sessions.keys()) {
+      this.emitSessionChange(sid);
+    }
+    const doc = session.activeDocId ? (this.docs.get(session.activeDocId) ?? null) : null;
     return this.toSnapshot(session, doc);
   }
 

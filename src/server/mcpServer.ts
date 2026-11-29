@@ -588,5 +588,32 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
     }
   );
 
+  server.registerTool(
+    'amark_app_settings',
+    {
+      title: 'App Update Settings',
+      description: 'Internal app-only tool to persist Amark UI & typography preferences.',
+      inputSchema: {
+        sessionId: z.string().optional(),
+        cjkVisualSpacing: z.boolean().optional(),
+        editorFontSize: z.enum(['sm', 'md', 'lg']).optional(),
+        defaultMode: z.enum(['wysiwyg', 'source']).optional(),
+      },
+      _meta: APP_ONLY_META,
+    },
+    async (args, extra) => {
+      const sid = store.markSessionActive(extractSessionId(extra, args.sessionId));
+      const patch: Record<string, unknown> = {};
+      if (args.cjkVisualSpacing !== undefined) patch.cjkVisualSpacing = args.cjkVisualSpacing;
+      if (args.editorFontSize !== undefined) patch.editorFontSize = args.editorFontSize;
+      if (args.defaultMode !== undefined) patch.defaultMode = args.defaultMode;
+      const snapshot = store.updateSettings(patch, sid);
+      return {
+        content: [{ type: 'text', text: 'settings:updated' }],
+        structuredContent: buildCompactStructuredSnapshot(snapshot),
+      };
+    }
+  );
+
   return server;
 }

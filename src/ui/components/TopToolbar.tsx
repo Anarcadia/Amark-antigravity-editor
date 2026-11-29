@@ -9,6 +9,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import type { EditorMode, TransportKind } from '../../shared/protocol.js';
+import { HeaderRightCluster } from './HeaderRightCluster.js';
 
 interface TopToolbarProps {
   title: string;
@@ -19,6 +20,8 @@ interface TopToolbarProps {
   mode: EditorMode;
   transportKind: TransportKind;
   canRollbackCjk: boolean;
+  settingsOpen: boolean;
+  onToggleSettings: () => void;
   onModeChange: (mode: EditorMode) => void;
   onOptimizeCjk: () => void;
   onRollbackCjk: () => void;
@@ -35,6 +38,8 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   mode,
   transportKind,
   canRollbackCjk,
+  settingsOpen,
+  onToggleSettings,
   onModeChange,
   onOptimizeCjk,
   onRollbackCjk,
@@ -79,7 +84,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   return (
     <>
       <div className="vmark-toolbar">
-        <div className="vmark-toolbar-group" style={{ flex: 1 }}>
+        <div className="vmark-toolbar-group" style={{ flex: 1, minWidth: 0 }}>
           <button
             type="button"
             className="vmark-btn"
@@ -90,18 +95,17 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             <span>目录</span>
           </button>
 
-          <div className="vmark-doc-title" title={filePath ?? title}>
-            <FileText size={13} />
+          <div
+            className="vmark-doc-title"
+            title={`${filePath ?? title} · ${statusLabel} (${revision})`}
+          >
+            <FileText size={13} style={{ flexShrink: 0 }} />
             <span className="vmark-doc-name">{title}</span>
-          </div>
-
-          <span className="vmark-autosave-pill" title={`原文件自动实时保存 · ${revision}`}>
             <span className={`vmark-dot ${dirty || saving ? 'dirty' : 'clean'}`} />
-            <span>{statusLabel}</span>
-          </span>
+          </div>
         </div>
 
-        <div className="vmark-toolbar-group">
+        <div className="vmark-toolbar-group" style={{ flexShrink: 0 }}>
           <div className="vmark-segmented" role="tablist" aria-label="编辑模式">
             <button
               type="button"
@@ -123,68 +127,74 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             <button
               type="button"
               className="vmark-btn"
-            title="更多操作（CJK排版优化、另存为副本、返回目录）"
-            aria-expanded={menuOpen}
-            onClick={() => setMenuOpen((v) => !v)}
-          >
-            <MoreHorizontal size={14} />
-          </button>
+              title="更多操作（CJK排版优化、另存为副本、返回目录）"
+              aria-expanded={menuOpen}
+              onClick={() => setMenuOpen((v) => !v)}
+            >
+              <MoreHorizontal size={14} />
+            </button>
 
-          {menuOpen && (
-            <div className="vmark-dropdown">
-              <button
-                type="button"
-                className="vmark-dropdown-item"
-                onClick={() => {
-                  setMenuOpen(false);
-                  onOptimizeCjk();
-                }}
-              >
-                <Sparkles size={13} />
-                <span>CJK排版优化</span>
-                <span className="vmark-dropdown-kbd">⌥⇧F</span>
-              </button>
-              <button
-                type="button"
-                className="vmark-dropdown-item"
-                disabled={!canRollbackCjk}
-                title={
-                  canRollbackCjk
-                    ? '将全文还原到刚执行的 CJK排版优化 之前'
-                    : '仅在刚点击 CJK排版优化 且之后未对正文做任何修改时可回滚'
-                }
-                onClick={() => {
-                  if (!canRollbackCjk) return;
-                  setMenuOpen(false);
-                  onRollbackCjk();
-                }}
-              >
-                <RotateCcw size={13} />
-                <span>回滚上次排版优化</span>
-              </button>
-              <div className="vmark-dropdown-sep" />
-              <button type="button" className="vmark-dropdown-item" onClick={handleOpenSaveCopy}>
-                <CopyPlus size={13} />
-                <span>另存为副本…</span>
-              </button>
-              <button
-                type="button"
-                className="vmark-dropdown-item"
-                onClick={() => {
-                  setMenuOpen(false);
-                  onBackToWorkspace();
-                }}
-              >
-                <FolderOpen size={13} />
-                <span>返回目录 / 打开文档</span>
-              </button>
+            {menuOpen && (
+              <div className="vmark-dropdown">
+                <button
+                  type="button"
+                  className="vmark-dropdown-item"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onOptimizeCjk();
+                  }}
+                >
+                  <Sparkles size={13} />
+                  <span>CJK排版优化</span>
+                  <span className="vmark-dropdown-kbd">⌥⇧F</span>
+                </button>
+                <button
+                  type="button"
+                  className="vmark-dropdown-item"
+                  disabled={!canRollbackCjk}
+                  title={
+                    canRollbackCjk
+                      ? '将全文还原到刚执行的 CJK排版优化 之前'
+                      : '仅在刚点击 CJK排版优化 且之后未对正文做任何修改时可回滚'
+                  }
+                  onClick={() => {
+                    if (!canRollbackCjk) return;
+                    setMenuOpen(false);
+                    onRollbackCjk();
+                  }}
+                >
+                  <RotateCcw size={13} />
+                  <span>回滚上次排版优化</span>
+                </button>
+                <div className="vmark-dropdown-sep" />
+                <button type="button" className="vmark-dropdown-item" onClick={handleOpenSaveCopy}>
+                  <CopyPlus size={13} />
+                  <span>另存为副本…</span>
+                </button>
+                <button
+                  type="button"
+                  className="vmark-dropdown-item"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onBackToWorkspace();
+                  }}
+                >
+                  <FolderOpen size={13} />
+                  <span>返回目录 / 打开文档</span>
+                </button>
                 <div className="vmark-dropdown-sep" />
                 <div className="vmark-dropdown-meta">
-                  通道：{transportKind === 'ws' ? '⚡ 强化同步' : transportKind === 'rpc' ? '🔗 兜底同步' : '⏳ 握手中'} · {revision}
+                  {statusLabel} · {revision}
                 </div>
               </div>
             )}
           </div>
+
+          <HeaderRightCluster
+            transportKind={transportKind}
+            settingsOpen={settingsOpen}
+            onToggleSettings={onToggleSettings}
+          />
         </div>
       </div>
 

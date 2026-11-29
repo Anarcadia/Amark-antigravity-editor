@@ -7,16 +7,19 @@ import {
 } from '@modelcontextprotocol/ext-apps';
 import { joinFrontmatter, splitFrontmatter } from '../shared/frontmatter.js';
 import { optimizeCjkTypography } from '../shared/cjkTransform.js';
-import type {
-  BootConfig,
-  DocumentSnapshot,
-  EditorMode,
-  SelectionInfo,
-  TransportKind,
+import {
+  DEFAULT_AMARK_SETTINGS,
+  type AmarkSettings,
+  type BootConfig,
+  type DocumentSnapshot,
+  type EditorMode,
+  type SelectionInfo,
+  type TransportKind,
 } from '../shared/protocol.js';
 import { AdaptiveEditorTransport } from './transport.js';
 import { TopToolbar } from './components/TopToolbar.js';
 import { WorkspaceHome } from './components/WorkspaceHome.js';
+import { SettingsPanel } from './components/SettingsPanel.js';
 import { FrontmatterBar } from './components/FrontmatterBar.js';
 import { ReviewBanner } from './components/ReviewBanner.js';
 import { WysiwygCanvas } from './components/WysiwygCanvas.js';
@@ -35,7 +38,10 @@ export const AppRoot: React.FC<AppRootProps> = ({
 }) => {
   const [snapshot, setSnapshot] = useState<DocumentSnapshot | null>(initialSnapshot);
   const [localContent, setLocalContent] = useState<string>(initialSnapshot?.content ?? '');
-  const [mode, setMode] = useState<EditorMode>('wysiwyg');
+  const [mode, setMode] = useState<EditorMode>(
+    initialSnapshot?.settings?.defaultMode ?? 'wysiwyg'
+  );
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [transportKind, setTransportKind] = useState<TransportKind>('connecting');
   const [selection, setSelection] = useState<SelectionInfo | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
@@ -56,12 +62,21 @@ export const AppRoot: React.FC<AppRootProps> = ({
   localContentRef.current = localContent;
   const cjkRollbackRef = useRef(cjkRollback);
   cjkRollbackRef.current = cjkRollback;
+  const lastDocIdForModeRef = useRef<string>(initialSnapshot?.docId ?? '');
   const lastSyncedPinKeyRef = useRef<string>('');
 
   const applyServerSnapshot = useCallback((next: DocumentSnapshot) => {
     const rb = cjkRollbackRef.current;
     if (rb && (!next.hasActiveDocument || next.docId !== rb.docId || next.content !== rb.afterContent)) {
       setCjkRollback(null);
+    }
+    if (next.hasActiveDocument && next.docId && next.docId !== lastDocIdForModeRef.current) {
+      lastDocIdForModeRef.current = next.docId;
+      if (next.settings?.defaultMode) {
+        setMode(next.settings.defaultMode);
+      }
+    } else if (!next.hasActiveDocument) {
+      lastDocIdForModeRef.current = '';
     }
     setSnapshot(next);
     setLocalContent(next.content);
@@ -278,6 +293,21 @@ export const AppRoot: React.FC<AppRootProps> = ({
     void transportRef.current?.clearPins(caps.canContext);
   }, [caps.canContext]);
 
+  const handleUpdateSettings = useCallback((patch: Partial<AmarkSettings>) => {
+    if (patch.defaultMode) {
+      setMode(patch.defaultMode);
+    }
+    setSnapshot((prev) =>
+      prev
+        ? {
+            ...prev,
+            settings: { ...(prev.settings ?? DEFAULT_AMARK_SETTINGS), ...patch },
+          }
+        : prev
+    );
+    void transportRef.current?.updateSettings(patch);
+  }, []);
+
   const handleQuickAiAction = useCallback(
     (promptPrefix: string, selectedText: string) => {
       if (!caps.canMessage) return;
@@ -359,6 +389,8 @@ export const AppRoot: React.FC<AppRootProps> = ({
     );
   };
 
+  const activeSettings: AmarkSettings = snapshot?.settings ?? DEFAULT_AMARK_SETTINGS;
+
   if (!snapshot) {
     return (
       <div className="vmark-shell">
@@ -367,14 +399,32 @@ export const AppRoot: React.FC<AppRootProps> = ({
     );
   }
 
+  if (settingsOpen) {
+    return (
+      <div className="vmark-shell" data-font-size={activeSettings.editorFontSize}>
+        {errorBanner && <div className="vmark-alert-warn">⚠️ {errorBanner}</div>}
+        <SettingsPanel
+          settings={activeSettings}
+          workspaceRoot={snapshot.workspace.workspaceRoot}
+          transportKind={transportKind}
+          onClose={() => setSettingsOpen(false)}
+          onUpdateSettings={handleUpdateSettings}
+        />
+        {renderPinnedBar()}
+      </div>
+    );
+  }
+
   if (!snapshot.hasActiveDocument) {
     return (
-      <div className="vmark-shell">
+      <div className="vmark-shell" data-font-size={activeSettings.editorFontSize}>
         {errorBanner && <div className="vmark-alert-warn">⚠️ {errorBanner}</div>}
         <WorkspaceHome
           workspace={snapshot.workspace}
           recentFiles={snapshot.recentFiles}
           transportKind={transportKind}
+          settingsOpen={settingsOpen}
+          onToggleSettings={() => setSettingsOpen((v) => !v)}
           onBrowseDir={(dirPath) => void transportRef.current?.browseDir(dirPath)}
           onOpenFile={(filePath) => void transportRef.current?.openFile(filePath)}
           onCreateFile={(fileName, dirPath) =>
@@ -387,7 +437,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
   }
 
   return (
-    <div className="vmark-shell">
+    <div className="vmark-shell" data-font-size={activeSettings.editorFontSize}>
       <TopToolbar
         title={snapshot.title}
         filePath={snapshot.filePath}
@@ -397,6 +447,8 @@ export const AppRoot: React.FC<AppRootProps> = ({
         mode={mode}
         transportKind={transportKind}
         canRollbackCjk={canRollbackCjk}
+        settingsOpen={settingsOpen}
+        onToggleSettings={() => setSettingsOpen((v) => !v)}
         onModeChange={setMode}
         onOptimizeCjk={handleOptimizeCjk}
         onRollbackCjk={handleRollbackCjk}
@@ -430,6 +482,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
             docId={snapshot.docId}
             bodyMarkdown={fmSplit.body}
             canSendMessage={caps.canMessage}
+            cjkVisualSpacing={activeSettings.cjkVisualSpacing}
             onBodyChange={handleBodyChange}
             onSelectionChange={handleSelectionChange}
             onPinSelection={handlePinSelection}

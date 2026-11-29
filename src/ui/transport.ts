@@ -1,5 +1,6 @@
 import type { App } from '@modelcontextprotocol/ext-apps';
 import type {
+  AmarkSettings,
   BootConfig,
   DocumentSnapshot,
   SelectionInfo,
@@ -389,6 +390,23 @@ export class AdaptiveEditorTransport {
     const snap = await this.callAppTool<DocumentSnapshot & Record<string, unknown>>(
       'amark_app_pin',
       { action: 'clear', nativeContextActive }
+    );
+    if (snap && snap.workspace) this.cb.onSnapshot(snap as unknown as DocumentSnapshot);
+  }
+
+  async updateSettings(patch: Partial<AmarkSettings>): Promise<void> {
+    if (
+      this.sendWs({
+        type: 'update_settings',
+        sessionId: this.sessionId,
+        patch,
+      })
+    ) {
+      return;
+    }
+    const snap = await this.callAppTool<DocumentSnapshot & Record<string, unknown>>(
+      'amark_app_settings',
+      patch as Record<string, unknown>
     );
     if (snap && snap.workspace) this.cb.onSnapshot(snap as unknown as DocumentSnapshot);
   }
