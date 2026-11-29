@@ -1,11 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pin, X } from 'lucide-react';
 import { z } from 'zod';
-import {
-  applyDocumentTheme,
-  applyHostStyleVariables,
-  type App,
-} from '@modelcontextprotocol/ext-apps';
+import { applyDocumentTheme, type App } from '@modelcontextprotocol/ext-apps';
 import { joinFrontmatter, splitFrontmatter } from '../shared/frontmatter.js';
 import { optimizeCjkTypography } from '../shared/cjkTransform.js';
 import {
@@ -171,9 +167,6 @@ export const AppRoot: React.FC<AppRootProps> = ({
       if (ctx?.theme) {
         applyDocumentTheme(ctx.theme);
         document.documentElement.dataset.theme = ctx.theme;
-      }
-      if (ctx?.styles?.variables) {
-        applyHostStyleVariables(ctx.styles.variables);
       }
       const hostCaps = mcpApp.getHostCapabilities();
       setCaps({

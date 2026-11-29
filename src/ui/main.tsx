@@ -1,10 +1,6 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
-import {
-  App,
-  applyDocumentTheme,
-  applyHostStyleVariables,
-} from '@modelcontextprotocol/ext-apps';
+import { App, applyDocumentTheme } from '@modelcontextprotocol/ext-apps';
 import type { BootConfig, DocumentSnapshot, HostFileDescriptor } from '../shared/protocol.js';
 import { AppRoot } from './App.js';
 import './styles.css';
@@ -65,9 +61,6 @@ async function bootstrap(): Promise<void> {
       applyDocumentTheme(ctx.theme);
       document.documentElement.dataset.theme = ctx.theme;
     }
-    if (ctx.styles?.variables) {
-      applyHostStyleVariables(ctx.styles.variables);
-    }
   };
 
   try {
@@ -76,9 +69,6 @@ async function bootstrap(): Promise<void> {
     if (ctx?.theme) {
       applyDocumentTheme(ctx.theme);
       document.documentElement.dataset.theme = ctx.theme;
-    }
-    if (ctx?.styles?.variables) {
-      applyHostStyleVariables(ctx.styles.variables);
     }
   } catch {
     // Allow standalone preview outside MCP host during local browser debugging

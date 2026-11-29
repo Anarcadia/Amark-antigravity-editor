@@ -12,11 +12,10 @@ interface SettingsPanelProps {
 }
 
 const RESERVED_SKINS = [
-  { id: 'host-default', label: '跟随宿主外观', active: true, badge: '当前' },
-  { id: 'meadow', label: '🌱 草绿石砚', active: false, badge: '待实装' },
+  { id: 'meadow-inkstone', label: '🌱 草墨石砚（夜间配对幽林深色）', active: true, badge: '默认启用' },
   { id: 'morandi', label: 'MO 莫兰迪矿物', active: false, badge: '待实装' },
   { id: 'absolutely', label: '✳️ 暖白羊皮纸', active: false, badge: '待实装' },
-  { id: 'forest-night', label: '🌲 幽林深色', active: false, badge: '待实装' },
+  { id: 'host-native', label: 'A 原生默认色', active: false, badge: '待实装' },
 ] as const;
 
 const CJK_TEMPLATES = [
@@ -79,7 +78,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
             <span className="vmark-settings-tag">界面预留</span>
           </div>
           <p className="vmark-settings-desc">
-            独立画布皮肤系统已预留槽位，目前默认自动跟随 Antigravity 当前亮/暗外观。
+            当前默认独立内置「草墨石砚」定制配色体系（日间草墨石砚 × 夜间自动切换幽林深色），多皮肤内置切换将在后续版本开放。
           </p>
           <div className="vmark-skin-grid">
             {RESERVED_SKINS.map((skin) => (

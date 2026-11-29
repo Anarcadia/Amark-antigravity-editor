@@ -1,30 +1,41 @@
+/* Standalone Built-in Default Skin: 草墨石砚 (Meadow Inkstone) × 幽林深色 (Forest Night) */
 :root {
-  --bg-primary: var(--color-background-primary, #fbfaf7);
-  --bg-secondary: var(--color-background-secondary, #f3f1ec);
-  --bg-tertiary: var(--color-background-tertiary, #eae7e0);
-  --text-primary: var(--color-text-primary, #1f1e1b);
-  --text-secondary: var(--color-text-secondary, #5a5852);
-  --text-tertiary: var(--color-text-tertiary, #8a877f);
-  --border-primary: var(--color-border-primary, rgba(31, 30, 27, 0.12));
-  --border-secondary: var(--color-border-secondary, rgba(31, 30, 27, 0.07));
-  --accent-primary: var(--color-ring-primary, #2563eb);
-  --accent-success: var(--color-text-success, #15803d);
-  --accent-warning: var(--color-text-warning, #b45309);
-  --accent-danger: var(--color-text-danger, #b91c1c);
-  --font-ui: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", sans-serif);
+  --bg-primary: #fafbf9;
+  --bg-secondary: #eff2ef;
+  --bg-tertiary: #e3e8e3;
+  --text-primary: #141614;
+  --text-secondary: #585f59;
+  --text-tertiary: #848c85;
+  --border-primary: #d6ddd6;
+  --border-secondary: #e3e8e3;
+  --accent-primary: #386b4b;
+  --accent-success: #4e9e60;
+  --accent-warning: #c98a2c;
+  --accent-danger: #d64843;
+  --selection-bg: rgba(78, 158, 96, 0.22);
+  --font-ui: "Google Sans Flex", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
 [data-theme="dark"],
 .dark {
-  --bg-primary: var(--color-background-primary, #18181b);
-  --bg-secondary: var(--color-background-secondary, #202024);
-  --bg-tertiary: var(--color-background-tertiary, #27272c);
-  --text-primary: var(--color-text-primary, #f4f4f5);
-  --text-secondary: var(--color-text-secondary, #a1a1aa);
-  --text-tertiary: var(--color-text-tertiary, #71717a);
-  --border-primary: var(--color-border-primary, rgba(255, 255, 255, 0.12));
-  --border-secondary: var(--color-border-secondary, rgba(255, 255, 255, 0.07));
+  --bg-primary: #181b18;
+  --bg-secondary: #202420;
+  --bg-tertiary: #292f2a;
+  --text-primary: #eaefea;
+  --text-secondary: #8d968e;
+  --text-tertiary: #687169;
+  --border-primary: #2d342e;
+  --border-secondary: #242a25;
+  --accent-primary: #469155;
+  --accent-success: #73cd94;
+  --accent-warning: #e5a93c;
+  --accent-danger: #ec625e;
+  --selection-bg: rgba(92, 184, 112, 0.28);
+}
+
+::selection {
+  background: var(--selection-bg);
 }
 
 * {
@@ -1046,6 +1057,11 @@ body,
   line-height: 1.6;
   background: var(--bg-primary);
   color: var(--text-primary);
+}
+
+.vmark-source-host .cm-selectionBackground,
+.vmark-source-host .cm-editor.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground {
+  background-color: var(--selection-bg) !important;
 }
 
 .vmark-source-host .cm-gutters {

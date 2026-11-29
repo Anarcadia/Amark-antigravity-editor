@@ -21,7 +21,7 @@ export interface PinnedQuote {
 }
 
 export interface AmarkSettings {
-  skinPreset: 'host-default';
+  skinPreset: 'meadow-inkstone' | 'host-default';
   cjkTemplateId: 'vmark-default';
   cjkVisualSpacing: boolean;
   editorFontSize: 'sm' | 'md' | 'lg';
@@ -29,7 +29,7 @@ export interface AmarkSettings {
 }
 
 export const DEFAULT_AMARK_SETTINGS: AmarkSettings = {
-  skinPreset: 'host-default',
+  skinPreset: 'meadow-inkstone',
   cjkTemplateId: 'vmark-default',
   cjkVisualSpacing: true,
   editorFontSize: 'md',
