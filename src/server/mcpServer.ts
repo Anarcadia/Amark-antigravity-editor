@@ -292,7 +292,9 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
             'cjk_spacing',
             'cjk_punctuation',
           ])
-          .describe('Edit action to perform'),
+          .describe(
+            'Edit action to perform (cjk_format runs CJK排版优化 using the active typography template)'
+          ),
         filePath: z.string().optional().describe('Optional filePath to open before editing'),
         expected_revision: z
           .string()

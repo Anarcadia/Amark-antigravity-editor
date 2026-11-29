@@ -6,7 +6,7 @@ import {
   type App,
 } from '@modelcontextprotocol/ext-apps';
 import { joinFrontmatter, splitFrontmatter } from '../shared/frontmatter.js';
-import { formatCjkFull } from '../shared/cjkTransform.js';
+import { optimizeCjkTypography } from '../shared/cjkTransform.js';
 import type {
   BootConfig,
   DocumentSnapshot,
@@ -43,13 +43,26 @@ export const AppRoot: React.FC<AppRootProps> = ({
     canMessage: false,
     canContext: false,
   });
+  const [cjkRollback, setCjkRollback] = useState<{
+    docId: string;
+    beforeContent: string;
+    afterContent: string;
+  } | null>(null);
 
   const transportRef = useRef<AdaptiveEditorTransport | null>(null);
   const snapshotRef = useRef<DocumentSnapshot | null>(snapshot);
   snapshotRef.current = snapshot;
+  const localContentRef = useRef<string>(localContent);
+  localContentRef.current = localContent;
+  const cjkRollbackRef = useRef(cjkRollback);
+  cjkRollbackRef.current = cjkRollback;
   const lastSyncedPinKeyRef = useRef<string>('');
 
   const applyServerSnapshot = useCallback((next: DocumentSnapshot) => {
+    const rb = cjkRollbackRef.current;
+    if (rb && (!next.hasActiveDocument || next.docId !== rb.docId || next.content !== rb.afterContent)) {
+      setCjkRollback(null);
+    }
     setSnapshot(next);
     setLocalContent(next.content);
     setErrorBanner(null);
@@ -115,7 +128,67 @@ export const AppRoot: React.FC<AppRootProps> = ({
     };
   }, [mcpApp, bootConfig, applyServerSnapshot]);
 
-  // Keyboard shortcuts: Cmd/Ctrl+S immediate flush, Alt+Shift+F full VMark CJK format
+  const handleFullContentUpdate = useCallback(
+    (nextContent: string) => {
+      setCjkRollback(null);
+      setLocalContent(nextContent);
+      const cur = snapshotRef.current;
+      if (!cur || !cur.hasActiveDocument || !cur.docId) return;
+      transportRef.current?.scheduleSync({
+        docId: cur.docId,
+        content: nextContent,
+        expectedRevision: cur.revision,
+        nativeContextActive: caps.canContext,
+      });
+    },
+    [caps.canContext]
+  );
+
+  const handleOptimizeCjk = useCallback(() => {
+    const cur = snapshotRef.current;
+    if (!cur || !cur.hasActiveDocument || !cur.docId) return;
+    const before = localContentRef.current;
+    const after = optimizeCjkTypography(before);
+    if (after !== before) {
+      setCjkRollback({
+        docId: cur.docId,
+        beforeContent: before,
+        afterContent: after,
+      });
+      setLocalContent(after);
+      transportRef.current?.scheduleSync({
+        docId: cur.docId,
+        content: after,
+        expectedRevision: cur.revision,
+        nativeContextActive: caps.canContext,
+      });
+    }
+  }, [caps.canContext]);
+
+  const handleRollbackCjk = useCallback(() => {
+    const cur = snapshotRef.current;
+    const rb = cjkRollbackRef.current;
+    if (
+      !cur ||
+      !cur.hasActiveDocument ||
+      !rb ||
+      rb.docId !== cur.docId ||
+      localContentRef.current !== rb.afterContent
+    ) {
+      setCjkRollback(null);
+      return;
+    }
+    setCjkRollback(null);
+    setLocalContent(rb.beforeContent);
+    transportRef.current?.scheduleSync({
+      docId: cur.docId,
+      content: rb.beforeContent,
+      expectedRevision: cur.revision,
+      nativeContextActive: caps.canContext,
+    });
+  }, [caps.canContext]);
+
+  // Keyboard shortcuts: Cmd/Ctrl+S immediate flush, Alt+Shift+F CJK排版优化
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const cur = snapshotRef.current;
@@ -129,33 +202,14 @@ export const AppRoot: React.FC<AppRootProps> = ({
 
       if (e.altKey && e.shiftKey && e.code === 'KeyF') {
         e.preventDefault();
-        const formatted = formatCjkFull(cur.content);
-        if (formatted !== cur.content) {
-          setLocalContent(formatted);
-          transportRef.current?.scheduleSync({
-            docId: cur.docId,
-            content: formatted,
-            expectedRevision: cur.revision,
-          });
-        }
+        handleOptimizeCjk();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [handleOptimizeCjk]);
 
   const fmSplit = useMemo(() => splitFrontmatter(localContent), [localContent]);
-
-  const handleFullContentUpdate = useCallback((nextContent: string) => {
-    setLocalContent(nextContent);
-    const cur = snapshotRef.current;
-    if (!cur || !cur.hasActiveDocument || !cur.docId) return;
-    transportRef.current?.scheduleSync({
-      docId: cur.docId,
-      content: nextContent,
-      expectedRevision: cur.revision,
-    });
-  }, []);
 
   const handleBodyChange = useCallback(
     (nextBody: string) => {
@@ -237,17 +291,18 @@ export const AppRoot: React.FC<AppRootProps> = ({
     [caps.canMessage, mcpApp]
   );
 
-  const handleFormatCjk = useCallback(() => {
-    const formatted = formatCjkFull(localContent);
-    if (formatted !== localContent) {
-      handleFullContentUpdate(formatted);
-    }
-  }, [localContent, handleFullContentUpdate]);
-
   const handleBackToWorkspace = useCallback(() => {
     setSelection(null);
+    setCjkRollback(null);
     void transportRef.current?.closeToWorkspace();
   }, []);
+
+  const canRollbackCjk = Boolean(
+    cjkRollback &&
+      snapshot?.hasActiveDocument &&
+      cjkRollback.docId === snapshot.docId &&
+      localContent === cjkRollback.afterContent
+  );
 
   const pinnedQuotes = snapshot?.pinnedQuotes ?? [];
   const hasLiveSelection = Boolean(selection && !selection.isEmpty && selection.text.trim());
@@ -341,8 +396,10 @@ export const AppRoot: React.FC<AppRootProps> = ({
         saving={snapshot.saving}
         mode={mode}
         transportKind={transportKind}
+        canRollbackCjk={canRollbackCjk}
         onModeChange={setMode}
-        onFormatCjk={handleFormatCjk}
+        onOptimizeCjk={handleOptimizeCjk}
+        onRollbackCjk={handleRollbackCjk}
         onBackToWorkspace={handleBackToWorkspace}
         onSaveCopy={(targetPath) => void transportRef.current?.saveCopy(snapshot.docId, targetPath)}
       />

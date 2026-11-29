@@ -5,6 +5,7 @@ import {
   FileText,
   FolderOpen,
   MoreHorizontal,
+  RotateCcw,
   Sparkles,
 } from 'lucide-react';
 import type { EditorMode, TransportKind } from '../../shared/protocol.js';
@@ -17,8 +18,10 @@ interface TopToolbarProps {
   saving: boolean;
   mode: EditorMode;
   transportKind: TransportKind;
+  canRollbackCjk: boolean;
   onModeChange: (mode: EditorMode) => void;
-  onFormatCjk: () => void;
+  onOptimizeCjk: () => void;
+  onRollbackCjk: () => void;
   onBackToWorkspace: () => void;
   onSaveCopy: (targetPath: string) => void;
 }
@@ -31,8 +34,10 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   saving,
   mode,
   transportKind,
+  canRollbackCjk,
   onModeChange,
-  onFormatCjk,
+  onOptimizeCjk,
+  onRollbackCjk,
   onBackToWorkspace,
   onSaveCopy,
 }) => {
@@ -118,7 +123,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             <button
               type="button"
               className="vmark-btn"
-            title="更多操作（CJK 排版、另存为副本、返回目录）"
+            title="更多操作（CJK排版优化、另存为副本、返回目录）"
             aria-expanded={menuOpen}
             onClick={() => setMenuOpen((v) => !v)}
           >
@@ -132,13 +137,32 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
                 className="vmark-dropdown-item"
                 onClick={() => {
                   setMenuOpen(false);
-                  onFormatCjk();
+                  onOptimizeCjk();
                 }}
               >
                 <Sparkles size={13} />
-                <span>CJK 全文排版</span>
+                <span>CJK排版优化</span>
                 <span className="vmark-dropdown-kbd">⌥⇧F</span>
               </button>
+              <button
+                type="button"
+                className="vmark-dropdown-item"
+                disabled={!canRollbackCjk}
+                title={
+                  canRollbackCjk
+                    ? '将全文还原到刚执行的 CJK排版优化 之前'
+                    : '仅在刚点击 CJK排版优化 且之后未对正文做任何修改时可回滚'
+                }
+                onClick={() => {
+                  if (!canRollbackCjk) return;
+                  setMenuOpen(false);
+                  onRollbackCjk();
+                }}
+              >
+                <RotateCcw size={13} />
+                <span>回滚上次排版优化</span>
+              </button>
+              <div className="vmark-dropdown-sep" />
               <button type="button" className="vmark-dropdown-item" onClick={handleOpenSaveCopy}>
                 <CopyPlus size={13} />
                 <span>另存为副本…</span>

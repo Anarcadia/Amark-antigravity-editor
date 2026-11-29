@@ -244,8 +244,14 @@ body,
   cursor: pointer;
 }
 
-.vmark-dropdown-item:hover {
+.vmark-dropdown-item:not(:disabled):hover {
   background: var(--bg-tertiary);
+}
+
+.vmark-dropdown-item:disabled {
+  opacity: 0.42;
+  color: var(--text-tertiary);
+  cursor: not-allowed;
 }
 
 .vmark-dropdown-sep {
