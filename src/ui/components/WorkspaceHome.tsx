@@ -11,6 +11,10 @@ import {
   Search,
 } from 'lucide-react';
 import type { HostFileDescriptor, TransportKind, WorkspaceState } from '../../shared/protocol.js';
+import {
+  formatShortPathTail,
+  formatWorkspaceRelativePath,
+} from '../../shared/displayPaths.js';
 import { HeaderRightCluster } from './HeaderRightCluster.js';
 
 interface WorkspaceHomeProps {
@@ -122,7 +126,7 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
               </button>
             )}
             {externalRecentFiles.slice(0, 4).map((f) => {
-              const shortLabel = f.split('/').slice(-2).join('/');
+              const shortLabel = formatShortPathTail(f, 2);
               return (
                 <button
                   key={f}
@@ -150,9 +154,7 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
           </div>
           <div className="vmark-recent-list">
             {recentFiles.slice(0, 6).map((f) => {
-              const rel = f.startsWith(workspace.workspaceRoot + '/')
-                ? f.slice(workspace.workspaceRoot.length + 1)
-                : f.split('/').slice(-2).join('/');
+              const rel = formatWorkspaceRelativePath(f, workspace.workspaceRoot);
               return (
                 <button
                   key={f}

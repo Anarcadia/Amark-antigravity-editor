@@ -17,7 +17,6 @@ fi
 mkdir -p "${HOME}/.gemini/config/plugins"
 rm -rf "${TARGET_DIR}"
 cp -R "${REPO_DIR}/release/amark" "${TARGET_DIR}"
-chmod +x "${TARGET_DIR}/bin/amark-server" "${TARGET_DIR}/bin/amark-hook"
 
 echo "✅ Installed Amark to ${TARGET_DIR}"
 echo "   Open Google Antigravity -> Side Pane (+) -> Amark to start editing."

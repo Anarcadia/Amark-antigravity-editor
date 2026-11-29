@@ -15,6 +15,7 @@ import type {
   TransportKind,
   TypographyTemplateId,
 } from '../../shared/protocol.js';
+import { getShortcutLabels } from '../../shared/displayPaths.js';
 import { HeaderRightCluster } from './HeaderRightCluster.js';
 
 interface SettingsPanelProps {
@@ -199,7 +200,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
             <span className="vmark-settings-tag is-green">VMark 内核</span>
           </div>
           <p className="vmark-settings-desc">
-            控制右上角「⋯ → CJK排版优化（⌥⇧F）」及 Agent 排版指令所使用的规则模板，支持双向切换引号与间距体系。
+            控制右上角「⋯ → CJK排版优化（{getShortcutLabels().cjkFormat}）」及 Agent 排版指令所使用的规则模板，支持双向切换引号与间距体系。
           </p>
 
           <div className="vmark-tpl-list">

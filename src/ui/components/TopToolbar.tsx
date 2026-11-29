@@ -9,6 +9,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import type { EditorMode, TransportKind } from '../../shared/protocol.js';
+import { getShortcutLabels } from '../../shared/displayPaths.js';
 import { HeaderRightCluster } from './HeaderRightCluster.js';
 
 interface TopToolbarProps {
@@ -160,7 +161,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
                 >
                   <Sparkles size={13} />
                   <span>CJK排版优化</span>
-                  <span className="vmark-dropdown-kbd">⌥⇧F</span>
+                  <span className="vmark-dropdown-kbd">{getShortcutLabels().cjkFormat}</span>
                 </button>
                 <button
                   type="button"

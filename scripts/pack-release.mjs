@@ -27,51 +27,9 @@ fs.copyFileSync(path.join(rootDir, 'THIRD_PARTY_NOTICES.md'), path.join(pluginDi
 fs.copyFileSync(path.join(rootDir, 'CONTRIBUTING.md'), path.join(pluginDir, 'CONTRIBUTING.md'));
 fs.copyFileSync(path.join(rootDir, 'README.md'), path.join(pluginDir, 'README.md'));
 
-const findNodeSnippet = `find_node() {
-  if command -v node >/dev/null 2>&1; then
-    command -v node
-    return 0
-  fi
-  for candidate in \\
-    "/opt/homebrew/bin/node" \\
-    "/usr/local/bin/node" \\
-    "$HOME/.volta/bin/node" \\
-    "$HOME/.local/share/fnm/aliases/default/bin/node" \\
-    "$HOME/.fnm/aliases/default/bin/node"; do
-    if [ -x "$candidate" ]; then
-      echo "$candidate"
-      return 0
-    fi
-  done
-  if [ -d "$HOME/.nvm/versions/node" ]; then
-    local latest_nvm
-    latest_nvm="$(ls -1d "$HOME/.nvm/versions/node"/v* 2>/dev/null | sort -V | tail -n 1 || true)"
-    if [ -n "$latest_nvm" ] && [ -x "$latest_nvm/bin/node" ]; then
-      echo "$latest_nvm/bin/node"
-      return 0
-    fi
-  fi
-  return 1
-}`;
-
-// 2. Write portable MCP server launcher
-const launcher = `#!/usr/bin/env bash
-set -euo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "\${BASH_SOURCE[0]}")" && pwd)"
-
-${findNodeSnippet}
-
-NODE_BIN="$(find_node || true)"
-if [ -z "$NODE_BIN" ]; then
-  echo "Error: Node.js (>= 20) is required to run Amark MCP server." >&2
-  exit 1
-fi
-exec "$NODE_BIN" "$SCRIPT_DIR/server.mjs" "$@"
-`;
-const launcherPath = path.join(pluginDir, 'bin/amark-server');
-fs.writeFileSync(launcherPath, launcher, 'utf8');
-fs.chmodSync(launcherPath, 0o755);
+// 2. Pure ESM Node entry (`bin/server.mjs` + `bin/hook.mjs`) — cross-platform (macOS + Windows + Linux)
+//    No bash wrapper needed: Antigravity natively resolves `"command": "node"` (with bundled Node fallback)
+//    and invokes hooks via `node ./bin/hook.mjs ...` on both Windows `cmd.exe` and POSIX `/bin/sh`.
 
 // 3. Write lightweight SessionStart / PreInvocation hook:
 //    - Binds conversationId -> workspaceRoot
@@ -80,12 +38,46 @@ fs.chmodSync(launcherPath, 0o755);
 const hookJs = `import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { pathToFileURL } from 'node:url';
+
+const IS_WIN = process.platform === 'win32';
+
+function normalizeFsPath(rawPath) {
+  const resolved = path.resolve(String(rawPath || ''));
+  if (IS_WIN && /^[a-z]:\\\\/.test(resolved)) {
+    return resolved[0].toUpperCase() + resolved.slice(1);
+  }
+  return resolved;
+}
+
+function isSameFsPath(a, b) {
+  if (!a || !b) return false;
+  const na = normalizeFsPath(a);
+  const nb = normalizeFsPath(b);
+  return IS_WIN ? na.toLowerCase() === nb.toLowerCase() : na === nb;
+}
+
+function isGeminiInternalPath(rawPath) {
+  const slashLower = String(rawPath || '').replace(/\\\\/g, '/').toLowerCase();
+  return slashLower.includes('/.gemini/') || slashLower.endsWith('/.gemini');
+}
 
 function atomicWrite(target, data) {
   fs.mkdirSync(path.dirname(target), { recursive: true });
   const tmp = target + '.' + process.pid + '.' + Date.now() + '.tmp';
   fs.writeFileSync(tmp, data, 'utf8');
-  fs.renameSync(tmp, target);
+  try {
+    fs.renameSync(tmp, target);
+  } catch (err) {
+    const code = err && err.code;
+    if (code === 'EPERM' || code === 'EACCES' || code === 'EBUSY') {
+      fs.copyFileSync(tmp, target);
+      try { fs.unlinkSync(tmp); } catch {}
+      return;
+    }
+    try { fs.unlinkSync(tmp); } catch {}
+    throw err;
+  }
 }
 
 function readJsonSafe(filePath) {
@@ -125,10 +117,10 @@ try {
     (Array.isArray(payload.workspacePaths) && payload.workspacePaths[0]) ||
     (typeof payload.cwd === 'string' ? payload.cwd : '');
 
-  if (dataDir && cid && ws && !ws.includes('/.gemini/')) {
+  if (dataDir && cid && ws && !isGeminiInternalPath(ws)) {
     const sessionsDir = path.join(dataDir, 'sessions');
     const record = JSON.stringify(
-      { conversationId: cid, workspaceRoot: path.resolve(ws), updatedAt: new Date().toISOString() },
+      { conversationId: cid, workspaceRoot: normalizeFsPath(ws), updatedAt: new Date().toISOString() },
       null,
       2
     );
@@ -137,16 +129,14 @@ try {
   }
 
   function toFileUrl(absPath) {
-    const normalized = String(absPath || '').replace(/\\\\/g, '/');
-    return 'file://' + encodeURI(normalized.startsWith('/') ? normalized : '/' + normalized);
+    return pathToFileURL(normalizeFsPath(absPath)).href;
   }
 
   function buildHandoffPromptBlock(handoff, resolvedWs) {
     const openCallHint = handoff.filePath
-      ? '请在本轮回复的第一步立即调用 amark_open(filePath="' +
-        handoff.filePath +
-        '"' +
-        (resolvedWs ? ', workspaceDir="' + resolvedWs + '"' : '') +
+      ? '请在本轮回复的第一步立即调用 amark_open(filePath=' +
+        JSON.stringify(handoff.filePath) +
+        (resolvedWs ? ', workspaceDir=' + JSON.stringify(resolvedWs) : '') +
         ')，使右侧辅助分屏自动滑出并显示该文章，然后再针对以下选区完成用户请求（如需修改正文请优先使用 amark_edit 的 propose 模式）：'
       : '请针对用户在 Amark 全屏打开的文档（' + handoff.docTitle + '）以下选区完成用户请求：';
 
@@ -175,7 +165,7 @@ try {
     const sessionsDir = path.join(dataDir, 'sessions');
     const handoffPath = path.join(focusDir, '_global_handoff.json');
     const globalActivePath = path.join(focusDir, '_global_active.json');
-    const resolvedWs = ws ? path.resolve(ws) : '';
+    const resolvedWs = ws ? normalizeFsPath(ws) : '';
 
     const handoff = readJsonSafe(handoffPath);
     const handoffAgeMs =
@@ -234,7 +224,7 @@ try {
       const sameWs =
         !resolvedWs ||
         !activeGlobal?.workspaceRoot ||
-        path.resolve(activeGlobal.workspaceRoot) === resolvedWs;
+        isSameFsPath(activeGlobal.workspaceRoot, resolvedWs);
 
       if (
         activeGlobal &&
@@ -275,7 +265,7 @@ try {
   if (isPreInvocation && dataDir && cid) {
     const focusDir = path.join(dataDir, 'focus');
     const sessionsDir = path.join(dataDir, 'sessions');
-    const resolvedWs = ws ? path.resolve(ws) : '';
+    const resolvedWs = ws ? normalizeFsPath(ws) : '';
     const exactFocusPath = path.join(focusDir, cid + '.json');
     let focus = readJsonSafe(exactFocusPath);
 
@@ -402,36 +392,20 @@ process.stdout.write(JSON.stringify(out) + '\\n');
 `;
 fs.writeFileSync(path.join(pluginDir, 'bin/hook.mjs'), hookJs, 'utf8');
 
-const hookLauncher = `#!/usr/bin/env bash
-SCRIPT_DIR="$(cd "$(dirname "\${BASH_SOURCE[0]}")" && pwd)"
-
-${findNodeSnippet}
-
-NODE_BIN="$(find_node || true)"
-if [ -z "$NODE_BIN" ]; then
-  printf '{}\\n'
-  exit 0
-fi
-"$NODE_BIN" "$SCRIPT_DIR/hook.mjs" "$@" 2>/dev/null || printf '{}\\n'
-`;
-const hookLauncherPath = path.join(pluginDir, 'bin/amark-hook');
-fs.writeFileSync(hookLauncherPath, hookLauncher, 'utf8');
-fs.chmodSync(hookLauncherPath, 0o755);
-
-// 4. Write hooks.json & minimal rules/AGENTS.md
+// 4. Write cross-platform hooks.json (runs identically under Windows `cmd /c` and macOS/Linux `sh -c`) & minimal rules/AGENTS.md
 const hooksJson = {
   'amark-workspace-sync': {
     SessionStart: [
       {
         type: 'command',
-        command: './bin/amark-hook session-start',
+        command: 'node ./bin/hook.mjs session-start',
         timeout: 5,
       },
     ],
     PreInvocation: [
       {
         type: 'command',
-        command: './bin/amark-hook pre-invocation',
+        command: 'node ./bin/hook.mjs pre-invocation',
         timeout: 5,
       },
     ],
@@ -445,7 +419,7 @@ const pluginRule = `# Amark Integration Hint
 `;
 fs.writeFileSync(path.join(pluginDir, 'rules/AGENTS.md'), pluginRule, 'utf8');
 
-// 5. Write portable plugin.json & mcp_config.json (zero hardcoded host paths)
+// 5. Write portable plugin.json & mcp_config.json (direct `node` entry with built-in Antigravity Node fallback on Windows + macOS)
 const pluginJson = {
   name: 'amark',
   displayName: 'Amark',
@@ -459,9 +433,9 @@ fs.writeFileSync(path.join(pluginDir, 'plugin.json'), JSON.stringify(pluginJson,
 const mcpConfig = {
   mcpServers: {
     amark: {
-      command: 'bash',
+      command: 'node',
       args: [
-        '${PLUGIN_ROOT}/bin/amark-server',
+        '${PLUGIN_ROOT}/bin/server.mjs',
         '--data-dir=${PLUGIN_DATA}',
         '--ui-html=${PLUGIN_ROOT}/ui/app.html',
       ],
@@ -470,13 +444,41 @@ const mcpConfig = {
 };
 fs.writeFileSync(path.join(pluginDir, 'mcp_config.json'), JSON.stringify(mcpConfig, null, 2) + '\n', 'utf8');
 
-// 6. Create tar.gz and zip archives
+// 6. Create tar.gz and zip archives (compatible with macOS, Linux, and Windows 10/11 bsdtar / PowerShell)
 const archiveBase = `Amark-antigravity-editor-v${version}`;
 const tarName = `${archiveBase}.tar.gz`;
 const zipName = `${archiveBase}.zip`;
+const tarPath = path.join(releaseRoot, tarName);
+const zipPath = path.join(releaseRoot, zipName);
 
-execFileSync('tar', ['-czf', path.join(releaseRoot, tarName), '-C', releaseRoot, 'amark']);
-execFileSync('zip', ['-qr', path.join(releaseRoot, zipName), 'amark'], { cwd: releaseRoot });
+execFileSync('tar', ['-czf', tarPath, '-C', releaseRoot, 'amark']);
+
+function createZipCrossPlatform() {
+  if (process.platform !== 'win32') {
+    try {
+      execFileSync('zip', ['-qr', zipPath, 'amark'], { cwd: releaseRoot });
+      return;
+    } catch {
+      // Fall through to bsdtar
+    }
+  }
+  try {
+    // Windows 10/11 built-in System32\tar.exe is libarchive bsdtar and natively writes .zip with `-a -cf`
+    execFileSync('tar', ['-a', '-cf', zipPath, '-C', releaseRoot, 'amark']);
+    return;
+  } catch {
+    execFileSync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-Command',
+        `Compress-Archive -Path '${path.join(releaseRoot, 'amark')}' -DestinationPath '${zipPath}' -Force`,
+      ],
+      { cwd: releaseRoot }
+    );
+  }
+}
+createZipCrossPlatform();
 
 function sha256File(filePath) {
   const buf = fs.readFileSync(filePath);

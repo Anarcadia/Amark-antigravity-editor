@@ -66,6 +66,9 @@ async function main(): Promise<void> {
     process.exit(0);
   };
 
+  process.on('exit', () => {
+    store.flushAllDirtyToDisk();
+  });
   process.on('SIGINT', () => void shutdown());
   process.on('SIGTERM', () => void shutdown());
 }

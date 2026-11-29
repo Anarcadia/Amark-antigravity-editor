@@ -23,9 +23,10 @@
   "scripts": {
     "dev:ui": "vite --config vite.ui.config.ts",
     "build": "pnpm typecheck && pnpm run build:ui && pnpm run build:server",
-    "build:ui": "vite build --config vite.ui.config.ts && mv dist/ui/index.html dist/ui/app.html",
+    "build:ui": "vite build --config vite.ui.config.ts && node -e \"import('node:fs').then(fs=>{fs.rmSync('dist/ui/app.html',{force:true});fs.renameSync('dist/ui/index.html','dist/ui/app.html')})\"",
     "build:server": "esbuild src/server/index.ts --bundle --platform=node --target=node22 --format=esm --outfile=dist/server/index.mjs --banner:js=\"import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\"",
-    "release:pack": "pnpm run build && pnpm test && node scripts/pack-release.mjs",
+    "release:pack": "pnpm run build && node scripts/pack-release.mjs && pnpm test",
+    "install:plugin": "node scripts/install-plugin.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest"

@@ -1,6 +1,6 @@
 import fs from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { parseHostFileUri } from './fsPlatform.js';
 import { RootsListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import type { DocumentStore } from './documentStore.js';
@@ -84,7 +84,7 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
       for (const r of res.roots ?? []) {
         if (r.uri.startsWith('file://')) {
           try {
-            paths.push(fileURLToPath(r.uri));
+            paths.push(parseHostFileUri(r.uri));
           } catch {
             // ignore unparseable URI
           }

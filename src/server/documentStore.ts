@@ -8,6 +8,15 @@ import {
   optimizeCjkTypography,
 } from '../shared/cjkTransform.js';
 import {
+  atomicWriteFileSyncCrossPlatform,
+  getPortableFilenameError,
+  isInternalPluginOrHiddenDirPlatform,
+  isSameFsPath,
+  isWithinRootPlatform,
+  normalizeCanonicalPath,
+  pathComparisonKey,
+} from './fsPlatform.js';
+import {
   DEFAULT_AMARK_SETTINGS,
   type AmarkSettings,
   type DirectoryEntry,
@@ -112,31 +121,22 @@ function sha256(text: string): string {
 }
 
 function docIdForPath(filePath: string): string {
-  return 'doc_' + sha256(path.resolve(filePath)).slice(0, 16);
+  return 'doc_' + sha256(pathComparisonKey(filePath)).slice(0, 16);
 }
 
 function atomicWriteFileSync(target: string, data: string): void {
-  fs.mkdirSync(path.dirname(target), { recursive: true });
-  const tmp = `${target}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmp, data, 'utf8');
-  fs.renameSync(tmp, target);
+  atomicWriteFileSyncCrossPlatform(target, data);
 }
 
 export function isInternalPluginOrHiddenDir(dirPath: string): boolean {
-  const resolved = path.resolve(dirPath);
-  if (resolved === '/' || resolved === path.resolve(os.tmpdir())) return true;
-  const normalized = resolved.replace(/\\/g, '/');
-  if (normalized.includes('/.gemini/') || normalized.endsWith('/.gemini')) return true;
-  if (normalized.includes('/node_modules/') || normalized.endsWith('/node_modules')) return true;
-  return false;
+  return isInternalPluginOrHiddenDirPlatform(dirPath);
 }
 
 /**
  * True iff `candidate` is `rootDir` itself or a strict descendant inside `rootDir`.
  */
 export function isWithinRoot(candidate: string, rootDir: string): boolean {
-  const rel = path.relative(path.resolve(rootDir), path.resolve(candidate));
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  return isWithinRootPlatform(candidate, rootDir);
 }
 
 export class DocumentStore {
@@ -505,7 +505,7 @@ export class DocumentStore {
 
     // Strict root lock: parentDir is null when already at workspaceRoot (cannot navigate above root!)
     let parentDir: string | null = null;
-    if (dir !== root) {
+    if (!isSameFsPath(dir, root)) {
       const candidateParent = path.dirname(dir);
       if (isWithinRoot(candidateParent, root)) {
         parentDir = candidateParent;
@@ -526,9 +526,10 @@ export class DocumentStore {
     const out: string[] = [];
     const seen = new Set<string>();
     for (const f of this.recentFiles) {
-      const resolved = path.resolve(f);
-      if (!seen.has(resolved) && isWithinRoot(resolved, workspaceRoot) && fs.existsSync(resolved)) {
-        seen.add(resolved);
+      const resolved = normalizeCanonicalPath(f);
+      const key = pathComparisonKey(resolved);
+      if (!seen.has(key) && isWithinRoot(resolved, workspaceRoot) && fs.existsSync(resolved)) {
+        seen.add(key);
         out.push(resolved);
       }
       if (out.length >= 10) break;
@@ -935,6 +936,10 @@ export class DocumentStore {
       throw new Error('文件名不能为空');
     }
     const cleanName = EDITABLE_EXT_RE.test(trimmed) ? trimmed : `${trimmed}.md`;
+    const portableErr = getPortableFilenameError(path.basename(cleanName));
+    if (portableErr) {
+      throw new Error(portableErr);
+    }
     const targetPath = path.resolve(dir, cleanName);
     if (!isWithinRoot(targetPath, session.workspaceRoot)) {
       throw new Error(`文件名不能跳出当前工作区根目录（${session.workspaceRoot}）`);

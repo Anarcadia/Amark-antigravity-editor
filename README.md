@@ -17,29 +17,38 @@
 
 ---
 
-## 🚀 快速安装（Quick Install）
+## 🚀 快速安装（Quick Install — 支持 macOS / Windows / Linux）
 
-### 方式一：直接使用预构建发行包（免编译）
+### 方式一：直接使用预构建发行包（免编译，零外部运行时配置）
 
-环境要求：macOS 或 Linux 已安装 **Node.js >= 20**。
+Amark 采用纯 Node 直调入口（`mcp_config.json` `"command": "node"`），在 **macOS 与 Windows 版 Google Antigravity** 下均可自动复用宿主内置 Node 运行时。
 
-1. 从 Releases 下载 `Amark-antigravity-editor-v0.3.0-beta.3.tar.gz`（或 `.zip`）。
-2. 解压至 Antigravity 插件目录：
-   ```bash
-   mkdir -p ~/.gemini/config/plugins
-   tar -xzf Amark-antigravity-editor-v0.3.0-beta.3.tar.gz -C ~/.gemini/config/plugins/
-   ```
-3. 在 Google Antigravity 右侧辅助分屏点击 **`+`** 选择 **Amark**（或点击 `.md` 文档关联打开）即可开始写作，默认严格锁定在当前会话所属工作区根目录。
+1. 从 Releases 下载 `Amark-antigravity-editor-v0.3.0-beta.3.zip`（或 `.tar.gz`）。
+2. 解压至 Antigravity 插件目录，确保解压后路径为 `<plugins>/amark/plugin.json`：
+   - **macOS / Linux**：
+     ```bash
+     mkdir -p ~/.gemini/config/plugins
+     tar -xzf Amark-antigravity-editor-v0.3.0-beta.3.tar.gz -C ~/.gemini/config/plugins/
+     ```
+   - **Windows（PowerShell）**：
+     ```powershell
+     New-Item -ItemType Directory -Force -Path "$HOME\.gemini\config\plugins" | Out-Null
+     Expand-Archive -Path .\Amark-antigravity-editor-v0.3.0-beta.3.zip -DestinationPath "$HOME\.gemini\config\plugins" -Force
+     ```
+3. 在 Google Antigravity 右侧辅助分屏点击 **`+`** 选择 **Amark**（或直接点击对话中的 `.md` 文档链接）即可开始写作，默认严格锁定在当前会话所属工作区根目录。
 
-### 方式二：从源码构建安装
+### 方式二：从源码构建安装（macOS / Windows / Linux 通用）
 
 环境要求：**Node.js >= 20** 与 **pnpm >= 10**。
 
 ```bash
 git clone https://github.com/Anarcadia/Amark-antigravity-editor.git
 cd Amark-antigravity-editor
-./install.sh
+pnpm install
+pnpm run install:plugin   # 自动打包并安装至 ~/.gemini/config/plugins/amark（Windows / macOS 通用）
 ```
+
+（亦可按平台使用 `./install.sh` 或 PowerShell `.\install.ps1`。）
 
 ---
 

@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { applyDocumentTheme, type App } from '@modelcontextprotocol/ext-apps';
 import { joinFrontmatter, splitFrontmatter } from '../shared/frontmatter.js';
 import { optimizeCjkTypography } from '../shared/cjkTransform.js';
+import { isSameDisplayPath } from '../shared/displayPaths.js';
 import {
   DEFAULT_AMARK_SETTINGS,
   type AmarkSettings,
@@ -496,7 +497,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
                 <span
                   className="vmark-pinned-chip-jump"
                   onClick={() => {
-                    if (q.filePath && q.filePath !== snapshot?.filePath) {
+                    if (q.filePath && !isSameDisplayPath(q.filePath, snapshot?.filePath)) {
                       void transportRef.current?.openFile(q.filePath);
                     }
                   }}
