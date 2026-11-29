@@ -1,6 +1,6 @@
 {
   "name": "amark-antigravity-editor",
-  "version": "0.3.0-beta.2",
+  "version": "0.3.0-beta.3",
   "type": "module",
   "description": "Amark — Workspace-first side-pane WYSIWYG + Source collaborative Markdown editor MCP App for Google Antigravity, powered by VMark CJK typography core.",
   "keywords": [
@@ -15,7 +15,11 @@
     "vmark",
     "amark"
   ],
-  "license": "ISC",
+  "license": "AGPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Anarcadia/Amark-antigravity-editor.git"
+  },
   "scripts": {
     "dev:ui": "vite --config vite.ui.config.ts",
     "build": "pnpm typecheck && pnpm run build:ui && pnpm run build:server",

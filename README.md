@@ -23,13 +23,13 @@
 
 环境要求：macOS 或 Linux 已安装 **Node.js >= 20**。
 
-1. 从 Releases 下载 `Amark-antigravity-editor-v0.3.0-beta.2.tar.gz`（或 `.zip`）。
+1. 从 Releases 下载 `Amark-antigravity-editor-v0.3.0-beta.3.tar.gz`（或 `.zip`）。
 2. 解压至 Antigravity 插件目录：
    ```bash
    mkdir -p ~/.gemini/config/plugins
-   tar -xzf Amark-antigravity-editor-v0.3.0-beta.2.tar.gz -C ~/.gemini/config/plugins/
+   tar -xzf Amark-antigravity-editor-v0.3.0-beta.3.tar.gz -C ~/.gemini/config/plugins/
    ```
-3. 在 Google Antigravity 右侧辅助分屏点击 **`+`** 选择 **Amark** 即可开始写作（自动锁定在当前会话所属工作区根目录）。
+3. 在 Google Antigravity 右侧辅助分屏点击 **`+`** 选择 **Amark**（或点击 `.md` 文档关联打开）即可开始写作，默认严格锁定在当前会话所属工作区根目录。
 
 ### 方式二：从源码构建安装
 
@@ -48,10 +48,10 @@ cd Amark-antigravity-editor
 | 资源 / 工具 | 可见范围 | 说明 |
 | :--- | :--- | :--- |
 | `ui://amark/app.html` | UI Resource | 自包含单文件编辑器前端（`< 3 MB`，`text/html;profile=mcp-app`） |
-| `amark_open` | Model + `aux_pane` / `global` | 打开当前会话绑定的工作区目录页（`{}`）或打开指定 `filePath` |
-| `amark_read` | Model | 读取当前活跃文档正文、版本号、选区与待审阅状态 |
+| `amark_open` | Model + `aux_pane` / `file` / `global` | 打开当前会话绑定的工作区目录页（`{}`）、指定 `filePath` 或宿主关联的 `.md` 文档 |
+| `amark_read` | Model | 读取当前活跃文档正文、版本号、双轨引用状态（固定引用池 + 实时框选）与待审阅状态 |
 | `amark_edit` | Model | 提交审阅建议或应用修改（`write`、`replace_selection`、`replace_match`、`cjk_format`、`cjk_spacing`、`cjk_punctuation`） |
-| `amark_app_*` | App-only (`["app"]`) | 前端专属实时同步、工作区内子目录浏览、新建文档、副本另存与审阅决断接口 |
+| `amark_app_*` | App-only (`["app"]`) | 前端专属实时同步、多条固定引用管理、全局偏好持久化、子目录浏览、新建文档与审阅决断接口 |
 
 ---
 
@@ -66,8 +66,15 @@ pnpm run release:pack  # 生成自包含插件包 release/amark 及 .tar.gz / .z
 
 ---
 
-## 📄 开源许可与致谢（License & Acknowledgements）
+## ⚖️ 开源许可、商业授权与致谢（License & Commercial Licensing）
 
-本项目基于 [ISC License](LICENSE) 开源发布。
+### 1. 双重许可模式（`AGPL-3.0-only` + 商业授权保留）
 
-Amark 内置的中文排版引擎（`cjkFormatter`）、光学字距装饰扩展（`CJKLetterSpacing`）及人机协同版本保护理念改编自 Xiaolai Li 开源的 [**VMark**](https://github.com/xiaolai/vmark)（ISC License）。详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+本项目公开社区版基于 [**GNU Affero General Public License v3.0 (`AGPL-3.0-only`)**](LICENSE) 发布：
+- **个人学习、创作与开源交流**：欢迎在遵守 `AGPL-3.0-only` 条款的前提下免费使用、研究与分享。
+- **商业使用与闭源集成限制**：未经单独书面授权，不得将本项目（或其修改衍生版）封装入闭源商业产品、收费插件或付费云服务中对外分发或运营。如需**商业闭源集成、去传染性商业授权或定制合作**，请联系维护者（[@Anarcadia](https://github.com/Anarcadia)）获取商业许可。
+- **外部代码贡献约定**：提交 Pull Request 前请参阅 [CONTRIBUTING.md](CONTRIBUTING.md) 中的贡献者许可条款（CLA）。
+
+### 2. 上游致谢（Acknowledgements）
+
+Amark 内置的确定性中文排版引擎（`cjkFormatter`）、光学呼吸字距装饰扩展（`CJKLetterSpacing`）及人机协同版本保护理念改编自 Xiaolai Li 开源的 [**VMark**](https://github.com/xiaolai/vmark)（原模块保留其上游 `ISC License` 许可声明）。完整第三方归属说明详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

@@ -9,7 +9,7 @@ import type { BootConfig, DocumentSnapshot, SelectionInfo } from '../shared/prot
 
 export const APP_URI = 'ui://amark/app.html';
 export const APP_MIME_TYPE = 'text/html;profile=mcp-app';
-export const AMARK_VERSION = '0.3.0-beta.2';
+export const AMARK_VERSION = '0.3.0-beta.3';
 
 const MAX_INLINE_SNAPSHOT_CHARS = 200_000;
 

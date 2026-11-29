@@ -1,15 +1,26 @@
-# Third-Party Notices
+# Licensing Overview & Third-Party Notices
 
-This project incorporates and adapts code, architecture, and editor patterns from **VMark** (`https://github.com/xiaolai/vmark`).
+## 1. Amark Project License (`AGPL-3.0-only` + Commercial Dual License)
 
-### Modules Incorporated from `xiaolai/vmark`
-- `src/lib/cjkFormatter/` (deterministic Markdown-aware CJK typography formatter, protected-region parser, table formatter, and integrity verification) → adapted into `src/shared/vmarkCjk/cjkFormatter/`
-- `src/utils/tableParser.ts`, `src/utils/markdownPipeline/fencedCodeBlocks.ts`, `src/services/mcpBridge/v2/cjkMaps.ts` → adapted into `src/shared/vmarkCjk/`
-- `src/plugins/cjkLetterSpacing/` (ProseMirror incremental decoration plugin for CJK optical letter-spacing) → adapted into `src/ui/extensions/cjkLetterSpacing/`
+Copyright (c) 2026 Anarcadia (Amark Maintainer). All rights reserved.
+
+Except for third-party components explicitly listed below under their respective permissive licenses, **Amark (`Amark-antigravity-editor`)** — including its role-inverted MCP App server, WebSocket/RPC dual-channel bridge, session-locked workspace manager, dual-track context & PreInvocation hook system, and custom UI components — is licensed under the **GNU Affero General Public License v3.0 only (`AGPL-3.0-only`)**; see [LICENSE](LICENSE).
+
+**Commercial Licensing Reservation**:
+If you wish to incorporate Amark into proprietary/closed-source software, distribute modified or unmodified commercial editions without AGPL-3.0 source-disclosure obligations, or collaborate on custom commercial integrations, a separate **Commercial License** is required from the copyright holder (`Anarcadia`).
 
 ---
 
-## VMark License (ISC)
+## 2. Third-Party Components Incorporated from `xiaolai/vmark` (`ISC License`)
+
+This project incorporates and adapts deterministic CJK typography and optical spacing modules from **VMark** (`https://github.com/xiaolai/vmark`), which remain licensed under their original **ISC License**:
+
+### Modules Adapted from `xiaolai/vmark`
+- `src/lib/cjkFormatter/` (deterministic Markdown-aware CJK typography formatter, protected-region parser, table formatter, and structural integrity guard) → `src/shared/vmarkCjk/cjkFormatter/`
+- `src/utils/tableParser.ts`, `src/utils/markdownPipeline/fencedCodeBlocks.ts`, `src/services/mcpBridge/v2/cjkMaps.ts` → `src/shared/vmarkCjk/`
+- `src/plugins/cjkLetterSpacing/` (ProseMirror incremental decoration plugin for CJK optical letter-spacing) → `src/ui/extensions/cjkLetterSpacing/`
+
+### VMark Original License Notice (`ISC`)
 
 ```text
 ISC License
