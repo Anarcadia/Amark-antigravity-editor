@@ -12,6 +12,7 @@ import {
   type AmarkSettings,
   type DirectoryEntry,
   type DocumentSnapshot,
+  type GlobalChatHandoff,
   type PinnedQuote,
   type ReviewProposal,
   type SelectionInfo,
@@ -156,6 +157,7 @@ export class DocumentStore {
   private lastSessionId: string = DEFAULT_SESSION_ID;
   private recentFiles: string[] = [];
   private settings: AmarkSettings = { ...DEFAULT_AMARK_SETTINGS };
+  private pendingGlobalHandoff: GlobalChatHandoff | null = null;
   private sessionsWatcher?: fs.FSWatcher;
 
   constructor(options: DocumentStoreOptions) {
@@ -222,6 +224,33 @@ export class DocumentStore {
     try {
       this.sessionsWatcher = fs.watch(this.sessionsDir, (_event, filename) => {
         if (!filename || !filename.endsWith('.json') || filename.endsWith('.tmp')) return;
+        if (filename === '_handoff_consumed.json') {
+          if (this.pendingGlobalHandoff) {
+            this.pendingGlobalHandoff = null;
+            this.emitSessionChange(DEFAULT_SESSION_ID);
+          }
+          return;
+        }
+        if (filename.endsWith('.preload.json')) {
+          const sid = filename.slice(0, -'.preload.json'.length);
+          try {
+            const preload = JSON.parse(
+              fs.readFileSync(path.join(this.sessionsDir, filename), 'utf8')
+            ) as { filePath?: string; workspaceRoot?: string };
+            if (preload.workspaceRoot) {
+              this.bindSessionWorkspace(sid, preload.workspaceRoot);
+            }
+            if (preload.filePath && fs.existsSync(preload.filePath)) {
+              const sess = this.ensureSession(sid);
+              if (!sess.activeDocId) {
+                this.openFile(preload.filePath, { sessionId: sid, allowOutsideWorkspace: true });
+              }
+            }
+          } catch {
+            // ignore
+          }
+          return;
+        }
         if (filename.endsWith('.consumed.json')) {
           const sid = filename.slice(0, -'.consumed.json'.length);
           const sess = this.sessions.get(sid);
@@ -534,6 +563,33 @@ export class DocumentStore {
           JSON.stringify(payload, null, 2)
         );
       }
+      if (session.sessionId === DEFAULT_SESSION_ID) {
+        const globalActivePath = path.join(this.focusDir, '_global_active.json');
+        if (doc && !doc.filePath.startsWith('antigravity-file://')) {
+          atomicWriteFileSync(
+            globalActivePath,
+            JSON.stringify(
+              {
+                hasActiveDocument: true,
+                filePath: doc.filePath,
+                title: doc.title,
+                workspaceRoot: session.workspaceRoot,
+                revision: `rev-${doc.revisionNum}`,
+                liveSelection: liveSel,
+                handedOffTo: [],
+                updatedAt: new Date().toISOString(),
+              },
+              null,
+              2
+            )
+          );
+        } else if (fs.existsSync(globalActivePath)) {
+          atomicWriteFileSync(
+            globalActivePath,
+            JSON.stringify({ hasActiveDocument: false, updatedAt: new Date().toISOString() }, null, 2)
+          );
+        }
+      }
     } catch {
       // Never block editing on focus snapshot I/O
     }
@@ -565,6 +621,7 @@ export class DocumentStore {
         selection: null,
         pinnedQuotes: session.pinnedQuotes ?? [],
         pendingProposal: null,
+        pendingGlobalHandoff: this.pendingGlobalHandoff,
         recentFiles,
         externalRecentFiles,
         workspace,
@@ -594,6 +651,7 @@ export class DocumentStore {
       selection: doc.selection,
       pinnedQuotes: session.pinnedQuotes ?? [],
       pendingProposal: doc.pendingProposal,
+      pendingGlobalHandoff: this.pendingGlobalHandoff,
       recentFiles,
       externalRecentFiles,
       workspace,
@@ -1239,6 +1297,55 @@ export class DocumentStore {
     for (const sid of this.sessions.keys()) {
       this.emitSessionChange(sid);
     }
+    const doc = session.activeDocId ? (this.docs.get(session.activeDocId) ?? null) : null;
+    return this.toSnapshot(session, doc);
+  }
+
+  queueGlobalHandoff(params: {
+    sessionId?: string;
+    promptPrefix: string;
+    selection: SelectionInfo;
+  }): DocumentSnapshot {
+    this.flushAllDirtyToDisk();
+    const session = this.ensureSession(params.sessionId);
+    const doc = session.activeDocId ? (this.docs.get(session.activeDocId) ?? null) : null;
+    if (!doc || !params.selection.text.trim()) {
+      return this.toSnapshot(session, doc);
+    }
+
+    const handoff: GlobalChatHandoff = {
+      id: `handoff_${Date.now().toString(36)}`,
+      filePath: doc.filePath.startsWith('antigravity-file://') ? null : doc.filePath,
+      docTitle: doc.title,
+      workspaceRoot: session.workspaceRoot,
+      revision: `rev-${doc.revisionNum}`,
+      selectedText: params.selection.text.trim(),
+      fromLine: params.selection.fromLine,
+      toLine: params.selection.toLine,
+      promptPrefix: params.promptPrefix.trim(),
+      createdAt: new Date().toISOString(),
+    };
+    this.pendingGlobalHandoff = handoff;
+    atomicWriteFileSync(
+      path.join(this.focusDir, '_global_handoff.json'),
+      JSON.stringify(handoff, null, 2)
+    );
+    this.emitSessionChange(session.sessionId);
+    return this.toSnapshot(session, doc);
+  }
+
+  clearGlobalHandoff(sessionId?: string): DocumentSnapshot {
+    const session = this.ensureSession(sessionId);
+    this.pendingGlobalHandoff = null;
+    const handoffPath = path.join(this.focusDir, '_global_handoff.json');
+    if (fs.existsSync(handoffPath)) {
+      try {
+        fs.unlinkSync(handoffPath);
+      } catch {
+        // ignore
+      }
+    }
+    this.emitSessionChange(session.sessionId);
     const doc = session.activeDocId ? (this.docs.get(session.activeDocId) ?? null) : null;
     return this.toSnapshot(session, doc);
   }

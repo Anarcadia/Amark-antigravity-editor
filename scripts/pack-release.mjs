@@ -136,9 +136,146 @@ try {
     atomicWrite(path.join(sessionsDir, '_latest.json'), record);
   }
 
+  function toFileUrl(absPath) {
+    const normalized = String(absPath || '').replace(/\\\\/g, '/');
+    return 'file://' + encodeURI(normalized.startsWith('/') ? normalized : '/' + normalized);
+  }
+
+  function buildHandoffPromptBlock(handoff, resolvedWs) {
+    const openCallHint = handoff.filePath
+      ? '请在本轮回复的第一步立即调用 amark_open(filePath="' +
+        handoff.filePath +
+        '"' +
+        (resolvedWs ? ', workspaceDir="' + resolvedWs + '"' : '') +
+        ')，使右侧辅助分屏自动滑出并显示该文章，然后再针对以下选区完成用户请求（如需修改正文请优先使用 amark_edit 的 propose 模式）：'
+      : '请针对用户在 Amark 全屏打开的文档（' + handoff.docTitle + '）以下选区完成用户请求：';
+
+    return (
+      '[Amark 全屏写作接力任务]\\n' +
+      openCallHint +
+      '\\n用户指令：「' +
+      handoff.promptPrefix +
+      '」\\n文档：' +
+      (handoff.filePath || handoff.docTitle) +
+      '（第 ' +
+      handoff.fromLine +
+      '-' +
+      handoff.toLine +
+      ' 行，版本 ' +
+      (handoff.revision || 'rev-1') +
+      '）\\n选区原文：\\n"""\\n' +
+      clipText(String(handoff.selectedText || ''), 1600) +
+      '\\n"""'
+    );
+  }
+
+  // SessionStart: Check Global -> New Conversation Handoff (Active Action Handoff or Passive Recent Doc Handoff)
+  if (!isPreInvocation && dataDir && cid) {
+    const focusDir = path.join(dataDir, 'focus');
+    const sessionsDir = path.join(dataDir, 'sessions');
+    const handoffPath = path.join(focusDir, '_global_handoff.json');
+    const globalActivePath = path.join(focusDir, '_global_active.json');
+    const resolvedWs = ws ? path.resolve(ws) : '';
+
+    const handoff = readJsonSafe(handoffPath);
+    const handoffAgeMs =
+      handoff && handoff.createdAt ? Date.now() - Date.parse(handoff.createdAt) : Infinity;
+
+    if (handoff && handoffAgeMs >= 0 && handoffAgeMs <= 20 * 60 * 1000) {
+      try {
+        fs.unlinkSync(handoffPath);
+      } catch {
+        // ignore
+      }
+      atomicWrite(
+        path.join(sessionsDir, '_handoff_consumed.json'),
+        JSON.stringify({ conversationId: cid, consumedAt: new Date().toISOString() })
+      );
+      if (handoff.filePath) {
+        atomicWrite(
+          path.join(sessionsDir, cid + '.preload.json'),
+          JSON.stringify({ filePath: handoff.filePath, workspaceRoot: resolvedWs || handoff.workspaceRoot })
+        );
+      }
+      const linkMd = handoff.filePath
+        ? '[' + handoff.docTitle + '](' + toFileUrl(handoff.filePath) + ')'
+        : '**' + handoff.docTitle + '**';
+      const userBanner =
+        '✦ **已接力全屏写作指令** · ' +
+        linkMd +
+        '（第 ' +
+        handoff.fromLine +
+        '–' +
+        handoff.toLine +
+        ' 行）：*「' +
+        handoff.promptPrefix +
+        '」* —— 直接发送任意消息（如输入“开始”）即刻自动展开右侧文档并执行，或直接左键点击上方文件名立即展开。';
+
+      out = {
+        injectSteps: [
+          {
+            systemMessage: {
+              systemMessage: buildHandoffPromptBlock(handoff, resolvedWs),
+              metadata: {
+                user_markdown: userBanner,
+              },
+            },
+          },
+        ],
+      };
+    } else {
+      const activeGlobal = readJsonSafe(globalActivePath);
+      const activeAgeMs =
+        activeGlobal && activeGlobal.updatedAt
+          ? Date.now() - Date.parse(activeGlobal.updatedAt)
+          : Infinity;
+      const handedOffList =
+        activeGlobal && Array.isArray(activeGlobal.handedOffTo) ? activeGlobal.handedOffTo : [];
+      const sameWs =
+        !resolvedWs ||
+        !activeGlobal?.workspaceRoot ||
+        path.resolve(activeGlobal.workspaceRoot) === resolvedWs;
+
+      if (
+        activeGlobal &&
+        activeGlobal.hasActiveDocument &&
+        activeGlobal.filePath &&
+        fs.existsSync(activeGlobal.filePath) &&
+        sameWs &&
+        activeAgeMs >= 0 &&
+        activeAgeMs <= 20 * 60 * 1000 &&
+        !handedOffList.includes(cid)
+      ) {
+        activeGlobal.handedOffTo = [...handedOffList, cid].slice(-20);
+        atomicWrite(globalActivePath, JSON.stringify(activeGlobal, null, 2));
+        atomicWrite(
+          path.join(sessionsDir, cid + '.preload.json'),
+          JSON.stringify({ filePath: activeGlobal.filePath, workspaceRoot: resolvedWs })
+        );
+        const linkMd = '[' + activeGlobal.title + '](' + toFileUrl(activeGlobal.filePath) + ')';
+        out = {
+          injectSteps: [
+            {
+              systemMessage: {
+                systemMessage: '',
+                metadata: {
+                  user_markdown:
+                    '📝 **继续全屏文稿**：刚刚在 Amark 全屏打开了 ' +
+                    linkMd +
+                    ' —— 单击文件名即可在右侧边栏滑出继续共写。',
+                },
+              },
+            },
+          ],
+        };
+      }
+    }
+  }
+
   if (isPreInvocation && dataDir && cid) {
     const focusDir = path.join(dataDir, 'focus');
     const sessionsDir = path.join(dataDir, 'sessions');
+    const resolvedWs = ws ? path.resolve(ws) : '';
     const exactFocusPath = path.join(focusDir, cid + '.json');
     let focus = readJsonSafe(exactFocusPath);
 
@@ -150,6 +287,24 @@ try {
     }
 
     const blocks = [];
+
+    // 0) Consume pending Global -> Chat action handoff if user jumped into an existing chat (or SessionStart didn't consume it yet)
+    const handoffPath = path.join(focusDir, '_global_handoff.json');
+    const handoff = readJsonSafe(handoffPath);
+    const handoffAgeMs =
+      handoff && handoff.createdAt ? Date.now() - Date.parse(handoff.createdAt) : Infinity;
+    if (handoff && handoffAgeMs >= 0 && handoffAgeMs <= 20 * 60 * 1000) {
+      try {
+        fs.unlinkSync(handoffPath);
+      } catch {
+        // ignore
+      }
+      atomicWrite(
+        path.join(sessionsDir, '_handoff_consumed.json'),
+        JSON.stringify({ conversationId: cid, consumedAt: new Date().toISOString() })
+      );
+      blocks.push(buildHandoffPromptBlock(handoff, resolvedWs));
+    }
 
     // 1) Fallback for queued fixed quotes if host surface lacked native updateModelContext,
     //    and mark queued quotes consumed for this user turn so next message starts fresh.

@@ -686,5 +686,35 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
     }
   );
 
+  server.registerTool(
+    'amark_app_handoff',
+    {
+      title: 'App Global-to-Chat Handoff',
+      description: 'Internal app-only tool to queue or clear a global-view AI action handoff for the next conversation.',
+      inputSchema: {
+        sessionId: z.string().optional(),
+        action: z.enum(['queue', 'clear']),
+        promptPrefix: z.string().optional(),
+        selection: SELECTION_SCHEMA,
+      },
+      _meta: APP_ONLY_META,
+    },
+    async (args, extra) => {
+      const sid = store.markSessionActive(extractSessionId(extra, args.sessionId));
+      const snapshot =
+        args.action === 'queue' && args.selection && args.promptPrefix
+          ? store.queueGlobalHandoff({
+              sessionId: sid,
+              promptPrefix: args.promptPrefix,
+              selection: args.selection as SelectionInfo,
+            })
+          : store.clearGlobalHandoff(sid);
+      return {
+        content: [{ type: 'text', text: `handoff:${args.action}` }],
+        structuredContent: buildCompactStructuredSnapshot(snapshot),
+      };
+    }
+  );
+
   return server;
 }

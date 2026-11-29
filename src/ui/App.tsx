@@ -420,14 +420,27 @@ export const AppRoot: React.FC<AppRootProps> = ({
   }, []);
 
   const handleQuickAiAction = useCallback(
-    (promptPrefix: string, selectedText: string) => {
-      if (!caps.canMessage) return;
+    (promptPrefix: string, sel: SelectionInfo) => {
       const cur = snapshotRef.current;
       const docLabel = cur?.filePath ?? cur?.title ?? '当前文档';
-      const msg = `${promptPrefix}（文档：${docLabel}，版本：${cur?.revision ?? 'rev-1'}）：\n\n> ${selectedText.replace(/\n/g, '\n> ')}`;
-      void mcpApp
-        .sendMessage({ role: 'user', content: [{ type: 'text', text: msg }] })
-        .catch((err) => setErrorBanner(err instanceof Error ? err.message : String(err)));
+      const msg = `${promptPrefix}（文档：${docLabel}，第 ${sel.fromLine}-${sel.toLine} 行，版本：${cur?.revision ?? 'rev-1'}）：\n\n> ${sel.text.replace(/\n/g, '\n> ')}`;
+
+      if (caps.canMessage) {
+        void mcpApp
+          .sendMessage({ role: 'user', content: [{ type: 'text', text: msg }] })
+          .catch((err) => setErrorBanner(err instanceof Error ? err.message : String(err)));
+        return;
+      }
+
+      // Global full-screen mode (outside an active conversation):
+      // Queue seamless handoff so opening a new (or existing) conversation on the left
+      // automatically injects the request and pops this exact document into the right side pane!
+      try {
+        void navigator.clipboard?.writeText(promptPrefix);
+      } catch {
+        // clipboard optional
+      }
+      void transportRef.current?.queueGlobalHandoff(promptPrefix, sel);
     },
     [caps.canMessage, mcpApp]
   );
@@ -573,6 +586,27 @@ export const AppRoot: React.FC<AppRootProps> = ({
       />
 
       {errorBanner && <div className="vmark-alert-warn">⚠️ {errorBanner}</div>}
+      {!caps.canMessage && snapshot.pendingGlobalHandoff && (
+        <div className="vmark-global-handoff-banner">
+          <div style={{ minWidth: 0 }}>
+            <strong>✦ 已打包左聊右写接力指令：</strong>
+            <span>
+              「{snapshot.pendingGlobalHandoff.promptPrefix}」（L
+              {snapshot.pendingGlobalHandoff.fromLine}–L
+              {snapshot.pendingGlobalHandoff.toLine}）— 现在点击左侧栏
+              <strong>「新建对话」</strong>（或切入对话发任意消息），左侧将自动发起对话并在右侧滑出当前文章！
+            </span>
+          </div>
+          <button
+            type="button"
+            className="vmark-btn"
+            style={{ height: 22, fontSize: 11, flexShrink: 0 }}
+            onClick={() => void transportRef.current?.clearGlobalHandoff()}
+          >
+            取消
+          </button>
+        </div>
+      )}
       {snapshot.externalModified && (
         <div className="vmark-alert-warn">
           ⚠️ 磁盘原文件已被外部修改，当前保留你的编辑缓冲区。
@@ -597,7 +631,6 @@ export const AppRoot: React.FC<AppRootProps> = ({
           <WysiwygCanvas
             docId={snapshot.docId}
             bodyMarkdown={fmSplit.body}
-            canSendMessage={caps.canMessage}
             cjkVisualSpacing={activeSettings.cjkVisualSpacing}
             onBodyChange={handleBodyChange}
             onSelectionChange={handleSelectionChange}
@@ -611,6 +644,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
             onFullChange={handleFullContentUpdate}
             onSelectionChange={handleSelectionChange}
             onPinSelection={handlePinSelection}
+            onQuickAiAction={handleQuickAiAction}
           />
         )}
       </div>

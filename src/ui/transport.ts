@@ -431,6 +431,41 @@ export class AdaptiveEditorTransport {
     if (snap && snap.workspace) this.cb.onSnapshot(snap as unknown as DocumentSnapshot);
   }
 
+  async queueGlobalHandoff(promptPrefix: string, selection: SelectionInfo): Promise<void> {
+    await this.flushPendingSync();
+    if (
+      this.sendWs({
+        type: 'queue_global_handoff',
+        sessionId: this.sessionId,
+        promptPrefix,
+        selection,
+      })
+    ) {
+      return;
+    }
+    const snap = await this.callAppTool<DocumentSnapshot & Record<string, unknown>>(
+      'amark_app_handoff',
+      { action: 'queue', promptPrefix, selection }
+    );
+    if (snap && snap.workspace) this.cb.onSnapshot(snap as unknown as DocumentSnapshot);
+  }
+
+  async clearGlobalHandoff(): Promise<void> {
+    if (
+      this.sendWs({
+        type: 'clear_global_handoff',
+        sessionId: this.sessionId,
+      })
+    ) {
+      return;
+    }
+    const snap = await this.callAppTool<DocumentSnapshot & Record<string, unknown>>(
+      'amark_app_handoff',
+      { action: 'clear' }
+    );
+    if (snap && snap.workspace) this.cb.onSnapshot(snap as unknown as DocumentSnapshot);
+  }
+
   destroy(): void {
     this.destroyed = true;
     if (this.syncDebounceTimer) clearTimeout(this.syncDebounceTimer);

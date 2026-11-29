@@ -1007,6 +1007,32 @@ body,
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.14);
 }
 
+.vmark-floating-ask-form {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.vmark-global-handoff-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 12px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  background: linear-gradient(90deg, #E5F3E6 0%, #EEF7EE 100%);
+  border-bottom: 1px solid rgba(56, 107, 75, 0.35);
+  color: #234930;
+  flex-shrink: 0;
+}
+
+[data-theme="dark"] .vmark-global-handoff-banner {
+  background: linear-gradient(90deg, rgba(70, 145, 85, 0.24) 0%, rgba(92, 184, 112, 0.11) 100%);
+  border-bottom-color: rgba(115, 205, 148, 0.36);
+  color: #DCF2E1;
+}
+
 /* CodeMirror source host */
 .vmark-source-host {
   height: 100%;

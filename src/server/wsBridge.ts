@@ -185,6 +185,22 @@ export class WsBridgeServer {
           this.send(ws, { type: 'state', snapshot });
           break;
         }
+        case 'queue_global_handoff': {
+          const sid = this.resolveMsgSession(ws, msg.sessionId);
+          const snapshot = this.store.queueGlobalHandoff({
+            sessionId: sid,
+            promptPrefix: msg.promptPrefix,
+            selection: msg.selection,
+          });
+          this.send(ws, { type: 'state', snapshot });
+          break;
+        }
+        case 'clear_global_handoff': {
+          const sid = this.resolveMsgSession(ws, msg.sessionId);
+          const snapshot = this.store.clearGlobalHandoff(sid);
+          this.send(ws, { type: 'state', snapshot });
+          break;
+        }
         case 'save': {
           const sid = this.resolveMsgSession(ws, msg.sessionId);
           const snapshot = this.store.saveDocument(msg.docId, msg.saveAsPath, sid);

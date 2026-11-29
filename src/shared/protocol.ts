@@ -66,6 +66,19 @@ export interface HostFileDescriptor {
   resourceUri: string;
 }
 
+export interface GlobalChatHandoff {
+  id: string;
+  filePath: string | null;
+  docTitle: string;
+  workspaceRoot: string;
+  revision: string;
+  selectedText: string;
+  fromLine: number;
+  toLine: number;
+  promptPrefix: string;
+  createdAt: string;
+}
+
 export interface DocumentSnapshot {
   sessionId: string;
   hasActiveDocument: boolean;
@@ -84,6 +97,7 @@ export interface DocumentSnapshot {
   selection: SelectionInfo | null;
   pinnedQuotes: PinnedQuote[];
   pendingProposal: ReviewProposal | null;
+  pendingGlobalHandoff?: GlobalChatHandoff | null;
   recentFiles: string[];
   externalRecentFiles: string[];
   workspace: WorkspaceState;
@@ -137,6 +151,18 @@ export type WsClientMessage =
       requestId?: string;
       sessionId?: string;
       patch: Partial<AmarkSettings>;
+    }
+  | {
+      type: 'queue_global_handoff';
+      requestId?: string;
+      sessionId?: string;
+      promptPrefix: string;
+      selection: SelectionInfo;
+    }
+  | {
+      type: 'clear_global_handoff';
+      requestId?: string;
+      sessionId?: string;
     }
   | { type: 'save'; requestId?: string; sessionId?: string; docId: string; saveAsPath?: string }
   | { type: 'save_copy'; requestId?: string; sessionId?: string; docId?: string; targetPath: string }
