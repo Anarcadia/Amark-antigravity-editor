@@ -61,11 +61,18 @@ export interface WorkspaceState {
   entries: DirectoryEntry[];
 }
 
+export interface HostFileDescriptor {
+  name: string;
+  resourceUri: string;
+}
+
 export interface DocumentSnapshot {
   sessionId: string;
   hasActiveDocument: boolean;
   docId: string;
   filePath: string | null;
+  hostResourceUri?: string | null;
+  isExternalPath?: boolean;
   title: string;
   content: string;
   revision: string;
@@ -78,6 +85,7 @@ export interface DocumentSnapshot {
   pinnedQuotes: PinnedQuote[];
   pendingProposal: ReviewProposal | null;
   recentFiles: string[];
+  externalRecentFiles: string[];
   workspace: WorkspaceState;
   settings: AmarkSettings;
 }
@@ -133,6 +141,14 @@ export type WsClientMessage =
   | { type: 'save'; requestId?: string; sessionId?: string; docId: string; saveAsPath?: string }
   | { type: 'save_copy'; requestId?: string; sessionId?: string; docId?: string; targetPath: string }
   | { type: 'open_file'; requestId?: string; sessionId?: string; filePath: string }
+  | {
+      type: 'mount_host_file';
+      requestId?: string;
+      sessionId?: string;
+      resourceUri: string;
+      name: string;
+      content: string;
+    }
   | { type: 'browse_dir'; requestId?: string; sessionId?: string; dirPath?: string }
   | {
       type: 'create_file';

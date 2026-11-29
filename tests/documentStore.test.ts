@@ -229,4 +229,58 @@ describe('DocumentStore v0.3.0-beta.2 session-locked workspace', () => {
 
     store.closeWatchers();
   });
+
+  it('keeps workspaceRoot locked while mounting antigravity-file:// resources and cross-workspace granted .md files', () => {
+    const root = makeTempDir();
+    const dataDir = path.join(root, 'data');
+    const wsMain = path.join(root, 'Root');
+    const wsWiki = path.join(root, 'Wiki');
+    fs.mkdirSync(path.join(wsMain, 'sub'), { recursive: true });
+    fs.mkdirSync(wsWiki, { recursive: true });
+
+    const localMd = path.join(wsMain, 'sub', 'sop.md');
+    const extMd = path.join(wsWiki, 'deep-study.md');
+    fs.writeFileSync(localMd, '# SOP\n\nLocal workspace body.\n', 'utf8');
+    fs.writeFileSync(extMd, '# Wiki Study\n\nExternal workspace body.\n', 'utf8');
+
+    const store = new DocumentStore({ dataDir });
+    store.recordConversationWorkspace('conv-ext', wsMain);
+
+    // 1. Clicking a .md inside workspaceRoot via antigravity-file:// auto-matches real local path
+    const mountedLocal = store.mountVirtualHostFile({
+      sessionId: 'conv-ext',
+      resourceUri: 'antigravity-file://uuid-1/sop.md',
+      name: 'sop.md',
+      content: '# SOP\n\nLocal workspace body.\n',
+    });
+    expect(mountedLocal.filePath).toBe(path.resolve(localMd));
+    expect(mountedLocal.hostResourceUri).toBe('antigravity-file://uuid-1/sop.md');
+    expect(mountedLocal.isExternalPath).toBe(false);
+    expect(mountedLocal.workspace.workspaceRoot).toBe(path.resolve(wsMain));
+
+    // 2. Clicking a cross-workspace .md via antigravity-file:// keeps workspaceRoot locked & marks external
+    const mountedExtUri = store.mountVirtualHostFile({
+      sessionId: 'conv-ext',
+      resourceUri: 'antigravity-file://uuid-2/deep-study.md',
+      name: 'deep-study.md',
+      content: '# Wiki Study\n\nExternal workspace body.\n',
+    });
+    expect(mountedExtUri.filePath).toBeNull();
+    expect(mountedExtUri.hostResourceUri).toBe('antigravity-file://uuid-2/deep-study.md');
+    expect(mountedExtUri.isExternalPath).toBe(true);
+    expect(mountedExtUri.workspace.workspaceRoot).toBe(path.resolve(wsMain));
+
+    // 3. Explicit cross-workspace openFile grants single-file access & return link without mutating workspaceRoot
+    const granted = store.openFile(extMd, { sessionId: 'conv-ext', allowOutsideWorkspace: true });
+    expect(granted.isExternalPath).toBe(true);
+    expect(granted.workspace.workspaceRoot).toBe(path.resolve(wsMain));
+    expect(granted.externalRecentFiles).toContain(path.resolve(extMd));
+
+    const home = store.closeToWorkspace('conv-ext');
+    expect(home.workspace.workspaceRoot).toBe(path.resolve(wsMain));
+    const reopened = store.openFile(extMd, { sessionId: 'conv-ext' });
+    expect(reopened.filePath).toBe(path.resolve(extMd));
+
+    store.closeWatchers();
+  });
 });

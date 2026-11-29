@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pin, X } from 'lucide-react';
+import { z } from 'zod';
 import {
   applyDocumentTheme,
   applyHostStyleVariables,
@@ -13,6 +14,7 @@ import {
   type BootConfig,
   type DocumentSnapshot,
   type EditorMode,
+  type HostFileDescriptor,
   type SelectionInfo,
   type TransportKind,
 } from '../shared/protocol.js';
@@ -25,16 +27,27 @@ import { ReviewBanner } from './components/ReviewBanner.js';
 import { WysiwygCanvas } from './components/WysiwygCanvas.js';
 import { SourceCanvas } from './components/SourceCanvas.js';
 
+function decodeBase64Utf8(b64: string): string {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return new TextDecoder('utf-8').decode(bytes);
+}
+
 interface AppRootProps {
   mcpApp: App;
   bootConfig: BootConfig;
   initialSnapshot?: DocumentSnapshot | null;
+  initialHostFile?: HostFileDescriptor | null;
 }
 
 export const AppRoot: React.FC<AppRootProps> = ({
   mcpApp,
   bootConfig,
   initialSnapshot = null,
+  initialHostFile = null,
 }) => {
   const [snapshot, setSnapshot] = useState<DocumentSnapshot | null>(initialSnapshot);
   const [localContent, setLocalContent] = useState<string>(initialSnapshot?.content ?? '');
@@ -45,6 +58,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
   const [transportKind, setTransportKind] = useState<TransportKind>('connecting');
   const [selection, setSelection] = useState<SelectionInfo | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [lastHostFile, setLastHostFile] = useState<HostFileDescriptor | null>(initialHostFile);
   const [caps, setCaps] = useState<{ canMessage: boolean; canContext: boolean }>({
     canMessage: false,
     canContext: false,
@@ -64,6 +78,74 @@ export const AppRoot: React.FC<AppRootProps> = ({
   cjkRollbackRef.current = cjkRollback;
   const lastDocIdForModeRef = useRef<string>(initialSnapshot?.docId ?? '');
   const lastSyncedPinKeyRef = useRef<string>('');
+  const pendingHostWriteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingHostWritePayloadRef = useRef<{ uri: string; text: string } | null>(null);
+
+  const flushHostResourceWrite = useCallback(async () => {
+    if (pendingHostWriteTimerRef.current) {
+      clearTimeout(pendingHostWriteTimerRef.current);
+      pendingHostWriteTimerRef.current = null;
+    }
+    const payload = pendingHostWritePayloadRef.current;
+    if (!payload) return;
+    pendingHostWritePayloadRef.current = null;
+
+    const ctx = mcpApp.getHostContext() as Record<string, unknown> | undefined;
+    const resCaps = ctx?.['com.google.antigravity/resources'] as { write?: boolean } | undefined;
+    if (resCaps && resCaps.write === false) {
+      return;
+    }
+
+    try {
+      await mcpApp.request(
+        {
+          method: 'com.google.antigravity/resources/write',
+          params: { uri: payload.uri, text: payload.text },
+        },
+        z.object({}).passthrough()
+      );
+    } catch {
+      // Host may not support resources/write on non-disk artifacts; ignore gracefully
+    }
+  }, [mcpApp]);
+
+  const scheduleHostResourceWrite = useCallback(
+    (uri: string | null | undefined, text: string) => {
+      if (!uri || !uri.startsWith('antigravity-file://')) return;
+      pendingHostWritePayloadRef.current = { uri, text };
+      if (pendingHostWriteTimerRef.current) {
+        clearTimeout(pendingHostWriteTimerRef.current);
+      }
+      pendingHostWriteTimerRef.current = setTimeout(() => {
+        void flushHostResourceWrite();
+      }, 450);
+    },
+    [flushHostResourceWrite]
+  );
+
+  const openHostFileDescriptor = useCallback(
+    async (hf: HostFileDescriptor) => {
+      await flushHostResourceWrite();
+      setLastHostFile(hf);
+      setSettingsOpen(false);
+      try {
+        const res = await mcpApp.readServerResource({ uri: hf.resourceUri });
+        const item = res.contents?.[0] as { text?: string; blob?: string } | undefined;
+        let decoded = '';
+        if (typeof item?.text === 'string') {
+          decoded = item.text;
+        } else if (typeof item?.blob === 'string') {
+          decoded = decodeBase64Utf8(item.blob);
+        }
+        await transportRef.current?.mountHostFile(hf.resourceUri, hf.name, decoded);
+      } catch (err) {
+        setErrorBanner(
+          `读取文件资源失败：${err instanceof Error ? err.message : String(err)}`
+        );
+      }
+    },
+    [flushHostResourceWrite, mcpApp]
+  );
 
   const applyServerSnapshot = useCallback((next: DocumentSnapshot) => {
     const rb = cjkRollbackRef.current;
@@ -103,14 +185,24 @@ export const AppRoot: React.FC<AppRootProps> = ({
     syncHostContext();
 
     const onCtxChanged = () => syncHostContext();
+    const onToolInput = (params: { arguments?: Record<string, unknown> }) => {
+      const f = params.arguments?.file as { name?: string; resourceUri?: string } | undefined;
+      if (f && typeof f.resourceUri === 'string' && typeof f.name === 'string') {
+        void openHostFileDescriptor({ name: f.name, resourceUri: f.resourceUri });
+      }
+    };
     const onToolResult = (result: { structuredContent?: Record<string, unknown> }) => {
       const sc = result.structuredContent as
-        | (DocumentSnapshot & { deferredContent?: boolean })
+        | (DocumentSnapshot & { deferredContent?: boolean; hostFile?: HostFileDescriptor | null })
         | undefined;
+      if (sc?.sessionId) {
+        transportRef.current?.bindSession(sc.sessionId);
+      }
+      if (sc?.hostFile?.resourceUri) {
+        void openHostFileDescriptor(sc.hostFile);
+        return;
+      }
       if (sc && sc.workspace) {
-        if (sc.sessionId) {
-          transportRef.current?.bindSession(sc.sessionId);
-        }
         if (sc.deferredContent) {
           void transportRef.current?.fetchStateViaRpc(sc.filePath ?? undefined);
         } else {
@@ -120,6 +212,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
     };
 
     mcpApp.addEventListener('hostcontextchanged', onCtxChanged);
+    mcpApp.addEventListener('toolinput', onToolInput as never);
     mcpApp.addEventListener('toolresult', onToolResult as never);
 
     const transport = new AdaptiveEditorTransport(
@@ -133,15 +226,29 @@ export const AppRoot: React.FC<AppRootProps> = ({
       }
     );
     transportRef.current = transport;
-    void transport.start();
+    void (async () => {
+      await transport.start();
+      if (initialHostFile) {
+        await openHostFileDescriptor(initialHostFile);
+      }
+    })();
 
     return () => {
+      void flushHostResourceWrite();
       mcpApp.removeEventListener('hostcontextchanged', onCtxChanged);
+      mcpApp.removeEventListener('toolinput', onToolInput as never);
       mcpApp.removeEventListener('toolresult', onToolResult as never);
       transport.destroy();
       transportRef.current = null;
     };
-  }, [mcpApp, bootConfig, applyServerSnapshot]);
+  }, [
+    mcpApp,
+    bootConfig,
+    applyServerSnapshot,
+    initialHostFile,
+    openHostFileDescriptor,
+    flushHostResourceWrite,
+  ]);
 
   const handleFullContentUpdate = useCallback(
     (nextContent: string) => {
@@ -149,6 +256,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
       setLocalContent(nextContent);
       const cur = snapshotRef.current;
       if (!cur || !cur.hasActiveDocument || !cur.docId) return;
+      scheduleHostResourceWrite(cur.hostResourceUri, nextContent);
       transportRef.current?.scheduleSync({
         docId: cur.docId,
         content: nextContent,
@@ -156,7 +264,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
         nativeContextActive: caps.canContext,
       });
     },
-    [caps.canContext]
+    [caps.canContext, scheduleHostResourceWrite]
   );
 
   const handleOptimizeCjk = useCallback(() => {
@@ -171,6 +279,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
         afterContent: after,
       });
       setLocalContent(after);
+      scheduleHostResourceWrite(cur.hostResourceUri, after);
       transportRef.current?.scheduleSync({
         docId: cur.docId,
         content: after,
@@ -178,7 +287,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
         nativeContextActive: caps.canContext,
       });
     }
-  }, [caps.canContext]);
+  }, [caps.canContext, scheduleHostResourceWrite]);
 
   const handleRollbackCjk = useCallback(() => {
     const cur = snapshotRef.current;
@@ -195,13 +304,14 @@ export const AppRoot: React.FC<AppRootProps> = ({
     }
     setCjkRollback(null);
     setLocalContent(rb.beforeContent);
+    scheduleHostResourceWrite(cur.hostResourceUri, rb.beforeContent);
     transportRef.current?.scheduleSync({
       docId: cur.docId,
       content: rb.beforeContent,
       expectedRevision: cur.revision,
       nativeContextActive: caps.canContext,
     });
-  }, [caps.canContext]);
+  }, [caps.canContext, scheduleHostResourceWrite]);
 
   // Keyboard shortcuts: Cmd/Ctrl+S immediate flush, Alt+Shift+F CJK排版优化
   useEffect(() => {
@@ -211,6 +321,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
 
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
+        void flushHostResourceWrite();
         void transportRef.current?.save(cur.docId);
         return;
       }
@@ -322,10 +433,11 @@ export const AppRoot: React.FC<AppRootProps> = ({
   );
 
   const handleBackToWorkspace = useCallback(() => {
+    void flushHostResourceWrite();
     setSelection(null);
     setCjkRollback(null);
     void transportRef.current?.closeToWorkspace();
-  }, []);
+  }, [flushHostResourceWrite]);
 
   const canRollbackCjk = Boolean(
     cjkRollback &&
@@ -422,11 +534,14 @@ export const AppRoot: React.FC<AppRootProps> = ({
         <WorkspaceHome
           workspace={snapshot.workspace}
           recentFiles={snapshot.recentFiles}
+          externalRecentFiles={snapshot.externalRecentFiles ?? []}
+          lastHostFile={lastHostFile}
           transportKind={transportKind}
           settingsOpen={settingsOpen}
           onToggleSettings={() => setSettingsOpen((v) => !v)}
           onBrowseDir={(dirPath) => void transportRef.current?.browseDir(dirPath)}
           onOpenFile={(filePath) => void transportRef.current?.openFile(filePath)}
+          onReopenHostFile={(hf) => void openHostFileDescriptor(hf)}
           onCreateFile={(fileName, dirPath) =>
             void transportRef.current?.createFile(fileName, dirPath)
           }
@@ -441,6 +556,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
       <TopToolbar
         title={snapshot.title}
         filePath={snapshot.filePath}
+        isExternalPath={snapshot.isExternalPath}
         revision={snapshot.revision}
         dirty={snapshot.dirty}
         saving={snapshot.saving}

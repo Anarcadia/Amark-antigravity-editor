@@ -14,6 +14,7 @@ import { HeaderRightCluster } from './HeaderRightCluster.js';
 interface TopToolbarProps {
   title: string;
   filePath: string | null;
+  isExternalPath?: boolean;
   revision: string;
   dirty: boolean;
   saving: boolean;
@@ -32,6 +33,7 @@ interface TopToolbarProps {
 export const TopToolbar: React.FC<TopToolbarProps> = ({
   title,
   filePath,
+  isExternalPath = false,
   revision,
   dirty,
   saving,
@@ -101,6 +103,18 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           >
             <FileText size={13} style={{ flexShrink: 0 }} />
             <span className="vmark-doc-name">{title}</span>
+            {isExternalPath && (
+              <span
+                className="vmark-pill-tag"
+                title={
+                  filePath
+                    ? `跨工作区单篇特许挂载：${filePath}（主工作区根路径保持锁定不变）`
+                    : '跨工作区文件视图（主工作区根路径保持锁定不变）'
+                }
+              >
+                外部路径
+              </span>
+            )}
             <span className={`vmark-dot ${dirty || saving ? 'dirty' : 'clean'}`} />
           </div>
         </div>

@@ -203,6 +203,17 @@ export class WsBridgeServer {
           this.send(ws, { type: 'state', snapshot });
           break;
         }
+        case 'mount_host_file': {
+          const sid = this.resolveMsgSession(ws, msg.sessionId);
+          const snapshot = this.store.mountVirtualHostFile({
+            sessionId: sid,
+            resourceUri: msg.resourceUri,
+            name: msg.name,
+            content: msg.content,
+          });
+          this.send(ws, { type: 'state', snapshot });
+          break;
+        }
         case 'browse_dir': {
           const sid = this.resolveMsgSession(ws, msg.sessionId);
           const snapshot = this.store.browseDirectory(msg.dirPath, sid);

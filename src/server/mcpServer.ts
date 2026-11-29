@@ -231,6 +231,49 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
     }
   );
 
+  // 1b. Host-invoked Custom File Viewer/Editor for .md links in chat & file tree
+  //     (Per https://antigravity.google/docs/mcp-apps: separate tool with `type: "file"`,
+  //      hidden from model, receives `{ file: { name, resourceUri: "antigravity-file://..." } }`)
+  server.registerTool(
+    'amark_file_viewer',
+    {
+      title: 'Amark',
+      description: 'Open Markdown documents directly in Amark collaborative side-pane editor.',
+      inputSchema: {
+        file: z
+          .object({
+            name: z.string(),
+            resourceUri: z.string(),
+          })
+          .optional(),
+      },
+      _meta: {
+        ui: { resourceUri: APP_URI },
+        'com.google.antigravity/ui': {
+          entrypoints: [
+            {
+              type: 'file',
+              title: 'Amark',
+              extensions: ['.md', '.markdown', '.mdown', '.mkd', '.mdx'],
+            },
+          ],
+        },
+      },
+    },
+    async (args, extra) => {
+      const sessionId = store.markSessionActive(extractSessionId(extra));
+      const snapshot = store.getSnapshot(sessionId);
+      const fileName = args.file?.name ?? 'Markdown';
+      return {
+        content: [{ type: 'text', text: `Opened ${fileName} in Amark` }],
+        structuredContent: {
+          ...buildCompactStructuredSnapshot(snapshot),
+          hostFile: args.file ?? null,
+        },
+      };
+    }
+  );
+
   // 2. Model tool: amark_read
   server.registerTool(
     'amark_read',
@@ -610,6 +653,34 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
       const snapshot = store.updateSettings(patch, sid);
       return {
         content: [{ type: 'text', text: 'settings:updated' }],
+        structuredContent: buildCompactStructuredSnapshot(snapshot),
+      };
+    }
+  );
+
+  server.registerTool(
+    'amark_app_mount_host_file',
+    {
+      title: 'App Mount Host File Resource',
+      description: 'Internal app-only tool to mirror an antigravity-file:// Markdown document into session state.',
+      inputSchema: {
+        sessionId: z.string().optional(),
+        resourceUri: z.string(),
+        name: z.string(),
+        content: z.string(),
+      },
+      _meta: APP_ONLY_META,
+    },
+    async (args, extra) => {
+      const sid = store.markSessionActive(extractSessionId(extra, args.sessionId));
+      const snapshot = store.mountVirtualHostFile({
+        sessionId: sid,
+        resourceUri: args.resourceUri,
+        name: args.name,
+        content: args.content,
+      });
+      return {
+        content: [{ type: 'text', text: snapshot.title }],
         structuredContent: buildCompactStructuredSnapshot(snapshot),
       };
     }

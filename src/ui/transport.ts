@@ -301,6 +301,26 @@ export class AdaptiveEditorTransport {
     if (snap && snap.workspace) this.cb.onSnapshot(snap as unknown as DocumentSnapshot);
   }
 
+  async mountHostFile(resourceUri: string, name: string, content: string): Promise<void> {
+    await this.flushPendingSync();
+    if (
+      this.sendWs({
+        type: 'mount_host_file',
+        sessionId: this.sessionId,
+        resourceUri,
+        name,
+        content,
+      })
+    ) {
+      return;
+    }
+    const snap = await this.callAppTool<DocumentSnapshot & Record<string, unknown>>(
+      'amark_app_mount_host_file',
+      { resourceUri, name, content }
+    );
+    if (snap && snap.workspace) this.cb.onSnapshot(snap as unknown as DocumentSnapshot);
+  }
+
   async browseDir(dirPath?: string): Promise<void> {
     await this.flushPendingSync();
     if (this.sendWs({ type: 'browse_dir', sessionId: this.sessionId, dirPath })) return;

@@ -3,34 +3,41 @@ import {
   ArrowUp,
   ChevronRight,
   Clock,
+  ExternalLink,
   FilePlus2,
   FileText,
   Folder,
   Lock,
   Search,
 } from 'lucide-react';
-import type { TransportKind, WorkspaceState } from '../../shared/protocol.js';
+import type { HostFileDescriptor, TransportKind, WorkspaceState } from '../../shared/protocol.js';
 import { HeaderRightCluster } from './HeaderRightCluster.js';
 
 interface WorkspaceHomeProps {
   workspace: WorkspaceState;
   recentFiles: string[];
+  externalRecentFiles: string[];
+  lastHostFile: HostFileDescriptor | null;
   transportKind: TransportKind;
   settingsOpen: boolean;
   onToggleSettings: () => void;
   onBrowseDir: (dirPath?: string) => void;
   onOpenFile: (filePath: string) => void;
+  onReopenHostFile: (hostFile: HostFileDescriptor) => void;
   onCreateFile: (fileName: string, dirPath?: string) => void;
 }
 
 export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
   workspace,
   recentFiles,
+  externalRecentFiles,
+  lastHostFile,
   transportKind,
   settingsOpen,
   onToggleSettings,
   onBrowseDir,
   onOpenFile,
+  onReopenHostFile,
   onCreateFile,
 }) => {
   const [newFileName, setNewFileName] = useState('');
@@ -93,6 +100,44 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
           <span>新建文档</span>
         </button>
       </form>
+
+      {/* Granted External / Clicked Link Return Section */}
+      {(lastHostFile || externalRecentFiles.length > 0) && (
+        <div className="vmark-home-section">
+          <div className="vmark-section-head">
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+              <ExternalLink size={12} />
+              <span>本次跨区 / 链接特许打开</span>
+            </span>
+          </div>
+          <div className="vmark-recent-list">
+            {lastHostFile && (
+              <button
+                type="button"
+                className="vmark-recent-chip"
+                title="返回刚从对话链接打开的文档"
+                onClick={() => onReopenHostFile(lastHostFile)}
+              >
+                🔗 {lastHostFile.name}
+              </button>
+            )}
+            {externalRecentFiles.slice(0, 4).map((f) => {
+              const shortLabel = f.split('/').slice(-2).join('/');
+              return (
+                <button
+                  key={f}
+                  type="button"
+                  className="vmark-recent-chip"
+                  title={`外部路径：${f}`}
+                  onClick={() => onOpenFile(f)}
+                >
+                  🔗 {shortLabel}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Recent Files Within Locked Workspace */}
       {recentFiles.length > 0 && (

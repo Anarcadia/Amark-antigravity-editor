@@ -30,6 +30,7 @@ export interface DocumentStoreOptions {
 interface InternalDoc {
   docId: string;
   filePath: string;
+  hostResourceUri?: string | null;
   title: string;
   content: string;
   revisionNum: number;
@@ -48,6 +49,7 @@ interface SessionView {
   currentDir: string;
   activeDocId: string | null;
   pinnedQuotes: PinnedQuote[];
+  externalGrantedFiles?: string[];
   nativeContextActive?: boolean;
 }
 
@@ -540,6 +542,9 @@ export class DocumentStore {
   private toSnapshot(session: SessionView, doc: InternalDoc | null): DocumentSnapshot {
     const workspace = this.buildWorkspaceState(session);
     const recentFiles = this.computeRecentFilesForRoot(session.workspaceRoot);
+    const externalRecentFiles = (session.externalGrantedFiles ?? []).filter(
+      (p) => !isWithinRoot(p, session.workspaceRoot) && fs.existsSync(p)
+    );
 
     if (!doc) {
       return {
@@ -547,6 +552,8 @@ export class DocumentStore {
         hasActiveDocument: false,
         docId: '',
         filePath: null,
+        hostResourceUri: null,
+        isExternalPath: false,
         title: workspace.workspaceName,
         content: '',
         revision: 'rev-0',
@@ -559,16 +566,23 @@ export class DocumentStore {
         pinnedQuotes: session.pinnedQuotes ?? [],
         pendingProposal: null,
         recentFiles,
+        externalRecentFiles,
         workspace,
         settings: { ...this.settings },
       };
     }
 
+    const isOpaqueHostOnly = Boolean(doc.hostResourceUri && doc.filePath.startsWith('antigravity-file://'));
+    const isExternalPath =
+      isOpaqueHostOnly || !isWithinRoot(doc.filePath, session.workspaceRoot);
+
     return {
       sessionId: session.sessionId,
       hasActiveDocument: true,
       docId: doc.docId,
-      filePath: doc.filePath,
+      filePath: isOpaqueHostOnly ? null : doc.filePath,
+      hostResourceUri: doc.hostResourceUri ?? null,
+      isExternalPath,
       title: doc.title,
       content: doc.content,
       revision: `rev-${doc.revisionNum}`,
@@ -581,6 +595,7 @@ export class DocumentStore {
       pinnedQuotes: session.pinnedQuotes ?? [],
       pendingProposal: doc.pendingProposal,
       recentFiles,
+      externalRecentFiles,
       workspace,
       settings: { ...this.settings },
     };
@@ -672,6 +687,9 @@ export class DocumentStore {
             currentDir: path.resolve(validDir),
             activeDocId: validDocId,
             pinnedQuotes: Array.isArray(s.pinnedQuotes) ? s.pinnedQuotes : [],
+            externalGrantedFiles: Array.isArray(s.externalGrantedFiles)
+              ? s.externalGrantedFiles
+              : [],
             nativeContextActive: s.nativeContextActive,
           });
         }
@@ -772,8 +790,19 @@ export class DocumentStore {
       ? path.resolve(filePath)
       : path.resolve(session.currentDir, filePath);
 
-    if (!opts?.allowOutsideWorkspace && !isWithinRoot(resolved, session.workspaceRoot)) {
-      throw new Error(`仅允许打开当前工作区（${session.workspaceRoot}）内的文档`);
+    const insideWorkspace = isWithinRoot(resolved, session.workspaceRoot);
+    const alreadyGrantedExternal = Boolean(session.externalGrantedFiles?.includes(resolved));
+
+    if (!insideWorkspace && !opts?.allowOutsideWorkspace && !alreadyGrantedExternal) {
+      throw new Error(`仅允许打开当前工作区（${session.workspaceRoot}）或对话特许挂载的文档`);
+    }
+
+    if (!insideWorkspace) {
+      const prevExt = session.externalGrantedFiles ?? [];
+      session.externalGrantedFiles = [
+        resolved,
+        ...prevExt.filter((p) => p !== resolved),
+      ].slice(0, 12);
     }
 
     const docId = docIdForPath(resolved);
@@ -862,6 +891,107 @@ export class DocumentStore {
     return this.openFile(targetPath, { sessionId: session.sessionId, createIfMissing: false });
   }
 
+  private findMatchingWorkspaceFile(
+    workspaceRoot: string,
+    fileName: string,
+    contentHash: string
+  ): string | null {
+    // 1. Check recentFiles first (O(1))
+    for (const r of this.recentFiles) {
+      if (path.basename(r) === fileName && isWithinRoot(r, workspaceRoot) && fs.existsSync(r)) {
+        try {
+          if (sha256(fs.readFileSync(r, 'utf8')) === contentHash) {
+            return path.resolve(r);
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    // 2. Bounded shallow search (depth <= 2, max 250 dirs) inside workspaceRoot
+    let visitedDirs = 0;
+    const queue: Array<{ dir: string; depth: number }> = [{ dir: workspaceRoot, depth: 0 }];
+    while (queue.length > 0 && visitedDirs < 250) {
+      const item = queue.shift()!;
+      visitedDirs += 1;
+      const candidate = path.join(item.dir, fileName);
+      if (fs.existsSync(candidate)) {
+        try {
+          const st = fs.statSync(candidate);
+          if (st.isFile() && st.size < 5 * 1024 * 1024) {
+            if (sha256(fs.readFileSync(candidate, 'utf8')) === contentHash) {
+              return path.resolve(candidate);
+            }
+          }
+        } catch {
+          // ignore
+        }
+      }
+      if (item.depth >= 2) continue;
+      try {
+        for (const d of fs.readdirSync(item.dir, { withFileTypes: true })) {
+          if (d.isDirectory() && !d.name.startsWith('.') && !IGNORED_DIRS.has(d.name)) {
+            queue.push({ dir: path.join(item.dir, d.name), depth: item.depth + 1 });
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+    return null;
+  }
+
+  mountVirtualHostFile(params: {
+    sessionId?: string;
+    resourceUri: string;
+    name: string;
+    content: string;
+  }): DocumentSnapshot {
+    this.flushAllDirtyToDisk();
+    const session = this.ensureSession(params.sessionId);
+    const contentHash = sha256(params.content);
+    const matchedLocal = this.findMatchingWorkspaceFile(
+      session.workspaceRoot,
+      params.name,
+      contentHash
+    );
+
+    if (matchedLocal) {
+      const snap = this.openFile(matchedLocal, { sessionId: session.sessionId });
+      const localDoc = this.docs.get(snap.docId);
+      if (localDoc) {
+        localDoc.hostResourceUri = params.resourceUri;
+        return this.toSnapshot(session, localDoc);
+      }
+      return snap;
+    }
+
+    const docId = 'host_' + sha256(params.resourceUri).slice(0, 16);
+    const now = new Date().toISOString();
+    const doc: InternalDoc = {
+      docId,
+      filePath: params.resourceUri,
+      hostResourceUri: params.resourceUri,
+      title: params.name || '未命名.md',
+      content: params.content,
+      revisionNum: 1,
+      dirty: false,
+      lastSavedHash: contentHash,
+      lastSavedAt: now,
+      externalModified: false,
+      updatedAt: now,
+      selection: null,
+      pendingProposal: null,
+    };
+    this.docs.set(docId, doc);
+    session.activeDocId = docId;
+    this.writeSessionFocusFile(session, doc);
+    this.persistMeta();
+    this.emitSessionChange(session.sessionId);
+    return this.toSnapshot(session, doc);
+  }
+
   saveCopy(docId: string | undefined, targetPathInput: string, sessionId?: string): DocumentSnapshot {
     this.flushAllDirtyToDisk();
     const session = this.ensureSession(sessionId);
@@ -875,15 +1005,27 @@ export class DocumentStore {
     if (!trimmed) {
       throw new Error('Target path cannot be empty');
     }
-    const baseDir = path.dirname(doc.filePath);
+    const isOpaqueHostOnly = doc.filePath.startsWith('antigravity-file://');
+    const baseDir = isOpaqueHostOnly ? session.currentDir : path.dirname(doc.filePath);
     const resolvedRaw = path.isAbsolute(trimmed) ? trimmed : path.resolve(baseDir, trimmed);
     const resolved = EDITABLE_EXT_RE.test(resolvedRaw) ? resolvedRaw : `${resolvedRaw}.md`;
-    if (!isWithinRoot(resolved, session.workspaceRoot)) {
-      throw new Error(`副本路径必须位于当前工作区（${session.workspaceRoot}）内`);
+
+    const insideWorkspace = isWithinRoot(resolved, session.workspaceRoot);
+    const sameDirAsGrantedExternal =
+      !isOpaqueHostOnly &&
+      Boolean(session.externalGrantedFiles?.includes(doc.filePath)) &&
+      path.dirname(resolved) === path.dirname(doc.filePath);
+
+    if (!insideWorkspace && !sameDirAsGrantedExternal) {
+      throw new Error(`副本路径必须位于当前工作区（${session.workspaceRoot}）或当前外部文档同级目录内`);
     }
 
     atomicWriteFileSync(resolved, doc.content);
-    return this.openFile(resolved, { sessionId: session.sessionId, createIfMissing: false });
+    return this.openFile(resolved, {
+      sessionId: session.sessionId,
+      createIfMissing: false,
+      allowOutsideWorkspace: sameDirAsGrantedExternal,
+    });
   }
 
   private pushRecent(resolved: string): void {
@@ -913,13 +1055,17 @@ export class DocumentStore {
       return false;
     }
 
-    atomicWriteFileSync(doc.filePath, doc.content);
+    if (!doc.filePath.startsWith('antigravity-file://')) {
+      atomicWriteFileSync(doc.filePath, doc.content);
+    }
     doc.lastSavedHash = sha256(doc.content);
     doc.dirty = false;
     doc.externalModified = false;
     doc.lastSavedAt = new Date().toISOString();
     doc.updatedAt = doc.lastSavedAt;
-    this.persistDoc(doc);
+    if (!doc.filePath.startsWith('antigravity-file://')) {
+      this.persistDoc(doc);
+    }
     this.emitDocChange(docId);
     return true;
   }
