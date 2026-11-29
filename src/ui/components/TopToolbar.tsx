@@ -11,6 +11,7 @@ import {
 import type { EditorMode, TransportKind } from '../../shared/protocol.js';
 import { getShortcutLabels } from '../../shared/displayPaths.js';
 import { HeaderRightCluster } from './HeaderRightCluster.js';
+import { useI18n } from '../i18n.js';
 
 interface TopToolbarProps {
   title: string;
@@ -53,6 +54,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   onBackToWorkspace,
   onSaveCopy,
 }) => {
+  const { m, fmt } = useI18n();
   const [menuOpen, setMenuOpen] = useState(false);
   const [copyBarOpen, setCopyBarOpen] = useState(false);
   const [copyInput, setCopyInput] = useState('');
@@ -86,7 +88,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
     setCopyBarOpen(false);
   };
 
-  const statusLabel = dirty || saving ? '自动保存中…' : '已实时保存';
+  const statusLabel = dirty || saving ? m.toolbar.savingStatus : m.toolbar.savedStatus;
 
   return (
     <>
@@ -95,11 +97,11 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           <button
             type="button"
             className="vmark-btn"
-            title="返回工作区与目录"
+            title={m.toolbar.backToDirTitle}
             onClick={onBackToWorkspace}
           >
             <ArrowLeft size={13} />
-            <span>目录</span>
+            <span>{m.toolbar.backToDir}</span>
           </button>
 
           <div
@@ -113,11 +115,11 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
                 className="vmark-pill-tag"
                 title={
                   filePath
-                    ? `跨工作区单篇特许挂载：${filePath}（主工作区根路径保持锁定不变）`
-                    : '跨工作区文件视图（主工作区根路径保持锁定不变）'
+                    ? fmt(m.toolbar.externalPathMountedTitle, { path: filePath })
+                    : m.toolbar.externalViewTitle
                 }
               >
-                外部路径
+                {m.toolbar.externalTag}
               </span>
             )}
             <span className={`vmark-dot ${dirty || saving ? 'dirty' : 'clean'}`} />
@@ -125,20 +127,20 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
         </div>
 
         <div className="vmark-toolbar-group" style={{ flexShrink: 0 }}>
-          <div className="vmark-segmented" role="tablist" aria-label="编辑模式">
+          <div className="vmark-segmented" role="tablist" aria-label={m.toolbar.modeAriaLabel}>
             <button
               type="button"
               className={mode === 'wysiwyg' ? 'active' : ''}
               onClick={() => onModeChange('wysiwyg')}
             >
-              预览编辑
+              {m.toolbar.modeWysiwyg}
             </button>
             <button
               type="button"
               className={mode === 'source' ? 'active' : ''}
               onClick={() => onModeChange('source')}
             >
-              源码
+              {m.toolbar.modeSource}
             </button>
           </div>
 
@@ -146,7 +148,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             <button
               type="button"
               className="vmark-btn"
-              title="更多操作（CJK排版优化、另存为副本、返回目录）"
+              title={m.toolbar.moreActionsTitle}
               aria-expanded={menuOpen}
               onClick={() => setMenuOpen((v) => !v)}
             >
@@ -164,7 +166,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
                   }}
                 >
                   <Sparkles size={13} />
-                  <span>CJK排版优化</span>
+                  <span>{m.toolbar.optimizeTypography}</span>
                   <span className="vmark-dropdown-kbd">{getShortcutLabels().cjkFormat}</span>
                 </button>
                 <button
@@ -173,8 +175,8 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
                   disabled={!canRollbackCjk}
                   title={
                     canRollbackCjk
-                      ? '将全文还原到刚执行的 CJK排版优化 之前'
-                      : '仅在刚点击 CJK排版优化 且之后未对正文做任何修改时可回滚'
+                      ? m.toolbar.rollbackReadyTitle
+                      : m.toolbar.rollbackDisabledTitle
                   }
                   onClick={() => {
                     if (!canRollbackCjk) return;
@@ -183,12 +185,12 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
                   }}
                 >
                   <RotateCcw size={13} />
-                  <span>回滚上次排版优化</span>
+                  <span>{m.toolbar.rollbackTypography}</span>
                 </button>
                 <div className="vmark-dropdown-sep" />
                 <button type="button" className="vmark-dropdown-item" onClick={handleOpenSaveCopy}>
                   <CopyPlus size={13} />
-                  <span>另存为副本…</span>
+                  <span>{m.toolbar.saveAsCopyMenu}</span>
                 </button>
                 <button
                   type="button"
@@ -199,7 +201,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
                   }}
                 >
                   <FolderOpen size={13} />
-                  <span>返回目录 / 打开文档</span>
+                  <span>{m.toolbar.backAndOpenMenu}</span>
                 </button>
                 <div className="vmark-dropdown-sep" />
                 <div className="vmark-dropdown-meta">
@@ -224,19 +226,19 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           <form className="vmark-file-input-row" onSubmit={handleCopySubmit}>
             <input
               className="vmark-input"
-              placeholder="输入副本文件名（同目录）或完整绝对路径..."
+              placeholder={m.toolbar.copyInputPlaceholder}
               value={copyInput}
               onChange={(e) => setCopyInput(e.target.value)}
             />
             <button type="submit" className="vmark-btn vmark-btn-primary">
-              创建副本
+              {m.toolbar.createCopyBtn}
             </button>
             <button
               type="button"
               className="vmark-btn"
               onClick={() => setCopyBarOpen(false)}
             >
-              取消
+              {m.toolbar.cancelBtn}
             </button>
           </form>
         </div>

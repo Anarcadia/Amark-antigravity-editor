@@ -16,6 +16,7 @@ import {
   formatWorkspaceRelativePath,
 } from '../../shared/displayPaths.js';
 import { HeaderRightCluster } from './HeaderRightCluster.js';
+import { useI18n } from '../i18n.js';
 
 interface WorkspaceHomeProps {
   workspace: WorkspaceState;
@@ -48,6 +49,7 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
   onReopenHostFile,
   onCreateFile,
 }) => {
+  const { m, fmt } = useI18n();
   const [newFileName, setNewFileName] = useState('');
   const [filterText, setFilterText] = useState('');
 
@@ -79,7 +81,7 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
             <span className="vmark-doc-name" style={{ maxWidth: 150 }}>
               {workspace.workspaceName}
             </span>
-            <span className="vmark-pill-tag">当前工作区</span>
+            <span className="vmark-pill-tag">{m.home.currentWorkspacePill}</span>
           </div>
         </div>
 
@@ -94,157 +96,161 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
 
       <div className="vmark-home">
         <div className="vmark-home-sub" title={workspace.workspaceRoot}>
-          根路径已锁定：{workspace.workspaceRoot}
+          {fmt(m.home.lockedRootPrefix, { root: workspace.workspaceRoot })}
         </div>
 
-      {/* Create New Document Inside Current Subdirectory */}
-      <form className="vmark-create-box" onSubmit={handleCreateSubmit}>
-        <input
-          className="vmark-input"
-          placeholder={`在 ${relDisplay}/ 下新建文档，如 笔记.md`}
-          value={newFileName}
-          onChange={(e) => setNewFileName(e.target.value)}
-        />
-        <button type="submit" className="vmark-btn vmark-btn-primary" disabled={!newFileName.trim()}>
-          <FilePlus2 size={13} />
-          <span>新建文档</span>
-        </button>
-      </form>
+        {/* Create New Document Inside Current Subdirectory */}
+        <form className="vmark-create-box" onSubmit={handleCreateSubmit}>
+          <input
+            className="vmark-input"
+            placeholder={fmt(m.home.createPlaceholder, { dir: relDisplay })}
+            value={newFileName}
+            onChange={(e) => setNewFileName(e.target.value)}
+          />
+          <button
+            type="submit"
+            className="vmark-btn vmark-btn-primary"
+            disabled={!newFileName.trim()}
+          >
+            <FilePlus2 size={13} />
+            <span>{m.home.createButton}</span>
+          </button>
+        </form>
 
-      {/* Granted External / Clicked Link Return Section */}
-      {(lastHostFile || externalRecentFiles.length > 0) && (
-        <div className="vmark-home-section">
-          <div className="vmark-section-head">
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-              <ExternalLink size={12} />
-              <span>本次跨区 / 链接特许打开</span>
-            </span>
-          </div>
-          <div className="vmark-recent-list">
-            {lastHostFile && (
-              <button
-                type="button"
-                className="vmark-recent-chip"
-                title="返回刚从对话链接打开的文档"
-                onClick={() => onReopenHostFile(lastHostFile)}
-              >
-                🔗 {lastHostFile.name}
-              </button>
-            )}
-            {externalRecentFiles.slice(0, 4).map((f) => {
-              const shortLabel = formatShortPathTail(f, 2);
-              return (
-                <button
-                  key={f}
-                  type="button"
-                  className="vmark-recent-chip"
-                  title={`外部路径：${f}`}
-                  onClick={() => onOpenFile(f)}
-                >
-                  🔗 {shortLabel}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {/* Recent Files Within Locked Workspace */}
-      {recentFiles.length > 0 && (
-        <div className="vmark-home-section">
-          <div className="vmark-section-head">
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-              <Clock size={12} />
-              <span>本工作区最近打开</span>
-            </span>
-          </div>
-          <div className="vmark-recent-list">
-            {recentFiles.slice(0, 6).map((f) => {
-              const rel = formatWorkspaceRelativePath(f, workspace.workspaceRoot);
-              return (
-                <button
-                  key={f}
-                  type="button"
-                  className="vmark-recent-chip"
-                  title={f}
-                  onClick={() => onOpenFile(f)}
-                >
-                  {rel}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {/* Workspace-Scoped Directory Browser */}
-      <div className="vmark-dir-browser">
-        <div className="vmark-dir-bar">
-          <div className="vmark-dir-crumb" title={workspace.currentDir}>
-            {workspace.parentDir !== null && (
-              <button
-                type="button"
-                className="vmark-btn"
-                title={`返回上一级 (${workspace.parentDir})`}
-                onClick={() => onBrowseDir(workspace.parentDir!)}
-              >
-                <ArrowUp size={12} />
-              </button>
-            )}
-            <span className="vmark-dir-path">{relDisplay}</span>
-          </div>
-          <div className="vmark-search-wrap">
-            <Search size={12} />
-            <input
-              className="vmark-search-input"
-              placeholder="筛选文件名..."
-              value={filterText}
-              onChange={(e) => setFilterText(e.target.value)}
-            />
-          </div>
-        </div>
-
-        <div className="vmark-entry-list">
-          {filteredEntries.length === 0 ? (
-            <div className="vmark-empty-dir">
-              当前目录暂无匹配的 Markdown 文档或子文件夹，可在上方输入文件名直接新建。
+        {/* Granted External / Clicked Link Return Section */}
+        {(lastHostFile || externalRecentFiles.length > 0) && (
+          <div className="vmark-home-section">
+            <div className="vmark-section-head">
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <ExternalLink size={12} />
+                <span>{m.home.externalGrantedHeading}</span>
+              </span>
             </div>
-          ) : (
-            filteredEntries.map((entry) => (
-              <button
-                key={entry.path}
-                type="button"
-                className="vmark-entry-row"
-                onClick={() => {
-                  if (entry.kind === 'directory') {
-                    onBrowseDir(entry.path);
-                  } else {
-                    onOpenFile(entry.path);
-                  }
-                }}
-              >
-                <span className="vmark-entry-left">
-                  {entry.kind === 'directory' ? (
-                    <Folder size={14} className="vmark-icon-folder" />
-                  ) : (
-                    <FileText size={14} className="vmark-icon-file" />
-                  )}
-                  <span className="vmark-entry-name">{entry.name}</span>
-                </span>
-                <span className="vmark-entry-right">
-                  {entry.kind === 'directory' ? (
-                    <ChevronRight size={13} />
-                  ) : entry.size !== undefined ? (
-                    <span>
-                      {entry.size < 1024 ? `${entry.size} B` : `${Math.round(entry.size / 1024)} KB`}
-                    </span>
-                  ) : null}
-                </span>
-              </button>
-            ))
-          )}
+            <div className="vmark-recent-list">
+              {lastHostFile && (
+                <button
+                  type="button"
+                  className="vmark-recent-chip"
+                  title={m.home.reopenHostFileTitle}
+                  onClick={() => onReopenHostFile(lastHostFile)}
+                >
+                  🔗 {lastHostFile.name}
+                </button>
+              )}
+              {externalRecentFiles.slice(0, 4).map((f) => {
+                const shortLabel = formatShortPathTail(f, 2);
+                return (
+                  <button
+                    key={f}
+                    type="button"
+                    className="vmark-recent-chip"
+                    title={fmt(m.home.externalPathTitle, { path: f })}
+                    onClick={() => onOpenFile(f)}
+                  >
+                    🔗 {shortLabel}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Recent Files Within Locked Workspace */}
+        {recentFiles.length > 0 && (
+          <div className="vmark-home-section">
+            <div className="vmark-section-head">
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <Clock size={12} />
+                <span>{m.home.recentHeading}</span>
+              </span>
+            </div>
+            <div className="vmark-recent-list">
+              {recentFiles.slice(0, 6).map((f) => {
+                const rel = formatWorkspaceRelativePath(f, workspace.workspaceRoot);
+                return (
+                  <button
+                    key={f}
+                    type="button"
+                    className="vmark-recent-chip"
+                    title={f}
+                    onClick={() => onOpenFile(f)}
+                  >
+                    {rel}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Workspace-Scoped Directory Browser */}
+        <div className="vmark-dir-browser">
+          <div className="vmark-dir-bar">
+            <div className="vmark-dir-crumb" title={workspace.currentDir}>
+              {workspace.parentDir !== null && (
+                <button
+                  type="button"
+                  className="vmark-btn"
+                  title={fmt(m.home.parentDirTitle, { dir: workspace.parentDir })}
+                  onClick={() => onBrowseDir(workspace.parentDir!)}
+                >
+                  <ArrowUp size={12} />
+                </button>
+              )}
+              <span className="vmark-dir-path">{relDisplay}</span>
+            </div>
+            <div className="vmark-search-wrap">
+              <Search size={12} />
+              <input
+                className="vmark-search-input"
+                placeholder={m.home.filterPlaceholder}
+                value={filterText}
+                onChange={(e) => setFilterText(e.target.value)}
+              />
+            </div>
+          </div>
+
+          <div className="vmark-entry-list">
+            {filteredEntries.length === 0 ? (
+              <div className="vmark-empty-dir">{m.home.emptyDirHint}</div>
+            ) : (
+              filteredEntries.map((entry) => (
+                <button
+                  key={entry.path}
+                  type="button"
+                  className="vmark-entry-row"
+                  onClick={() => {
+                    if (entry.kind === 'directory') {
+                      onBrowseDir(entry.path);
+                    } else {
+                      onOpenFile(entry.path);
+                    }
+                  }}
+                >
+                  <span className="vmark-entry-left">
+                    {entry.kind === 'directory' ? (
+                      <Folder size={14} className="vmark-icon-folder" />
+                    ) : (
+                      <FileText size={14} className="vmark-icon-file" />
+                    )}
+                    <span className="vmark-entry-name">{entry.name}</span>
+                  </span>
+                  <span className="vmark-entry-right">
+                    {entry.kind === 'directory' ? (
+                      <ChevronRight size={13} />
+                    ) : entry.size !== undefined ? (
+                      <span>
+                        {entry.size < 1024
+                          ? `${entry.size} B`
+                          : `${Math.round(entry.size / 1024)} KB`}
+                      </span>
+                    ) : null}
+                  </span>
+                </button>
+              ))
+            )}
+          </div>
         </div>
-      </div>
       </div>
     </div>
   );

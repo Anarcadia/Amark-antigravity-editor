@@ -13,9 +13,12 @@ import {
   type DocumentSnapshot,
   type EditorMode,
   type HostFileDescriptor,
+  type LocaleId,
   type SelectionInfo,
   type TransportKind,
 } from '../shared/protocol.js';
+import { formatMsg, getMessages } from '../shared/i18n/index.js';
+import { I18nProvider } from './i18n.js';
 import {
   AdaptiveEditorTransport,
   type SnapshotDeliveryMeta,
@@ -53,16 +56,18 @@ export const AppRoot: React.FC<AppRootProps> = ({
 }) => {
   const resolveSafeModeForContent = (
     preferred: EditorMode,
-    content: string
+    content: string,
+    loc?: LocaleId
   ): { effectiveMode: EditorMode; guardReason: string | null } => {
     if (preferred !== 'wysiwyg') {
       return { effectiveMode: 'source', guardReason: null };
     }
-    const check = assessWysiwygCompatibility(content);
+    const check = assessWysiwygCompatibility(content, loc);
     if (!check.safe) {
+      const msg = getMessages(loc);
       return {
         effectiveMode: 'source',
-        guardReason: check.reason ?? '包含高级语法，已自动切换为源码模式保护原稿',
+        guardReason: check.reason ?? msg.app.guardDefaultOpenReason,
       };
     }
     return { effectiveMode: 'wysiwyg', guardReason: null };
@@ -73,7 +78,8 @@ export const AppRoot: React.FC<AppRootProps> = ({
       initialSnapshot?.hasActiveDocument
         ? resolveSafeModeForContent(
             initialSnapshot.settings?.defaultMode ?? 'wysiwyg',
-            initialSnapshot.content
+            initialSnapshot.content,
+            initialSnapshot.settings?.locale
           )
         : {
             effectiveMode: initialSnapshot?.settings?.defaultMode ?? ('wysiwyg' as EditorMode),
@@ -178,8 +184,11 @@ export const AppRoot: React.FC<AppRootProps> = ({
         }
         await transportRef.current?.mountHostFile(hf.resourceUri, hf.name, decoded);
       } catch (err) {
+        const msg = getMessages(snapshotRef.current?.settings?.locale);
         setErrorBanner(
-          `读取文件资源失败：${err instanceof Error ? err.message : String(err)}`
+          formatMsg(msg.app.readHostFileError, {
+            error: err instanceof Error ? err.message : String(err),
+          })
         );
       }
     },
@@ -214,7 +223,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
       if (next.hasActiveDocument && next.docId && next.docId !== lastDocIdForModeRef.current) {
         lastDocIdForModeRef.current = next.docId;
         const preferred = next.settings?.defaultMode ?? 'wysiwyg';
-        const evalRes = resolveSafeModeForContent(preferred, next.content);
+        const evalRes = resolveSafeModeForContent(preferred, next.content, next.settings?.locale);
         setMode(evalRes.effectiveMode);
         setRoundtripGuardNotice(evalRes.guardReason);
       } else if (!next.hasActiveDocument) {
@@ -246,10 +255,14 @@ export const AppRoot: React.FC<AppRootProps> = ({
 
   const handleModeSwitch = useCallback((targetMode: EditorMode) => {
     if (targetMode === 'wysiwyg') {
-      const check = assessWysiwygCompatibility(localContentRef.current);
+      const curLocale = snapshotRef.current?.settings?.locale;
+      const check = assessWysiwygCompatibility(localContentRef.current, curLocale);
       if (!check.safe) {
+        const msg = getMessages(curLocale);
         setRoundtripGuardNotice(
-          `${check.reason ?? '当前文稿含特殊语法'}，为 100% 保护原稿不丢失结构，已保持在「源码」模式`
+          formatMsg(msg.app.guardKeepSourceNotice, {
+            reason: check.reason ?? msg.app.guardDefaultOpenReason,
+          })
         );
         setMode('source');
         return;
@@ -483,16 +496,25 @@ export const AppRoot: React.FC<AppRootProps> = ({
   useEffect(() => {
     if (!caps.canContext) return;
     const pins = snapshot?.pinnedQuotes ?? [];
-    const pinKey = pins.map((q) => q.id).join(',');
+    const curLocale = snapshot?.settings?.locale ?? 'zh-CN';
+    const pinKey = `${curLocale}|${pins.map((q) => q.id).join(',')}`;
     if (pinKey === lastSyncedPinKeyRef.current) return;
     lastSyncedPinKeyRef.current = pinKey;
 
+    const msg = getMessages(curLocale);
     const blocks = pins.map((q) => ({
       type: 'text' as const,
-      text: `📌 Amark 引用 #${q.index} · ${q.filePath ?? q.docTitle} (L${q.fromLine}-L${q.toLine}, ${q.revision})\n\n${q.text}`,
+      text: formatMsg(msg.app.pinnedContextBlock, {
+        index: q.index,
+        doc: q.filePath ?? q.docTitle,
+        from: q.fromLine,
+        to: q.toLine,
+        rev: q.revision,
+        text: q.text,
+      }),
     }));
     void mcpApp.updateModelContext({ content: blocks }).catch(() => undefined);
-  }, [snapshot?.pinnedQuotes, caps.canContext, mcpApp]);
+  }, [snapshot?.pinnedQuotes, snapshot?.settings?.locale, caps.canContext, mcpApp]);
 
   const handleSelectionChange = useCallback(
     (sel: SelectionInfo) => {
@@ -534,6 +556,13 @@ export const AppRoot: React.FC<AppRootProps> = ({
     if (patch.defaultMode) {
       setMode(patch.defaultMode);
     }
+    if (patch.locale) {
+      setRoundtripGuardNotice((prev) => {
+        if (!prev) return null;
+        const check = assessWysiwygCompatibility(localContentRef.current, patch.locale);
+        return check.safe ? null : (check.reason ?? getMessages(patch.locale).app.guardDefaultOpenReason);
+      });
+    }
     setSnapshot((prev) =>
       prev
         ? {
@@ -548,8 +577,16 @@ export const AppRoot: React.FC<AppRootProps> = ({
   const handleQuickAiAction = useCallback(
     (promptPrefix: string, sel: SelectionInfo) => {
       const cur = snapshotRef.current;
-      const docLabel = cur?.filePath ?? cur?.title ?? '当前文档';
-      const msg = `${promptPrefix}（文档：${docLabel}，第 ${sel.fromLine}-${sel.toLine} 行，版本：${cur?.revision ?? 'rev-1'}）：\n\n> ${sel.text.replace(/\n/g, '\n> ')}`;
+      const msgDict = getMessages(cur?.settings?.locale);
+      const docLabel = cur?.filePath ?? cur?.title ?? msgDict.app.currentDocFallback;
+      const msg = formatMsg(msgDict.app.quickAiMessage, {
+        prompt: promptPrefix,
+        doc: docLabel,
+        from: sel.fromLine,
+        to: sel.toLine,
+        rev: cur?.revision ?? 'rev-1',
+        quote: sel.text.replace(/\n/g, '\n> '),
+      });
 
       if (caps.canMessage) {
         void mcpApp
@@ -588,14 +625,17 @@ export const AppRoot: React.FC<AppRootProps> = ({
   const pinnedQuotes = snapshot?.pinnedQuotes ?? [];
   const hasLiveSelection = Boolean(selection && !selection.isEmpty && selection.text.trim());
 
+  const activeSettings: AmarkSettings = snapshot?.settings ?? DEFAULT_AMARK_SETTINGS;
+  const m = getMessages(activeSettings.locale);
+
   const renderPinnedBar = () => {
     if (pinnedQuotes.length === 0) return null;
     return (
       <div className="vmark-pinned-strip">
         <div className="vmark-pinned-list">
-          <span className="vmark-pinned-head" title="已作为固定引用塞入左侧对话框（发消息后自动清空）">
+          <span className="vmark-pinned-head" title={m.app.pinnedStripTitle}>
             <Pin size={11} />
-            <span>对话框引用 ({pinnedQuotes.length})</span>
+            <span>{formatMsg(m.app.pinnedStripHead, { count: pinnedQuotes.length })}</span>
           </span>
           {pinnedQuotes.map((q) => {
             const snippet = q.text.replace(/\s+/g, ' ').slice(0, 14);
@@ -620,7 +660,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
                   type="button"
                   className="vmark-pinned-chip-del"
                   onClick={() => handleRemovePin(q.id)}
-                  title="移除此条固定引用"
+                  title={m.app.removePinTitle}
                 >
                   <X size={10} />
                 </button>
@@ -634,236 +674,245 @@ export const AppRoot: React.FC<AppRootProps> = ({
           style={{ height: 20, fontSize: 11, flexShrink: 0 }}
           onClick={handleClearPins}
         >
-          清空引用
+          {m.app.clearPinsBtn}
         </button>
       </div>
     );
   };
 
-  const activeSettings: AmarkSettings = snapshot?.settings ?? DEFAULT_AMARK_SETTINGS;
-
   if (!snapshot) {
     return (
-      <div className="vmark-shell">
-        <div className="vmark-loading">正在连接 Amark 工作区...</div>
-      </div>
+      <I18nProvider locale={activeSettings.locale}>
+        <div className="vmark-shell">
+          <div className="vmark-loading">{m.app.connectingWorkspace}</div>
+        </div>
+      </I18nProvider>
     );
   }
 
   if (settingsOpen) {
     return (
-      <div className="vmark-shell" data-font-size={activeSettings.editorFontSize}>
-        {errorBanner && <div className="vmark-alert-warn">⚠️ {errorBanner}</div>}
-        <SettingsPanel
-          settings={activeSettings}
-          effectiveTheme={effectiveTheme}
-          workspaceRoot={snapshot.workspace.workspaceRoot}
-          transportKind={transportKind}
-          updateStatus={snapshot.updateStatus ?? null}
-          onClose={() => setSettingsOpen(false)}
-          onUpdateSettings={handleUpdateSettings}
-          onPluginUpdate={(action) => void transportRef.current?.runPluginUpdate(action, true)}
-        />
-        {renderPinnedBar()}
-      </div>
+      <I18nProvider locale={activeSettings.locale}>
+        <div className="vmark-shell" data-font-size={activeSettings.editorFontSize}>
+          {errorBanner && <div className="vmark-alert-warn">⚠️ {errorBanner}</div>}
+          <SettingsPanel
+            settings={activeSettings}
+            effectiveTheme={effectiveTheme}
+            workspaceRoot={snapshot.workspace.workspaceRoot}
+            transportKind={transportKind}
+            updateStatus={snapshot.updateStatus ?? null}
+            onClose={() => setSettingsOpen(false)}
+            onUpdateSettings={handleUpdateSettings}
+            onPluginUpdate={(action) => void transportRef.current?.runPluginUpdate(action, true)}
+          />
+          {renderPinnedBar()}
+        </div>
+      </I18nProvider>
     );
   }
 
   if (!snapshot.hasActiveDocument) {
     return (
-      <div className="vmark-shell" data-font-size={activeSettings.editorFontSize}>
-        {errorBanner && <div className="vmark-alert-warn">⚠️ {errorBanner}</div>}
-        <WorkspaceHome
-          workspace={snapshot.workspace}
-          recentFiles={snapshot.recentFiles}
-          externalRecentFiles={snapshot.externalRecentFiles ?? []}
-          lastHostFile={lastHostFile}
-          transportKind={transportKind}
-          settingsOpen={settingsOpen}
-          hasUpdate={Boolean(snapshot.updateStatus?.hasUpdate)}
-          latestVersion={snapshot.updateStatus?.latestVersion}
-          onToggleSettings={() => setSettingsOpen((v) => !v)}
-          onBrowseDir={(dirPath) => void transportRef.current?.browseDir(dirPath)}
-          onOpenFile={(filePath) => void transportRef.current?.openFile(filePath)}
-          onReopenHostFile={(hf) => void openHostFileDescriptor(hf)}
-          onCreateFile={(fileName, dirPath) =>
-            void transportRef.current?.createFile(fileName, dirPath)
-          }
-        />
-        {renderPinnedBar()}
-      </div>
+      <I18nProvider locale={activeSettings.locale}>
+        <div className="vmark-shell" data-font-size={activeSettings.editorFontSize}>
+          {errorBanner && <div className="vmark-alert-warn">⚠️ {errorBanner}</div>}
+          <WorkspaceHome
+            workspace={snapshot.workspace}
+            recentFiles={snapshot.recentFiles}
+            externalRecentFiles={snapshot.externalRecentFiles ?? []}
+            lastHostFile={lastHostFile}
+            transportKind={transportKind}
+            settingsOpen={settingsOpen}
+            hasUpdate={Boolean(snapshot.updateStatus?.hasUpdate)}
+            latestVersion={snapshot.updateStatus?.latestVersion}
+            onToggleSettings={() => setSettingsOpen((v) => !v)}
+            onBrowseDir={(dirPath) => void transportRef.current?.browseDir(dirPath)}
+            onOpenFile={(filePath) => void transportRef.current?.openFile(filePath)}
+            onReopenHostFile={(hf) => void openHostFileDescriptor(hf)}
+            onCreateFile={(fileName, dirPath) =>
+              void transportRef.current?.createFile(fileName, dirPath)
+            }
+          />
+          {renderPinnedBar()}
+        </div>
+      </I18nProvider>
     );
   }
 
   return (
-    <div className="vmark-shell" data-font-size={activeSettings.editorFontSize}>
-      <TopToolbar
-        title={snapshot.title}
-        filePath={snapshot.filePath}
-        isExternalPath={snapshot.isExternalPath}
-        revision={snapshot.revision}
-        dirty={snapshot.dirty}
-        saving={snapshot.saving}
-        mode={mode}
-        transportKind={transportKind}
-        canRollbackCjk={canRollbackCjk}
-        settingsOpen={settingsOpen}
-        hasUpdate={Boolean(snapshot.updateStatus?.hasUpdate)}
-        latestVersion={snapshot.updateStatus?.latestVersion}
-        onToggleSettings={() => setSettingsOpen((v) => !v)}
-        onModeChange={handleModeSwitch}
-        onOptimizeCjk={handleOptimizeCjk}
-        onRollbackCjk={handleRollbackCjk}
-        onBackToWorkspace={handleBackToWorkspace}
-        onSaveCopy={(targetPath) => void transportRef.current?.saveCopy(snapshot.docId, targetPath)}
-      />
-
-      {errorBanner && <div className="vmark-alert-warn">⚠️ {errorBanner}</div>}
-      {roundtripGuardNotice && (
-        <div className="vmark-guard-banner">
-          <span>🛡️ 源码护栏：{roundtripGuardNotice}</span>
-          <button
-            type="button"
-            className="vmark-btn"
-            style={{ height: 20, fontSize: 10.5, padding: '0 6px' }}
-            onClick={() => setRoundtripGuardNotice(null)}
-          >
-            知道了
-          </button>
-        </div>
-      )}
-      {!caps.canMessage && snapshot.pendingGlobalHandoff && (
-        <div className="vmark-global-handoff-banner">
-          <div style={{ minWidth: 0 }}>
-            <strong>✦ 已打包左聊右写接力指令：</strong>
-            <span>
-              「{snapshot.pendingGlobalHandoff.promptPrefix}」（L
-              {snapshot.pendingGlobalHandoff.fromLine}–L
-              {snapshot.pendingGlobalHandoff.toLine}）— 现在点击左侧栏
-              <strong>「新建对话」</strong>（或切入对话发任意消息），左侧将自动发起对话并在右侧滑出当前文章！
-            </span>
-          </div>
-          <button
-            type="button"
-            className="vmark-btn"
-            style={{ height: 22, fontSize: 11, flexShrink: 0 }}
-            onClick={() => void transportRef.current?.clearGlobalHandoff()}
-          >
-            取消
-          </button>
-        </div>
-      )}
-      {(snapshot.diskConflict || snapshot.externalModified) && (
-        <div className="vmark-conflict-banner">
-          <div className="vmark-conflict-text">
-            <strong>⚠️ 外部文件变更冲突保护（已暂停自动覆盖）：</strong>
-            <span>
-              {snapshot.diskConflict?.message ??
-                '磁盘上的原文件已被外部工具修改，同时编辑器内有未保存修改。请选择处理方式：'}
-            </span>
-          </div>
-          <div className="vmark-conflict-actions">
-            <button
-              type="button"
-              className="vmark-btn vmark-btn-primary"
-              onClick={() =>
-                void transportRef.current?.resolveDiskConflict(snapshot.docId, 'keep_local')
-              }
-            >
-              保留编辑器版本
-            </button>
-            <button
-              type="button"
-              className="vmark-btn"
-              onClick={() =>
-                void transportRef.current?.resolveDiskConflict(snapshot.docId, 'load_disk')
-              }
-            >
-              加载磁盘新版
-            </button>
-            <button
-              type="button"
-              className="vmark-btn"
-              onClick={() =>
-                void transportRef.current?.saveCopy(
-                  snapshot.docId,
-                  `${snapshot.title.replace(/\.[^.]+$/, '')}-冲突备份.md`
-                )
-              }
-            >
-              另存副本
-            </button>
-          </div>
-        </div>
-      )}
-
-      {snapshot.pendingProposal && (
-        <ReviewBanner
-          currentContent={localContent}
-          proposal={snapshot.pendingProposal}
-          onAccept={() => void transportRef.current?.reviewProposal(snapshot.docId, 'accept')}
-          onReject={() => void transportRef.current?.reviewProposal(snapshot.docId, 'reject')}
+    <I18nProvider locale={activeSettings.locale}>
+      <div className="vmark-shell" data-font-size={activeSettings.editorFontSize}>
+        <TopToolbar
+          title={snapshot.title}
+          filePath={snapshot.filePath}
+          isExternalPath={snapshot.isExternalPath}
+          revision={snapshot.revision}
+          dirty={snapshot.dirty}
+          saving={snapshot.saving}
+          mode={mode}
+          transportKind={transportKind}
+          canRollbackCjk={canRollbackCjk}
+          settingsOpen={settingsOpen}
+          hasUpdate={Boolean(snapshot.updateStatus?.hasUpdate)}
+          latestVersion={snapshot.updateStatus?.latestVersion}
+          onToggleSettings={() => setSettingsOpen((v) => !v)}
+          onModeChange={handleModeSwitch}
+          onOptimizeCjk={handleOptimizeCjk}
+          onRollbackCjk={handleRollbackCjk}
+          onBackToWorkspace={handleBackToWorkspace}
+          onSaveCopy={(targetPath) =>
+            void transportRef.current?.saveCopy(snapshot.docId, targetPath)
+          }
         />
-      )}
 
-      {mode === 'wysiwyg' && (
-        <FrontmatterBar frontmatter={fmSplit.frontmatter} onChange={handleFrontmatterChange} />
-      )}
+        {errorBanner && <div className="vmark-alert-warn">⚠️ {errorBanner}</div>}
+        {roundtripGuardNotice && (
+          <div className="vmark-guard-banner">
+            <span>{formatMsg(m.app.guardBannerPrefix, { reason: roundtripGuardNotice })}</span>
+            <button
+              type="button"
+              className="vmark-btn"
+              style={{ height: 20, fontSize: 10.5, padding: '0 6px' }}
+              onClick={() => setRoundtripGuardNotice(null)}
+            >
+              {m.app.guardDismissBtn}
+            </button>
+          </div>
+        )}
+        {!caps.canMessage && snapshot.pendingGlobalHandoff && (
+          <div className="vmark-global-handoff-banner">
+            <div style={{ minWidth: 0 }}>
+              <strong>{m.app.handoffTitle}</strong>
+              <span>
+                {formatMsg(m.app.handoffBodyPrefix, {
+                  prompt: snapshot.pendingGlobalHandoff.promptPrefix,
+                  from: snapshot.pendingGlobalHandoff.fromLine,
+                  to: snapshot.pendingGlobalHandoff.toLine,
+                })}
+                <strong>{m.app.handoffBodyNewChat}</strong>
+                {m.app.handoffBodySuffix}
+              </span>
+            </div>
+            <button
+              type="button"
+              className="vmark-btn"
+              style={{ height: 22, fontSize: 11, flexShrink: 0 }}
+              onClick={() => void transportRef.current?.clearGlobalHandoff()}
+            >
+              {m.toolbar.cancelBtn}
+            </button>
+          </div>
+        )}
+        {(snapshot.diskConflict || snapshot.externalModified) && (
+          <div className="vmark-conflict-banner">
+            <div className="vmark-conflict-text">
+              <strong>{m.app.conflictTitle}</strong>
+              <span>{snapshot.diskConflict?.message ?? m.app.conflictDefaultBody}</span>
+            </div>
+            <div className="vmark-conflict-actions">
+              <button
+                type="button"
+                className="vmark-btn vmark-btn-primary"
+                onClick={() =>
+                  void transportRef.current?.resolveDiskConflict(snapshot.docId, 'keep_local')
+                }
+              >
+                {m.app.conflictKeepLocalBtn}
+              </button>
+              <button
+                type="button"
+                className="vmark-btn"
+                onClick={() =>
+                  void transportRef.current?.resolveDiskConflict(snapshot.docId, 'load_disk')
+                }
+              >
+                {m.app.conflictLoadDiskBtn}
+              </button>
+              <button
+                type="button"
+                className="vmark-btn"
+                onClick={() =>
+                  void transportRef.current?.saveCopy(
+                    snapshot.docId,
+                    `${snapshot.title.replace(/\.[^.]+$/, '')}${m.app.conflictBackupSuffix}`
+                  )
+                }
+              >
+                {m.app.conflictSaveCopyBtn}
+              </button>
+            </div>
+          </div>
+        )}
 
-      <div className="vmark-editor-stage">
-        {mode === 'wysiwyg' ? (
-          <WysiwygCanvas
-            docId={snapshot.docId}
-            fullMarkdown={localContent}
-            bodyMarkdown={fmSplit.body}
-            cjkVisualSpacing={activeSettings.cjkVisualSpacing}
-            onBodyChange={handleBodyChange}
-            onSelectionChange={handleSelectionChange}
-            onPinSelection={handlePinSelection}
-            onQuickAiAction={handleQuickAiAction}
-          />
-        ) : (
-          <SourceCanvas
-            docId={snapshot.docId}
-            fullMarkdown={localContent}
-            onFullChange={handleFullContentUpdate}
-            onSelectionChange={handleSelectionChange}
-            onPinSelection={handlePinSelection}
-            onQuickAiAction={handleQuickAiAction}
+        {snapshot.pendingProposal && (
+          <ReviewBanner
+            currentContent={localContent}
+            proposal={snapshot.pendingProposal}
+            onAccept={() => void transportRef.current?.reviewProposal(snapshot.docId, 'accept')}
+            onReject={() => void transportRef.current?.reviewProposal(snapshot.docId, 'reject')}
           />
         )}
-      </div>
 
-      {renderPinnedBar()}
+        {mode === 'wysiwyg' && (
+          <FrontmatterBar frontmatter={fmSplit.frontmatter} onChange={handleFrontmatterChange} />
+        )}
 
-      {hasLiveSelection && selection && (
-        <div className="vmark-live-glow-wrap">
-          <div
-            className="vmark-live-glow-pill"
-            title="实时动态框选：不可固定，随光标实时变化；左侧发消息时后台自动注入给 Agent，松开选区即消失"
-          >
-            <span className="vmark-live-orb" />
-            <span className="vmark-live-tag">实时框选</span>
-            <span className="vmark-live-meta">
-              L{selection.fromLine}–L{selection.toLine} · {selection.text.trim().length} 字
-            </span>
-            <span className="vmark-live-preview">
-              “{selection.text.replace(/\s+/g, ' ').trim().slice(0, 28)}
-              {selection.text.trim().length > 28 ? '…' : ''}”
-            </span>
-            <button
-              type="button"
-              className="vmark-live-pin-btn"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => handlePinSelection(selection)}
-              title="将当前文字另存一条固定引用胶囊到左侧对话框"
-            >
-              <Pin size={10} />
-              <span>+ 固定引用</span>
-            </button>
-          </div>
+        <div className="vmark-editor-stage">
+          {mode === 'wysiwyg' ? (
+            <WysiwygCanvas
+              docId={snapshot.docId}
+              fullMarkdown={localContent}
+              bodyMarkdown={fmSplit.body}
+              cjkVisualSpacing={activeSettings.cjkVisualSpacing}
+              onBodyChange={handleBodyChange}
+              onSelectionChange={handleSelectionChange}
+              onPinSelection={handlePinSelection}
+              onQuickAiAction={handleQuickAiAction}
+            />
+          ) : (
+            <SourceCanvas
+              docId={snapshot.docId}
+              fullMarkdown={localContent}
+              onFullChange={handleFullContentUpdate}
+              onSelectionChange={handleSelectionChange}
+              onPinSelection={handlePinSelection}
+              onQuickAiAction={handleQuickAiAction}
+            />
+          )}
         </div>
-      )}
-    </div>
+
+        {renderPinnedBar()}
+
+        {hasLiveSelection && selection && (
+          <div className="vmark-live-glow-wrap">
+            <div className="vmark-live-glow-pill" title={m.app.liveSelectionTitle}>
+              <span className="vmark-live-orb" />
+              <span className="vmark-live-tag">{m.app.liveSelectionTag}</span>
+              <span className="vmark-live-meta">
+                {formatMsg(m.app.liveSelectionMeta, {
+                  from: selection.fromLine,
+                  to: selection.toLine,
+                  chars: selection.text.trim().length,
+                })}
+              </span>
+              <span className="vmark-live-preview">
+                “{selection.text.replace(/\s+/g, ' ').trim().slice(0, 28)}
+                {selection.text.trim().length > 28 ? '…' : ''}”
+              </span>
+              <button
+                type="button"
+                className="vmark-live-pin-btn"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => handlePinSelection(selection)}
+                title={m.app.livePinTitle}
+              >
+                <Pin size={10} />
+                <span>{m.floatingAi.pinButton}</span>
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </I18nProvider>
   );
 };

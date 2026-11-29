@@ -123,10 +123,30 @@ export const CLEAN_NO_SPACE_TEMPLATE: TypographyTemplate = {
   settings: CLEAN_NO_SPACE_SETTINGS,
 };
 
+export const ENGLISH_PROSE_SETTINGS: CJKFormattingSettings = {
+  ...CLEAN_NO_SPACE_SETTINGS,
+  fullwidthPunctuation: false,
+  fullwidthParentheses: false,
+  fullwidthBrackets: false,
+  ellipsisNormalization: true,
+  dashConversion: true,
+  smartQuoteConversion: true,
+  quoteStyle: 'curly',
+};
+
+export const ENGLISH_PROSE_TEMPLATE: TypographyTemplate = {
+  id: 'english-prose',
+  name: '英文出版排版 · 智能引号与破折号',
+  description:
+    '专为英文写作设计：智能转换英文弯引号 “...” / ‘...’（识别 don’t / ’90s 撇号）、破折号 -- → — 与省略号 ... → …，不触碰半角逗号句号',
+  settings: ENGLISH_PROSE_SETTINGS,
+};
+
 export const BUILTIN_TYPOGRAPHY_TEMPLATES: Record<TypographyTemplateId, TypographyTemplate> = {
   'vmark-default': VMARK_DEFAULT_TEMPLATE,
   'light-novel-corner': LIGHT_NOVEL_CORNER_TEMPLATE,
   'clean-no-space': CLEAN_NO_SPACE_TEMPLATE,
+  'english-prose': ENGLISH_PROSE_TEMPLATE,
 };
 
 const STRUCTURAL_DELIMITERS = ['[^', '<!--', '```', '~~~', '$$', '[[', '`'] as const;
@@ -215,9 +235,57 @@ function runVmarkDefaultPipeline(markdown: string): string {
   return secondPass.text;
 }
 
+function formatEnglishProseSegment(segment: string): string {
+  if (!segment) return segment;
+  let s = segment;
+
+  // 1. Standard 3-dot ellipsis -> horizontal ellipsis `…` (avoiding 4+ dot leaders)
+  s = s.replace(/(?<!\.)\.{3}(?!\.)/g, '…');
+
+  // 2. Double hyphen `--` -> typographic em-dash `—` (avoiding `---` rules or `-->` arrows)
+  s = s.replace(/(?<!-)--(?![->])/g, '—');
+
+  // 3. Smart curly double quotes `“` / `”` (skipping backslash-escaped `\"`)
+  s = s.replace(/(?<!\\)"/g, (_match, offset: number, str: string) => {
+    const prev = offset > 0 ? str[offset - 1] : '';
+    const isOpening =
+      offset === 0 || /[\s([{\u2014\u2013\u2018-]/.test(prev);
+    return isOpening ? '“' : '”';
+  });
+
+  // 4. Smart apostrophes & single quotes `‘` / `’`:
+  // 4a. Intra-word contractions & possessives (`don't`, `it's`, `writer's`)
+  s = s.replace(/(?<=[A-Za-z0-9])'(?=[A-Za-z0-9])/g, '’');
+  // 4b. Decade abbreviations (`'90s`, `'20s`) & classic apheresis (`'tis`, `'twas`, `'cause`, `'em`)
+  s = s.replace(
+    /(?<=^|[\s([{"“\u2014\u2013])'(?=\d{2}s\b|(?:tis|twas|twere|twill|cause|em|neath|round)\b)/gi,
+    '’'
+  );
+  // 4c. Remaining single quotes: opening `‘` after whitespace/open-punct, closing/possessive `’` otherwise
+  s = s.replace(/(?<!\\)'/g, (_match, offset: number, str: string) => {
+    const prev = offset > 0 ? str[offset - 1] : '';
+    const next = offset + 1 < str.length ? str[offset + 1] : '';
+    const isOpening =
+      (offset === 0 || /[\s([{"“\u2014\u2013-]/.test(prev)) &&
+      Boolean(next) &&
+      !/\s/.test(next);
+    return isOpening ? '‘' : '’';
+  });
+
+  return s;
+}
+
+function runEnglishProsePipeline(markdown: string): string {
+  const formatted = overFormattableSegments(markdown, formatEnglishProseSegment);
+  if (!hasIdenticalStructuralDelimiters(markdown, formatted)) {
+    return markdown;
+  }
+  return verifyIntegrity(markdown, formatted).ok ? formatted : markdown;
+}
+
 /**
- * Template-driven CJK typography optimization entry point with structural integrity guard.
- * Supports `vmark-default`, `light-novel-corner`, and `clean-no-space`.
+ * Template-driven typography optimization entry point with structural integrity guard.
+ * Supports `vmark-default`, `light-novel-corner`, `clean-no-space`, and `english-prose`.
  */
 export function optimizeCjkTypography(
   markdown: string,
@@ -228,6 +296,8 @@ export function optimizeCjkTypography(
       return runLightNovelPipeline(markdown);
     case 'clean-no-space':
       return runCleanNoSpacePipeline(markdown);
+    case 'english-prose':
+      return runEnglishProsePipeline(markdown);
     case 'vmark-default':
     default:
       return runVmarkDefaultPipeline(markdown);

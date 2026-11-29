@@ -2,6 +2,7 @@ import React, { useMemo } from 'react';
 import DiffMatchPatch from 'diff-match-patch';
 import { Check, X } from 'lucide-react';
 import type { ReviewProposal } from '../../shared/protocol.js';
+import { useI18n } from '../i18n.js';
 
 interface ReviewBannerProps {
   currentContent: string;
@@ -16,6 +17,7 @@ export const ReviewBanner: React.FC<ReviewBannerProps> = ({
   onAccept,
   onReject,
 }) => {
+  const { m, fmt } = useI18n();
   const diffs = useMemo(() => {
     const dmp = new DiffMatchPatch();
     const rawDiffs = dmp.diff_main(currentContent, proposal.proposedContent);
@@ -27,20 +29,23 @@ export const ReviewBanner: React.FC<ReviewBannerProps> = ({
     <div className="vmark-review-banner">
       <div className="vmark-review-head">
         <div className="vmark-review-title">
-          🤖 Agent 改稿审阅：{proposal.summary}（基线 {proposal.baseRevision}）
+          {fmt(m.review.bannerTitle, {
+            summary: proposal.summary,
+            revision: proposal.baseRevision,
+          })}
         </div>
         <div className="vmark-toolbar-group">
           <button type="button" className="vmark-btn vmark-btn-primary" onClick={onAccept}>
             <Check size={13} />
-            <span>采纳并保存</span>
+            <span>{m.review.acceptBtn}</span>
           </button>
           <button type="button" className="vmark-btn" onClick={onReject}>
             <X size={13} />
-            <span>退回原稿</span>
+            <span>{m.review.rejectBtn}</span>
           </button>
         </div>
       </div>
-      <div className="vmark-diff-box" aria-label="AI 改稿差异对比">
+      <div className="vmark-diff-box" aria-label={m.review.diffAriaLabel}>
         {diffs.map(([op, text], idx) => {
           if (op === 1) {
             return (

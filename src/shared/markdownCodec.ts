@@ -332,9 +332,13 @@ export function replaceBodyFromHtml(originalMarkdown: string, html: string): str
   return joinFrontmatter(split.frontmatter, bodyWithSpacing, split.eol, split.bom);
 }
 
+import type { LocaleId } from './protocol.js';
+import { getMessages, type AmarkMessages } from './i18n/index.js';
+
 export interface WysiwygSafetyReport {
   safe: boolean;
   reason?: string;
+  reasonCode?: keyof AmarkMessages['guardReasons'];
 }
 
 /**
@@ -342,23 +346,27 @@ export interface WysiwygSafetyReport {
  * display math, reference-style link definitions, or content-skeleton drift) before WYSIWYG mount
  * so complex technical documents automatically fall back to lossless Source mode.
  */
-export function assessWysiwygCompatibility(rawMarkdown: string): WysiwygSafetyReport {
+export function assessWysiwygCompatibility(
+  rawMarkdown: string,
+  locale?: LocaleId
+): WysiwygSafetyReport {
   const { body } = splitFrontmatter(rawMarkdown);
   const lfBody = body.replace(/\r\n/g, '\n');
   if (!lfBody.trim()) return { safe: true };
+  const gr = getMessages(locale).guardReasons;
 
   const regions = findProtectedRegions(lfBody);
   for (const r of regions) {
     if (r.type === 'footnote_ref' || r.type === 'footnote_def') {
-      return { safe: false, reason: '包含 Markdown 脚注语法（[^...]）' };
+      return { safe: false, reasonCode: 'footnote', reason: gr.footnote };
     }
     if (r.type === 'math_block' || r.type === 'math_inline') {
-      return { safe: false, reason: '包含 LaTeX 数学公式块' };
+      return { safe: false, reasonCode: 'math', reason: gr.math };
     }
     if (r.type === 'html_tag') {
       const snippet = lfBody.slice(r.start, r.end).trim();
       if (!/^<br\s*\/?>$/i.test(snippet)) {
-        return { safe: false, reason: '包含内联原生 HTML 标签或注释' };
+        return { safe: false, reasonCode: 'rawHtml', reason: gr.rawHtml };
       }
     }
   }
@@ -366,7 +374,7 @@ export function assessWysiwygCompatibility(rawMarkdown: string): WysiwygSafetyRe
   // Check reference-style link definitions `^[id]: url` outside fenced code
   const nonCodeText = lfBody.replace(/```[\s\S]*?```|~~~[\s\S]*?~~~/g, '');
   if (/^\s*\[[^\^\]\r\n]+\]:\s+\S+/m.test(nonCodeText)) {
-    return { safe: false, reason: '包含引用式链接定义（[ref]: url）' };
+    return { safe: false, reasonCode: 'refLink', reason: gr.refLink };
   }
 
   // Structural, content-skeleton & word-boundary roundtrip verification
@@ -374,7 +382,7 @@ export function assessWysiwygCompatibility(rawMarkdown: string): WysiwygSafetyRe
     const roundtripped = htmlToMarkdownBody(markdownBodyToHtml(lfBody));
     const integrity = verifyIntegrity(lfBody, roundtripped);
     if (!integrity.ok) {
-      return { safe: false, reason: '包含复杂嵌套结构，所见即所得往返会改变原稿骨架' };
+      return { safe: false, reasonCode: 'complexStructure', reason: gr.complexStructure };
     }
     const toWordTokens = (s: string): string =>
       s
@@ -385,10 +393,10 @@ export function assessWysiwygCompatibility(rawMarkdown: string): WysiwygSafetyRe
         .filter(Boolean)
         .join(' ');
     if (toWordTokens(lfBody) !== toWordTokens(roundtripped)) {
-      return { safe: false, reason: '包含多段缩进列表或特殊空白结构，已启用源码保护防止粘连' };
+      return { safe: false, reasonCode: 'indentedList', reason: gr.indentedList };
     }
   } catch {
-    return { safe: false, reason: '富文本解析异常，已启用源码保护' };
+    return { safe: false, reasonCode: 'parseError', reason: gr.parseError };
   }
 
   return { safe: true };

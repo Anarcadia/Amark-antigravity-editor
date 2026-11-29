@@ -1,0 +1,197 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  LOCALE_OPTIONS,
+  formatMsg,
+  getMessages,
+  resolveEffectiveLocale,
+} from '../src/shared/i18n/index.js';
+import { ZH_CN_MESSAGES } from '../src/shared/i18n/zh-CN.js';
+import { EN_MESSAGES } from '../src/shared/i18n/en.js';
+import { optimizeCjkTypography } from '../src/shared/cjkTransform.js';
+import { assessWysiwygCompatibility } from '../src/shared/markdownCodec.js';
+import { DocumentStore } from '../src/server/documentStore.js';
+import { runHookFromPayload } from '../src/hook/index.js';
+
+function extractPlaceholders(s: string): string[] {
+  const matches = [...s.matchAll(/\{([a-zA-Z0-9_]+)\}/g)].map((m) => m[1]);
+  return [...new Set(matches)].sort();
+}
+
+function collectLeafEntries(
+  obj: Record<string, unknown>,
+  prefix = ''
+): Array<{ key: string; value: string }> {
+  const out: Array<{ key: string; value: string }> = [];
+  for (const [k, v] of Object.entries(obj)) {
+    const fullKey = prefix ? `${prefix}.${k}` : k;
+    if (typeof v === 'string') {
+      out.push({ key: fullKey, value: v });
+    } else if (v && typeof v === 'object') {
+      out.push(...collectLeafEntries(v as Record<string, unknown>, fullKey));
+    }
+  }
+  return out;
+}
+
+describe('Multilingual i18n Pack (zh-CN / en + ja/ko Roadmap) & English Prose Typography', () => {
+  const tempDirs: string[] = [];
+
+  function mkTemp(prefix: string): string {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+    tempDirs.push(d);
+    return d;
+  }
+
+  afterEach(() => {
+    for (const d of tempDirs.splice(0)) {
+      fs.rmSync(d, { recursive: true, force: true });
+    }
+  });
+
+  it('maintains 100% key and {placeholder} parity between built-in zh-CN and en dictionaries', () => {
+    expect(LOCALE_OPTIONS.map((o) => o.id)).toEqual(['zh-CN', 'en', 'ja', 'ko']);
+    expect(LOCALE_OPTIONS.filter((o) => o.implemented).map((o) => o.id)).toEqual(['zh-CN', 'en']);
+    expect(resolveEffectiveLocale(undefined)).toBe('zh-CN');
+    expect(resolveEffectiveLocale('en')).toBe('en');
+    expect(resolveEffectiveLocale('ja')).toBe('zh-CN');
+    expect(resolveEffectiveLocale('ko')).toBe('zh-CN');
+
+    const zhLeaves = collectLeafEntries(ZH_CN_MESSAGES as unknown as Record<string, unknown>);
+    const enLeaves = collectLeafEntries(EN_MESSAGES as unknown as Record<string, unknown>);
+
+    expect(enLeaves.map((e) => e.key)).toEqual(zhLeaves.map((e) => e.key));
+
+    for (let i = 0; i < zhLeaves.length; i++) {
+      const zh = zhLeaves[i];
+      const en = enLeaves[i];
+      if (!zh.key.endsWith('.ruleNote')) {
+        expect(zh.value.length, `zh-CN empty key: ${zh.key}`).toBeGreaterThan(0);
+        expect(en.value.length, `en empty key: ${en.key}`).toBeGreaterThan(0);
+      }
+      expect(
+        extractPlaceholders(en.value),
+        `placeholder mismatch at ${zh.key}`
+      ).toEqual(extractPlaceholders(zh.value));
+    }
+
+    expect(formatMsg(getMessages('en').header.updateAvailableTitle, { version: '0.4.0' })).toContain(
+      'v0.4.0'
+    );
+  });
+
+  it('defaults to zh-CN and persists one-click locale switching while keeping typography template independent', () => {
+    const dataDir = mkTemp('amark-i18n-data-');
+    const wsDir = mkTemp('amark-i18n-ws-');
+
+    const store1 = new DocumentStore({ dataDir, workspaceDir: wsDir });
+    try {
+      const initSnap = store1.getSnapshot('s1');
+      expect(initSnap.settings.locale).toBe('zh-CN');
+      expect(initSnap.settings.cjkTemplateId).toBe('vmark-default');
+
+      // User selects Light Novel corner-quote template, then switches UI language to English
+      store1.updateSettings({ cjkTemplateId: 'light-novel-corner' }, 's1');
+      const enSnap = store1.updateSettings({ locale: 'en' }, 's1');
+      expect(enSnap.settings.locale).toBe('en');
+      expect(enSnap.settings.cjkTemplateId).toBe('light-novel-corner');
+    } finally {
+      store1.closeWatchers();
+    }
+
+    // Re-instantiate store from disk to verify persistence across sessions
+    const store2 = new DocumentStore({ dataDir, workspaceDir: wsDir });
+    try {
+      const restored = store2.getSnapshot('s1');
+      expect(restored.settings.locale).toBe('en');
+      expect(restored.settings.cjkTemplateId).toBe('light-novel-corner');
+    } finally {
+      store2.closeWatchers();
+    }
+  });
+
+  it('adapts Roundtrip Guard notices and PreInvocation / SessionStart hook blocks to English when locale=en', () => {
+    const mdWithFootnote = 'An essay with a footnote[^1].\n\n[^1]: Citation note.\n';
+    expect(assessWysiwygCompatibility(mdWithFootnote, 'zh-CN').reason).toContain('脚注');
+    expect(assessWysiwygCompatibility(mdWithFootnote, 'en').reason).toContain('footnotes');
+
+    const dataDir = mkTemp('amark-i18n-hook-');
+    const wsDir = mkTemp('amark-i18n-hook-ws-');
+    const draftPath = path.join(wsDir, 'essay.md');
+    fs.writeFileSync(draftPath, '# Essay\n\nSelected English paragraph.\n', 'utf8');
+
+    const store = new DocumentStore({ dataDir, workspaceDir: wsDir });
+    try {
+      store.updateSettings({ locale: 'en' }, 'conv-en');
+      const opened = store.openFile(draftPath, { sessionId: 'conv-en' });
+      store.syncFromUi({
+        sessionId: 'conv-en',
+        docId: opened.docId,
+        content: opened.content,
+        expectedRevision: opened.revision,
+        selection: {
+          text: 'Selected English paragraph.',
+          isEmpty: false,
+          fromLine: 3,
+          toLine: 3,
+          mode: 'wysiwyg',
+        },
+      });
+
+      const hookOut = runHookFromPayload(
+        {
+          conversationId: 'conv-en',
+          invocationNum: 1,
+          workspacePaths: [wsDir],
+        },
+        'pre-invocation',
+        dataDir
+      ) as { injectSteps?: Array<{ systemMessage?: { systemMessage?: string } }> };
+
+      const sysMsg = hookOut.injectSteps?.[0]?.systemMessage?.systemMessage ?? '';
+      expect(sysMsg).toContain('[Amark Live Selection Monitor');
+      expect(sysMsg).toContain('Selected English paragraph.');
+    } finally {
+      store.closeWatchers();
+    }
+  });
+
+  it('formats English prose smart quotes, contractions, decades, dashes & ellipses without touching code or ASCII commas', () => {
+    const input = [
+      '---',
+      'title: "raw-yaml-stays-straight"',
+      '---',
+      '',
+      '# "The \'90s Writer\'s Craft" -- A Study...',
+      '',
+      'She said, "Don\'t worry, \'tis only a \'short\' pause -- wait..." and smiled.',
+      '',
+      'Inline `"straight" -- ...` and [URL](https://example.com/a--b?q="test") stay intact.',
+      '',
+      '```ts',
+      'const raw = "don\'t touch -- or ... inside code";',
+      '```',
+      '',
+      '---',
+      '',
+    ].join('\n');
+
+    const output = optimizeCjkTypography(input, 'english-prose');
+
+    expect(output).toContain('title: "raw-yaml-stays-straight"');
+    expect(output).toContain('# “The ’90s Writer’s Craft” — A Study…');
+    expect(output).toContain(
+      'She said, “Don’t worry, ’tis only a ‘short’ pause — wait…” and smiled.'
+    );
+    // ASCII commas and periods must NEVER become fullwidth CJK punctuation
+    expect(output).not.toContain('，');
+    expect(output).not.toContain('。');
+    // Protected regions and horizontal rule remain untouched
+    expect(output).toContain('Inline `"straight" -- ...`');
+    expect(output).toContain('https://example.com/a--b?q="test"');
+    expect(output).toContain('const raw = "don\'t touch -- or ... inside code";');
+    expect(output.trimEnd().endsWith('---')).toBe(true);
+  });
+});

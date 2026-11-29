@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
+import { useI18n } from '../i18n.js';
 
 interface FrontmatterBarProps {
   frontmatter: string | null;
@@ -7,6 +8,7 @@ interface FrontmatterBarProps {
 }
 
 export const FrontmatterBar: React.FC<FrontmatterBarProps> = ({ frontmatter, onChange }) => {
+  const { m, fmt } = useI18n();
   const [expanded, setExpanded] = useState(false);
 
   if (frontmatter === null) {
@@ -28,9 +30,9 @@ export const FrontmatterBar: React.FC<FrontmatterBarProps> = ({ frontmatter, onC
       >
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
           {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-          <span>YAML Frontmatter 原文保护区（{lineCount} 行）</span>
+          <span>{fmt(m.frontmatter.protectedTitle, { count: lineCount })}</span>
         </span>
-        <span>{expanded ? '收起' : '展开编辑'}</span>
+        <span>{expanded ? m.frontmatter.collapse : m.frontmatter.expand}</span>
       </div>
       {expanded && (
         <textarea

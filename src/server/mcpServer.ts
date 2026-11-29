@@ -654,9 +654,12 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
       description: 'Internal app-only tool to persist Amark UI & typography preferences.',
       inputSchema: {
         sessionId: z.string().optional(),
+        locale: z.enum(['zh-CN', 'en', 'ja', 'ko']).optional(),
         themeMode: z.enum(['system', 'light', 'dark']).optional(),
         skinPreset: z.enum(['meadow-inkstone', 'forest-night']).optional(),
-        cjkTemplateId: z.enum(['vmark-default', 'light-novel-corner', 'clean-no-space']).optional(),
+        cjkTemplateId: z
+          .enum(['vmark-default', 'light-novel-corner', 'clean-no-space', 'english-prose'])
+          .optional(),
         cjkVisualSpacing: z.boolean().optional(),
         editorFontSize: z.enum(['sm', 'md', 'lg']).optional(),
         defaultMode: z.enum(['wysiwyg', 'source']).optional(),
@@ -666,6 +669,7 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
     async (args, extra) => {
       const sid = store.markSessionActive(extractSessionId(extra, args.sessionId));
       const patch: Record<string, unknown> = {};
+      if (args.locale !== undefined) patch.locale = args.locale;
       if (args.themeMode !== undefined) patch.themeMode = args.themeMode;
       if (args.skinPreset !== undefined) patch.skinPreset = args.skinPreset;
       if (args.cjkTemplateId !== undefined) patch.cjkTemplateId = args.cjkTemplateId;

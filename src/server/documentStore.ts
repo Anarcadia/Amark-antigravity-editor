@@ -250,6 +250,7 @@ export class DocumentStore {
       pluginRootDir: options.pluginRootDir,
       loopbackOrigin: options.loopbackUpdateOrigin,
       runningVersion: options.runningVersion,
+      getLocale: () => this.settings.locale ?? 'zh-CN',
       beforeMutateGate: () => this.getUpdateSafetyBlockReason(),
       onStateChange: () => {
         for (const sid of this.sessions.keys()) {
@@ -2154,17 +2155,22 @@ export class DocumentStore {
 
   private getUpdateSafetyBlockReason(): { ok: true } | { ok: false; reason: string } {
     this.flushAllDirtyToDisk();
+    const isEn = this.settings.locale === 'en';
     for (const doc of this.docs.values()) {
       if (doc.diskConflict) {
         return {
           ok: false,
-          reason: `文档《${doc.title}》存在未决断的磁盘外部冲突，请先处理冲突后再升级插件`,
+          reason: isEn
+            ? `Document "${doc.title}" has an unresolved external disk conflict; please resolve it before updating.`
+            : `文档《${doc.title}》存在未决断的磁盘外部冲突，请先处理冲突后再升级插件`,
         };
       }
       if (doc.pendingProposal) {
         return {
           ok: false,
-          reason: `文档《${doc.title}》存在待审阅的 AI 修改建议，请先接受或忽略后再升级插件`,
+          reason: isEn
+            ? `Document "${doc.title}" has a pending AI edit proposal; please accept or reject it before updating.`
+            : `文档《${doc.title}》存在待审阅的 AI 修改建议，请先接受或忽略后再升级插件`,
         };
       }
     }

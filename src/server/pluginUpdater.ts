@@ -4,7 +4,8 @@ import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { AMARK_VERSION } from '../shared/version.js';
-import type { PluginUpdateStatus } from '../shared/protocol.js';
+import type { LocaleId, PluginUpdateStatus } from '../shared/protocol.js';
+import { resolveEffectiveLocale } from '../shared/i18n/index.js';
 
 export const R2_UPDATE_BASE_URL = 'https://img.chuanban.cc/plugins/amark';
 export const GITHUB_REPO_URL = 'https://github.com/Anarcadia/Amark-antigravity-editor';
@@ -65,6 +66,7 @@ export interface PluginUpdaterOptions {
   pluginRootDir?: string | null;
   runningVersion?: string;
   loopbackOrigin?: string;
+  getLocale?: () => LocaleId;
   beforeMutateGate?: () => { ok: true } | { ok: false; reason: string };
   onStateChange?: () => void;
 }
@@ -356,6 +358,7 @@ export class PluginUpdater {
   private readonly pluginRootDir: string | null;
   private readonly runningVersion: string;
   private readonly loopbackOrigin: string | null;
+  private readonly getLocale?: () => LocaleId;
   private readonly beforeMutateGate?: () => { ok: true } | { ok: false; reason: string };
   private readonly onStateChange?: () => void;
 
@@ -385,6 +388,7 @@ export class PluginUpdater {
     this.loopbackOrigin = validateLoopbackOrigin(
       options.loopbackOrigin ?? process.env.AMARK_LOOPBACK_UPDATE_ORIGIN
     );
+    this.getLocale = options.getLocale;
     this.beforeMutateGate = options.beforeMutateGate;
     this.onStateChange = options.onStateChange;
 
@@ -486,6 +490,10 @@ export class PluginUpdater {
     };
   }
 
+  private isEn(): boolean {
+    return resolveEffectiveLocale(this.getLocale?.()) === 'en';
+  }
+
   private emit(): void {
     this.onStateChange?.();
   }
@@ -580,7 +588,9 @@ export class PluginUpdater {
     this.checking = true;
     this.errorMessage = null;
     if (force) {
-      this.statusMessage = '正在连接双源镜像检查最新版本…';
+      this.statusMessage = this.isEn()
+        ? 'Checking R2 & GitHub mirrors for updates…'
+        : '正在连接双源镜像检查最新版本…';
     }
     this.emit();
 
@@ -648,9 +658,21 @@ export class PluginUpdater {
             const installed = this.readInstalledDiskVersion();
             const hasNew = compareSemver(manifest.version, installed) > 0;
             if (force) {
-              this.statusMessage = hasNew
-                ? `发现新版本 v${manifest.version}（来源：${cand.id === 'cloudflare-r2' ? 'Cloudflare R2 高速源' : cand.id === 'github-release' ? 'GitHub Releases' : '本地测试源'}）`
-                : `当前已是最新版本（v${installed}）`;
+              if (this.isEn()) {
+                const srcLabel =
+                  cand.id === 'cloudflare-r2'
+                    ? 'Cloudflare R2'
+                    : cand.id === 'github-release'
+                      ? 'GitHub Releases'
+                      : 'Loopback Test';
+                this.statusMessage = hasNew
+                  ? `New version v${manifest.version} found (via ${srcLabel})`
+                  : `Already up to date (v${installed})`;
+              } else {
+                this.statusMessage = hasNew
+                  ? `发现新版本 v${manifest.version}（来源：${cand.id === 'cloudflare-r2' ? 'Cloudflare R2 高速源' : cand.id === 'github-release' ? 'GitHub Releases' : '本地测试源'}）`
+                  : `当前已是最新版本（v${installed}）`;
+              }
             } else {
               this.statusMessage = null;
             }
@@ -673,7 +695,9 @@ export class PluginUpdater {
       }
 
       if (force) {
-        this.errorMessage = `检查更新失败（双源均暂不可达：${lastErr || '网络超时'}）`;
+        this.errorMessage = this.isEn()
+          ? `Update check failed (both mirrors unreachable: ${lastErr || 'timeout'})`
+          : `检查更新失败（双源均暂不可达：${lastErr || '网络超时'}）`;
         this.statusMessage = null;
       }
       return this.getStatus();
@@ -686,7 +710,9 @@ export class PluginUpdater {
   async installLatestUpdate(): Promise<PluginUpdateStatus> {
     if (this.updating) return this.getStatus();
     if (!this.pluginRootDir) {
-      this.errorMessage = '当前运行在源码开发目录，已自动跳过自覆盖（请仅在已安装插件目录下使用一键升级）';
+      this.errorMessage = this.isEn()
+        ? 'Running from source repository; self-overwrite skipped (use one-click update inside installed plugin only)'
+        : '当前运行在源码开发目录，已自动跳过自覆盖（请仅在已安装插件目录下使用一键升级）';
       this.emit();
       return this.getStatus();
     }
@@ -831,9 +857,15 @@ export class PluginUpdater {
 
       this.activeMirrorId = usedMirror;
       const backendChanged = oldServerSha !== newServerSha || oldMcpCfgSha !== newMcpCfgSha;
-      this.statusMessage = backendChanged
-        ? `✅ 已热升级至 v${manifest.version}！前端与 Hook 已即时就绪；本次含后端更新，在插件管理页点一次 Restart（或下次启动软件）即完整生效。`
-        : `✅ 已热升级至 v${manifest.version}！关闭并重新点开右侧 Amark 面板即可体验新版（无需重启软件）。`;
+      if (this.isEn()) {
+        this.statusMessage = backendChanged
+          ? `✅ Hot-updated to v${manifest.version}! UI & Hooks are ready; click Restart on the Plugins page (or next app launch) to activate the new backend.`
+          : `✅ Hot-updated to v${manifest.version}! Close and reopen the Amark side pane to use the new version (no app restart needed).`;
+      } else {
+        this.statusMessage = backendChanged
+          ? `✅ 已热升级至 v${manifest.version}！前端与 Hook 已即时就绪；本次含后端更新，在插件管理页点一次 Restart（或下次启动软件）即完整生效。`
+          : `✅ 已热升级至 v${manifest.version}！关闭并重新点开右侧 Amark 面板即可体验新版（无需重启软件）。`;
+      }
       this.errorMessage = null;
       return this.getStatus();
     } catch (err) {
@@ -900,7 +932,9 @@ export class PluginUpdater {
           }
         }
       }
-      this.statusMessage = `↩️ 已回滚至上一版本 v${rbMeta.version}（重开面板或在插件页点 Restart 即可恢复旧版进程）。`;
+      this.statusMessage = this.isEn()
+        ? `↩️ Rolled back to v${rbMeta.version} (reopen pane or click Restart on the Plugins page to restore previous process).`
+        : `↩️ 已回滚至上一版本 v${rbMeta.version}（重开面板或在插件页点 Restart 即可恢复旧版进程）。`;
       this.errorMessage = null;
       return this.getStatus();
     } catch (err) {

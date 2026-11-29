@@ -22,9 +22,16 @@ export interface PinnedQuote {
 
 export type ThemeMode = 'system' | 'light' | 'dark';
 
-export type TypographyTemplateId = 'vmark-default' | 'light-novel-corner' | 'clean-no-space';
+export type LocaleId = 'zh-CN' | 'en' | 'ja' | 'ko';
+
+export type TypographyTemplateId =
+  | 'vmark-default'
+  | 'light-novel-corner'
+  | 'clean-no-space'
+  | 'english-prose';
 
 export interface AmarkSettings {
+  locale: LocaleId;
   themeMode: ThemeMode;
   skinPreset: 'meadow-inkstone' | 'forest-night';
   cjkTemplateId: TypographyTemplateId;
@@ -34,6 +41,7 @@ export interface AmarkSettings {
 }
 
 export const DEFAULT_AMARK_SETTINGS: AmarkSettings = {
+  locale: 'zh-CN',
   themeMode: 'system',
   skinPreset: 'meadow-inkstone',
   cjkTemplateId: 'vmark-default',
