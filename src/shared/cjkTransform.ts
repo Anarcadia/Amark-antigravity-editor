@@ -8,11 +8,21 @@ import {
   extractFormattableSegments,
   reconstructText,
 } from './vmarkCjk/cjkFormatter/segments.js';
+import { detectTableBlocks, formatTableBlock } from './vmarkCjk/cjkFormatter/formatterTables.js';
+import { verifyIntegrity } from './vmarkCjk/cjkFormatter/integrity.js';
 import { HALF_TO_FULL } from './vmarkCjk/cjkMaps.js';
+import {
+  convertAppleEmojiToJapaneseSymbols,
+  convertCornerQuotesToCurly,
+  createLightNovelVaultSession,
+  finalizeLightNovelSegment,
+  stripHardEmdashSpacing,
+} from './lightNovelRules.js';
+import type { TypographyTemplateId } from './protocol.js';
 
 const CJK_RE = '[\u4e00-\u9fff\u3040-\u309f\u30a0-\u30ff\uac00-\ud7af]';
 
-function overFormattableSegments(
+function overFormattableSegmentsWithoutTables(
   content: string,
   rewrite: (segment: string) => string
 ): string {
@@ -24,46 +34,182 @@ function overFormattableSegments(
   return reconstructText(content, segments, regions);
 }
 
+/**
+ * Rewrite unprotected Markdown prose segments while keeping fenced/inline code,
+ * frontmatter, URLs, math, HTML tags, character references, AND GFM table pipes safe.
+ */
+function overFormattableSegments(
+  content: string,
+  rewrite: (segment: string) => string
+): string {
+  const protectedRegions = findProtectedRegions(content);
+  const tableBlocks = detectTableBlocks(content, protectedRegions);
+  if (tableBlocks.length === 0) {
+    return overFormattableSegmentsWithoutTables(content, rewrite);
+  }
+
+  let out = '';
+  let cursor = 0;
+  for (const block of tableBlocks) {
+    if (block.start > cursor) {
+      out += overFormattableSegmentsWithoutTables(content.slice(cursor, block.start), rewrite);
+    }
+    out += formatTableBlock(
+      content.slice(block.start, block.end),
+      DEFAULT_CJK_FORMATTING,
+      {},
+      (cellSlice) => overFormattableSegmentsWithoutTables(cellSlice, rewrite)
+    );
+    cursor = block.end;
+  }
+  if (cursor < content.length) {
+    out += overFormattableSegmentsWithoutTables(content.slice(cursor), rewrite);
+  }
+  return out;
+}
+
 export interface TypographyTemplate {
-  id: string;
+  id: TypographyTemplateId;
   name: string;
   description: string;
   settings: CJKFormattingSettings;
-  customSegmentTransform?: (segment: string) => string;
 }
 
 export const VMARK_DEFAULT_TEMPLATE: TypographyTemplate = {
   id: 'vmark-default',
   name: 'VMark 标准中文排版',
-  description: '继承自 VMark 的标准中西文混排间距、全半角标点归一与智能引号配对算法',
+  description: '继承自 VMark 的标准中西文混排间距、全半角标点归一与智能弯引号配对算法',
   settings: DEFAULT_CJK_FORMATTING,
 };
 
-export const BUILTIN_TYPOGRAPHY_TEMPLATES: Record<string, TypographyTemplate> = {
-  [VMARK_DEFAULT_TEMPLATE.id]: VMARK_DEFAULT_TEMPLATE,
+export const LIGHT_NOVEL_CORNER_SETTINGS: CJKFormattingSettings = {
+  ...DEFAULT_CJK_FORMATTING,
+  quoteStyle: 'corner',
+  cjkCornerQuotes: true,
+  cjkNestedQuotes: true,
+  quoteSpacing: false,
+  singleQuoteSpacing: false,
+  emdashSpacing: false,
+  consecutivePunctuationLimit: 0,
 };
+
+export const LIGHT_NOVEL_CORNER_TEMPLATE: TypographyTemplate = {
+  id: 'light-novel-corner',
+  name: '轻小说 · 直角引号「」',
+  description:
+    '使用「」/『』直角引号体系，无条件保留连打句号（。。。）、日系颜文字与单色符号（♡/■/☆/♪），并将苹果彩色图像 Emoji 转写为日系单色文字符号或颜文字',
+  settings: LIGHT_NOVEL_CORNER_SETTINGS,
+};
+
+export const CLEAN_NO_SPACE_SETTINGS: CJKFormattingSettings = {
+  ...DEFAULT_CJK_FORMATTING,
+  cjkEnglishSpacing: false,
+  cjkParenthesisSpacing: false,
+  currencySpacing: false,
+  slashSpacing: false,
+  emdashSpacing: false,
+  quoteSpacing: false,
+  singleQuoteSpacing: false,
+  quoteStyle: 'curly',
+  cjkCornerQuotes: false,
+  cjkNestedQuotes: false,
+};
+
+export const CLEAN_NO_SPACE_TEMPLATE: TypographyTemplate = {
+  id: 'clean-no-space',
+  name: '新媒体 · 无物理硬空格',
+  description: '修正中文标点与弯引号“”，但不向原稿插入中西文或破折号物理硬空格（仅保留视觉字距）',
+  settings: CLEAN_NO_SPACE_SETTINGS,
+};
+
+export const BUILTIN_TYPOGRAPHY_TEMPLATES: Record<TypographyTemplateId, TypographyTemplate> = {
+  'vmark-default': VMARK_DEFAULT_TEMPLATE,
+  'light-novel-corner': LIGHT_NOVEL_CORNER_TEMPLATE,
+  'clean-no-space': CLEAN_NO_SPACE_TEMPLATE,
+};
+
+function runLightNovelPipeline(markdown: string): string {
+  // Step 1: Convert glossy Apple color bitmap emojis -> monochrome Japanese symbols/kaomoji inside unprotected prose
+  const emojiNormalized = overFormattableSegments(markdown, convertAppleEmojiToJapaneseSymbols);
+
+  // Step 2: Shield `。。+` runs and Japanese kaomoji with a document-wide PUA vault so fullwidth/spacing rules never touch them
+  const vaultSession = createLightNovelVaultSession();
+  const shielded = overFormattableSegments(emojiNormalized, vaultSession.shield);
+
+  // Step 3: Run VMark checked formatter with corner-quote rules (`verifyIntegrity` runs against `shielded`)
+  const { text: formattedShielded, refused } = formatMarkdownChecked(
+    shielded,
+    LIGHT_NOVEL_CORNER_SETTINGS,
+    { preserveTwoSpaceHardBreaks: true }
+  );
+  if (refused) {
+    return markdown;
+  }
+
+  // Step 4: Finalize standalone corner quotes (`“……”` / `"。。。"`), nested `『』`, and em-dash spacing before restoring tokens
+  const finalizedShielded = overFormattableSegments(formattedShielded, finalizeLightNovelSegment);
+  const postIntegrity = verifyIntegrity(shielded, finalizedShielded);
+  const safeShielded = postIntegrity.ok ? finalizedShielded : formattedShielded;
+
+  // Step 5: Restore shielded `。。。` and kaomoji tokens losslessly
+  return vaultSession.restore(safeShielded);
+}
+
+function runCleanNoSpacePipeline(markdown: string): string {
+  const firstPass = formatMarkdownChecked(markdown, CLEAN_NO_SPACE_SETTINGS, {
+    preserveTwoSpaceHardBreaks: true,
+  });
+  if (firstPass.refused) {
+    return markdown;
+  }
+  const curlyConverted = overFormattableSegments(firstPass.text, convertCornerQuotesToCurly);
+  const secondPass = formatMarkdownChecked(curlyConverted, CLEAN_NO_SPACE_SETTINGS, {
+    preserveTwoSpaceHardBreaks: true,
+  });
+  if (secondPass.refused) {
+    return firstPass.text;
+  }
+  const dashCleaned = overFormattableSegments(secondPass.text, stripHardEmdashSpacing);
+  return verifyIntegrity(markdown, dashCleaned).ok ? dashCleaned : secondPass.text;
+}
+
+function runVmarkDefaultPipeline(markdown: string): string {
+  const firstPass = formatMarkdownChecked(markdown, DEFAULT_CJK_FORMATTING, {
+    preserveTwoSpaceHardBreaks: true,
+  });
+  if (firstPass.refused) {
+    return markdown;
+  }
+  const curlyConverted = overFormattableSegments(firstPass.text, convertCornerQuotesToCurly);
+  if (curlyConverted === firstPass.text) {
+    return firstPass.text;
+  }
+  const secondPass = formatMarkdownChecked(curlyConverted, DEFAULT_CJK_FORMATTING, {
+    preserveTwoSpaceHardBreaks: true,
+  });
+  if (secondPass.refused || !verifyIntegrity(markdown, secondPass.text).ok) {
+    return firstPass.text;
+  }
+  return secondPass.text;
+}
 
 /**
  * Template-driven CJK typography optimization entry point with structural integrity guard.
- * Currently applies the default VMark algorithm while reserving template & custom segment script hooks.
+ * Supports `vmark-default`, `light-novel-corner`, and `clean-no-space`.
  */
 export function optimizeCjkTypography(
   markdown: string,
-  templateId: string = VMARK_DEFAULT_TEMPLATE.id
+  templateId: TypographyTemplateId | string = VMARK_DEFAULT_TEMPLATE.id
 ): string {
-  const tpl = BUILTIN_TYPOGRAPHY_TEMPLATES[templateId] ?? VMARK_DEFAULT_TEMPLATE;
-  const { text, refused } = formatMarkdownChecked(markdown, tpl.settings, {
-    preserveTwoSpaceHardBreaks: true,
-  });
-  const baseFormatted = refused ? markdown : text;
-  if (!tpl.customSegmentTransform) {
-    return baseFormatted;
+  switch (templateId) {
+    case 'light-novel-corner':
+      return runLightNovelPipeline(markdown);
+    case 'clean-no-space':
+      return runCleanNoSpacePipeline(markdown);
+    case 'vmark-default':
+    default:
+      return runVmarkDefaultPipeline(markdown);
   }
-  const transformed = overFormattableSegments(baseFormatted, tpl.customSegmentTransform);
-  const verify = formatMarkdownChecked(transformed, tpl.settings, {
-    preserveTwoSpaceHardBreaks: true,
-  });
-  return verify.refused ? baseFormatted : transformed;
 }
 
 /**

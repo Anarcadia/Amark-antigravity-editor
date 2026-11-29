@@ -284,7 +284,8 @@ export const AppRoot: React.FC<AppRootProps> = ({
     const cur = snapshotRef.current;
     if (!cur || !cur.hasActiveDocument || !cur.docId) return;
     const before = localContentRef.current;
-    const after = optimizeCjkTypography(before);
+    const tplId = cur.settings?.cjkTemplateId ?? 'vmark-default';
+    const after = optimizeCjkTypography(before, tplId);
     if (after !== before) {
       setCjkRollback({
         docId: cur.docId,

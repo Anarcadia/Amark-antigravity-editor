@@ -22,10 +22,12 @@ export interface PinnedQuote {
 
 export type ThemeMode = 'system' | 'light' | 'dark';
 
+export type TypographyTemplateId = 'vmark-default' | 'light-novel-corner' | 'clean-no-space';
+
 export interface AmarkSettings {
   themeMode: ThemeMode;
   skinPreset: 'meadow-inkstone' | 'forest-night';
-  cjkTemplateId: 'vmark-default';
+  cjkTemplateId: TypographyTemplateId;
   cjkVisualSpacing: boolean;
   editorFontSize: 'sm' | 'md' | 'lg';
   defaultMode: EditorMode;

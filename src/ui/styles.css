@@ -1482,6 +1482,31 @@ body,
   color: var(--text-primary);
   text-align: left;
   cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.vmark-tpl-item:hover:not(:disabled) {
+  border-color: rgba(56, 107, 75, 0.38);
+}
+
+[data-theme="dark"] .vmark-tpl-item:hover:not(:disabled) {
+  border-color: rgba(115, 205, 148, 0.35);
+}
+
+.vmark-tpl-rule-spec {
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: 5px;
+  background: rgba(56, 107, 75, 0.06);
+  border: 1px dashed rgba(56, 107, 75, 0.24);
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+[data-theme="dark"] .vmark-tpl-rule-spec {
+  background: rgba(115, 205, 148, 0.07);
+  border-color: rgba(115, 205, 148, 0.25);
 }
 
 .vmark-tpl-item.is-selected {

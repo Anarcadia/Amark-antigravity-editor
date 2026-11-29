@@ -10,7 +10,11 @@ import {
   Sparkles,
   Sun,
 } from 'lucide-react';
-import type { AmarkSettings, TransportKind } from '../../shared/protocol.js';
+import type {
+  AmarkSettings,
+  TransportKind,
+  TypographyTemplateId,
+} from '../../shared/protocol.js';
 import { HeaderRightCluster } from './HeaderRightCluster.js';
 
 interface SettingsPanelProps {
@@ -27,29 +31,30 @@ const FUTURE_SKINS = [
   { id: 'absolutely', label: '✳️ 暖白羊皮纸', badge: '待实装' },
 ] as const;
 
-const CJK_TEMPLATES = [
+const CJK_TEMPLATES: ReadonlyArray<{
+  id: TypographyTemplateId;
+  name: string;
+  desc: string;
+  ruleNote?: string;
+}> = [
   {
     id: 'vmark-default',
     name: 'VMark 标准中文排版',
-    desc: '当前生效：继承自 VMark 的中西文盘古间距、全半角标点归一与智能弯引号“”配对算法。',
-    active: true,
-    badge: '默认启用',
+    desc: '继承自 VMark 的中西文盘古间距、全半角标点归一与智能弯引号“”/‘’配对算法。',
   },
   {
     id: 'light-novel-corner',
     name: '轻小说 · 直角引号「」',
-    desc: '使用「」/『』引号体系，保留角色情绪连打省略号与感叹号。',
-    active: false,
-    badge: '模板预留',
+    desc: '转为「」/『』直角引号体系，永久放行连打句号（。。。）与感叹号，保护日系颜文字与单色符号（♡/■/☆/♪）。',
+    ruleNote:
+      '彩色 Emoji 转写规则：❤️/🧡/🤍→♡ · 💕/💖→♡♡ · 🖤→♥ · ⬛/🟥/🟦→■ · ⬜→□ · ✨/💫→☆ · ⭐/🌟→★ · 🎵/🎶→♪/♫ · 🥰/😂/😭/😡/🥺/😅→日系颜文字，剥离 FE0F 彩色变体符，其余贴纸统一转 ☆（代码块与链接不触碰）。',
   },
   {
     id: 'clean-no-space',
     name: '新媒体 · 无物理硬空格',
-    desc: '修正中文标点与引号，但不向原稿插入中英文硬空格（仅保留视觉字距）。',
-    active: false,
-    badge: '模板预留',
+    desc: '修正中文标点并统一转为中文弯引号“”/‘’，但不向原稿插入中西文、引号或破折号物理硬空格（仅保留视觉字距）。',
   },
-] as const;
+];
 
 export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   settings,
@@ -194,27 +199,36 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
             <span className="vmark-settings-tag is-green">VMark 内核</span>
           </div>
           <p className="vmark-settings-desc">
-            控制右上角「⋯ → CJK排版优化（⌥⇧F）」所使用的规则模板。目前仅启用继承自 VMark 的标准算法。
+            控制右上角「⋯ → CJK排版优化（⌥⇧F）」及 Agent 排版指令所使用的规则模板，支持双向切换引号与间距体系。
           </p>
 
           <div className="vmark-tpl-list">
-            {CJK_TEMPLATES.map((tpl) => (
-              <button
-                key={tpl.id}
-                type="button"
-                className={`vmark-tpl-item ${tpl.active ? 'is-selected' : 'is-reserved'}`}
-                disabled={!tpl.active}
-              >
-                <div className="vmark-tpl-main">
-                  <div className="vmark-tpl-title-row">
-                    {tpl.active && <Check size={12} />}
-                    <span className="vmark-tpl-name">{tpl.name}</span>
-                    <span className="vmark-skin-badge">{tpl.badge}</span>
+            {CJK_TEMPLATES.map((tpl) => {
+              const activeTplId = settings.cjkTemplateId ?? 'vmark-default';
+              const isSelected = activeTplId === tpl.id;
+              return (
+                <button
+                  key={tpl.id}
+                  type="button"
+                  className={`vmark-tpl-item ${isSelected ? 'is-selected' : ''}`}
+                  onClick={() => onUpdateSettings({ cjkTemplateId: tpl.id })}
+                >
+                  <div className="vmark-tpl-main">
+                    <div className="vmark-tpl-title-row">
+                      {isSelected && <Check size={12} />}
+                      <span className="vmark-tpl-name">{tpl.name}</span>
+                      <span className="vmark-skin-badge">
+                        {isSelected ? '当前启用' : '点击切换'}
+                      </span>
+                    </div>
+                    <div className="vmark-tpl-desc">{tpl.desc}</div>
+                    {tpl.ruleNote && (
+                      <div className="vmark-tpl-rule-spec">{tpl.ruleNote}</div>
+                    )}
                   </div>
-                  <div className="vmark-tpl-desc">{tpl.desc}</div>
-                </div>
-              </button>
-            ))}
+                </button>
+              );
+            })}
           </div>
 
           <div className="vmark-custom-script-box">

@@ -3,9 +3,9 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import {
-  formatCjkFull,
   formatCjkPunctuation,
   formatCjkSpacing,
+  optimizeCjkTypography,
 } from '../shared/cjkTransform.js';
 import {
   DEFAULT_AMARK_SETTINGS,
@@ -1477,7 +1477,10 @@ export class DocumentStore {
         break;
       }
       case 'cjk_format':
-        nextContent = formatCjkFull(doc.content);
+        nextContent = optimizeCjkTypography(
+          doc.content,
+          this.settings.cjkTemplateId ?? 'vmark-default'
+        );
         break;
       case 'cjk_spacing':
         nextContent = formatCjkSpacing(doc.content);
