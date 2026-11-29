@@ -5,12 +5,18 @@ import { Table, TableCell, TableHeader, TableRow } from '@tiptap/extension-table
 import TaskList from '@tiptap/extension-task-list';
 import TaskItem from '@tiptap/extension-task-item';
 import { CJKLetterSpacing } from '../extensions/cjkLetterSpacing/plugin.js';
-import { htmlToMarkdownBody, markdownBodyToHtml } from '../../shared/markdownCodec.js';
+import { MarkdownImage } from '../extensions/markdownImage.js';
+import {
+  computeMarkdownSelectionLines,
+  htmlToMarkdownBody,
+  markdownBodyToHtml,
+} from '../../shared/markdownCodec.js';
 import type { SelectionInfo } from '../../shared/protocol.js';
 import { SelectionBubbleBar } from './SelectionBubbleBar.js';
 
 interface WysiwygCanvasProps {
   docId: string;
+  fullMarkdown: string;
   bodyMarkdown: string;
   cjkVisualSpacing: boolean;
   onBodyChange: (nextBodyMarkdown: string) => void;
@@ -21,6 +27,7 @@ interface WysiwygCanvasProps {
 
 export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
   docId,
+  fullMarkdown,
   bodyMarkdown,
   cjkVisualSpacing,
   onBodyChange,
@@ -29,8 +36,14 @@ export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
   onQuickAiAction,
 }) => {
   const isApplyingExternal = useRef(false);
+  const isComposingRef = useRef(false);
+  const hasDeferredExternalRef = useRef(false);
+  const latestBodyPropsRef = useRef({ docId, bodyMarkdown });
+  latestBodyPropsRef.current = { docId, bodyMarkdown };
   const lastEmittedBody = useRef(bodyMarkdown);
   const lastDocId = useRef(docId);
+  const fullMarkdownRef = useRef(fullMarkdown);
+  fullMarkdownRef.current = fullMarkdown;
   const cjkSpacingRef = useRef(cjkVisualSpacing);
   cjkSpacingRef.current = cjkVisualSpacing;
 
@@ -49,6 +62,7 @@ export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
   const editor = useEditor({
     extensions: [
       StarterKit,
+      MarkdownImage,
       Table.configure({ resizable: false }),
       TableRow,
       TableHeader,
@@ -59,6 +73,43 @@ export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
     ],
     content: markdownBodyToHtml(bodyMarkdown),
     shouldRerenderOnTransaction: false,
+    editorProps: {
+      handleDOMEvents: {
+        compositionstart: () => {
+          isComposingRef.current = true;
+          return false;
+        },
+        compositionend: (view) => {
+          isComposingRef.current = false;
+          if (hasDeferredExternalRef.current) {
+            hasDeferredExternalRef.current = false;
+            setTimeout(() => {
+              const latest = latestBodyPropsRef.current;
+              const normLatest = latest.bodyMarkdown.replace(/\r\n/g, '\n');
+              const normEmitted = lastEmittedBody.current.replace(/\r\n/g, '\n');
+              if (
+                !view.isDestroyed &&
+                !isComposingRef.current &&
+                editor &&
+                (lastDocId.current !== latest.docId || normLatest !== normEmitted)
+              ) {
+                lastDocId.current = latest.docId;
+                lastEmittedBody.current = latest.bodyMarkdown;
+                isApplyingExternal.current = true;
+                try {
+                  editor.commands.setContent(markdownBodyToHtml(latest.bodyMarkdown), {
+                    emitUpdate: false,
+                  });
+                } finally {
+                  isApplyingExternal.current = false;
+                }
+              }
+            }, 0);
+          }
+          return false;
+        },
+      },
+    },
     onUpdate: ({ editor: ed }) => {
       if (isApplyingExternal.current) return;
       const md = htmlToMarkdownBody(ed.getHTML());
@@ -80,9 +131,13 @@ export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
       }
 
       const sliceText = ed.state.doc.textBetween(from, to, '\n').trim();
-      const beforeText = ed.state.doc.textBetween(0, from, '\n');
-      const fromLine = beforeText.split('\n').length;
-      const toLine = fromLine + Math.max(0, sliceText.split('\n').length - 1);
+      const docSize = Math.max(1, ed.state.doc.content.size);
+      const approxRatio = from / docSize;
+      const { fromLine, toLine } = computeMarkdownSelectionLines(
+        fullMarkdownRef.current,
+        sliceText,
+        approxRatio
+      );
 
       const selInfo: SelectionInfo = {
         text: sliceText,
@@ -114,10 +169,20 @@ export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
   useEffect(() => {
     if (!editor) return;
     const docChanged = lastDocId.current !== docId;
-    if (!docChanged && bodyMarkdown === lastEmittedBody.current) {
+    const normalizedIncoming = bodyMarkdown.replace(/\r\n/g, '\n');
+    const normalizedLast = lastEmittedBody.current.replace(/\r\n/g, '\n');
+    if (!docChanged && normalizedIncoming === normalizedLast) {
+      hasDeferredExternalRef.current = false;
       return;
     }
 
+    // Never clobber an active CJK IME composition mid-syllable!
+    if (!docChanged && (isComposingRef.current || editor.view.composing)) {
+      hasDeferredExternalRef.current = true;
+      return;
+    }
+
+    hasDeferredExternalRef.current = false;
     lastDocId.current = docId;
     lastEmittedBody.current = bodyMarkdown;
     isApplyingExternal.current = true;

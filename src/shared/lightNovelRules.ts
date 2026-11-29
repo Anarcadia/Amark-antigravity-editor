@@ -128,7 +128,7 @@ const APPLE_COLOR_EMOJI_MAP: ReadonlyArray<readonly [string, string]> = [
   ['🤣', '(≧▽≦)'],
   ['😉', '(^_−)☆'],
   ['😎', '(￣ー￣)'],
-  ['😳', '(*/ω＼*)'],
+  ['😳', '(⁄ ⁄•⁄ω⁄•⁄ ⁄)'],
   ['🥺', '(´；ω；｀)'],
   ['😢', '(T_T)'],
   ['😭', '(T_T)'],
@@ -171,13 +171,24 @@ const PAREN_KAOMOJI_CANDIDATE_RE =
 
 const SPECIAL_FIXED_KAOMOJI_RE = /_\(:з」∠\)_|∠\(\s*ᐛ\s*」∠\)[_＿]/gu;
 
-function encodePuaIndex(idx: number): string {
+function pickCollisionFreePuaPair(sourceText: string): { open: string; close: string } {
+  for (let code = 0xe000; code <= 0xe0df; code += 2) {
+    const open = String.fromCodePoint(code);
+    const close = String.fromCodePoint(code + 1);
+    if (!sourceText.includes(open) && !sourceText.includes(close)) {
+      return { open, close };
+    }
+  }
+  return { open: '\uE0FE', close: '\uE0FF' };
+}
+
+function encodePuaIndex(idx: number, open: string, close: string): string {
   const hex = idx.toString(16);
-  let out = '\uE000';
+  let out = open;
   for (let i = 0; i < hex.length; i++) {
     out += String.fromCodePoint(0xe100 + parseInt(hex[i], 16));
   }
-  return out + '\uE001';
+  return out + close;
 }
 
 function decodePuaIndex(encodedDigits: string): number {
@@ -191,7 +202,7 @@ function decodePuaIndex(encodedDigits: string): number {
 
 /**
  * Convert Apple color bitmap emojis into monochrome Japanese text symbols / kaomoji,
- * and strip Variation Selector-16 (\uFE0F) so dual-presentation glyphs stay monochrome.
+ * and strip Variation Selector-16 (\uFE0F) & orphaned keycap marks (\u20E3) so glyphs stay monochrome.
  */
 export function convertAppleEmojiToJapaneseSymbols(input: string): string {
   let out = input;
@@ -205,8 +216,8 @@ export function convertAppleEmojiToJapaneseSymbols(input: string): string {
     }
   }
 
-  // Strip Variation Selector-16 (\uFE0F) & lingering ZWJ (\u200D) so symbols like ♥, ★, ♪, ☀ render as text glyphs
-  out = out.replace(/[\uFE0F\u200D]/g, '');
+  // Strip Variation Selector-16 (\uFE0F), ZWJ (\u200D), and orphaned Combining Keycap (\u20E3)
+  out = out.replace(/[\uFE0F\u200D\u20E3]/g, '');
 
   // Convert any remaining unmapped astral color sticker emoji into clean Japanese star symbol ☆
   out = out.replace(ASTRAL_COLOR_EMOJI_RE, '☆');
@@ -219,28 +230,28 @@ export interface ProtectedTokenVault {
   restore: (formatted: string) => string;
 }
 
-/**
- * Shield `。。+` runs and Japanese kaomoji with PUA placeholders (`\uE000...\uE001`)
- * so CJK fullwidth parenthesis, quote-bending, and spacing passes never corrupt them.
- */
 export interface LightNovelVaultSession {
+  openSentinel: string;
   shield: (segment: string) => string;
   restore: (formattedDocument: string) => string;
 }
 
 /**
- * Create a document-wide PUA token vault that shields `。。+` runs and Japanese kaomoji
- * across multiple prose segments with globally unique PUA indices.
+ * Create a document-wide PUA token vault using dynamically chosen collision-free PUA delimiters
+ * so even documents already containing `\uE000` never suffer sentinel collision.
  */
-export function createLightNovelVaultSession(): LightNovelVaultSession {
+export function createLightNovelVaultSession(sourceDocument = ''): LightNovelVaultSession {
+  const { open, close } = pickCollisionFreePuaPair(sourceDocument);
   const vault: string[] = [];
   const stash = (match: string): string => {
     const idx = vault.length;
     vault.push(match);
-    return encodePuaIndex(idx);
+    return encodePuaIndex(idx, open, close);
   };
+  const restoreRe = new RegExp(`${open}([\\uE100-\\uE10F]+)${close}`, 'g');
 
   return {
+    openSentinel: open,
     shield: (segment: string): string => {
       let text = segment;
       // 1. Protect 2+ consecutive full-stop periods (`。。`, `。。。`, `。。。。`) unconditionally
@@ -254,9 +265,9 @@ export function createLightNovelVaultSession(): LightNovelVaultSession {
       return text;
     },
     restore: (formattedDocument: string): string =>
-      formattedDocument.replace(/\uE000([\uE100-\uE10F]+)\uE001/g, (_, encoded: string) => {
+      formattedDocument.replace(restoreRe, (whole, encoded: string) => {
         const idx = decodePuaIndex(encoded);
-        return vault[idx] ?? '';
+        return idx >= 0 && idx < vault.length ? vault[idx] : whole;
       }),
   };
 }
@@ -265,7 +276,7 @@ export function createLightNovelVaultSession(): LightNovelVaultSession {
  * Convenience single-string wrapper over `createLightNovelVaultSession`.
  */
 export function shieldLightNovelTokens(input: string): ProtectedTokenVault {
-  const session = createLightNovelVaultSession();
+  const session = createLightNovelVaultSession(input);
   return {
     text: session.shield(input),
     restore: session.restore,
@@ -273,23 +284,39 @@ export function shieldLightNovelTokens(input: string): ProtectedTokenVault {
 }
 
 const LIGHT_NOVEL_INTERIOR_HINT_RE =
-  /[\u4e00-\u9fff\u3040-\u30ff。，、！？…—～·♡♥■□◆◇★☆♪♫†✿✓✕〇\uE000]/u;
+  /[\u4e00-\u9fff\u3040-\u30ff。，、！？…—～·♡♥■□◆◇★☆♪♫†✿✓✕〇\uE000-\uE0FF]/u;
 
-function normalizeNestedCornerQuotesInParagraph(paragraph: string): string {
-  let depth = 0;
-  let out = '';
-  for (const ch of paragraph) {
-    if (ch === '「') {
-      out += depth === 0 ? '「' : '『';
-      depth += 1;
-    } else if (ch === '」') {
-      if (depth > 0) depth -= 1;
-      out += depth === 0 ? '」' : '』';
-    } else {
-      out += ch;
+const JAPANESE_KANA_RE = /[\u3040-\u309f\u30a0-\u30ff]/u;
+
+/**
+ * Stack-paired single-line corner-quote nesting (`「outer「inner」outer」` -> `「outer『inner』outer」`).
+ * Only converts inner pairs that are strictly enclosed inside a CLOSED outer `「...」` on the same line,
+ * so an unclosed `「` on one line NEVER corrupts subsequent lines or sibling quotes!
+ */
+function normalizeNestedCornerQuotesInLine(line: string): string {
+  const chars = Array.from(line);
+  const openStack: number[] = [];
+  const pairs: Array<{ open: number; close: number }> = [];
+
+  for (let i = 0; i < chars.length; i++) {
+    if (chars[i] === '「') {
+      openStack.push(i);
+    } else if (chars[i] === '」' && openStack.length > 0) {
+      const openIdx = openStack.pop()!;
+      pairs.push({ open: openIdx, close: i });
     }
   }
-  return out;
+
+  for (const p of pairs) {
+    const enclosedByClosedOuter = pairs.some(
+      (outer) => outer.open < p.open && outer.close > p.close
+    );
+    if (enclosedByClosedOuter) {
+      chars[p.open] = '『';
+      chars[p.close] = '』';
+    }
+  }
+  return chars.join('');
 }
 
 /**
@@ -301,14 +328,25 @@ export function stripHardEmdashSpacing(segment: string): string {
 
 /**
  * Finalize light-novel corner quote pairing (including standalone `“……”` / `"。。。"` lines,
- * nested `「...『...』...」`, and stripping spaces around corner brackets & `——`).
+ * single-line balanced nested `「...『...』...」`, and stripping spaces around corner brackets & `——`).
  */
 export function finalizeLightNovelSegment(segment: string): string {
   let out = stripHardEmdashSpacing(segment);
 
-  // Convert any remaining paired Chinese curly quotes (e.g. standalone `“……”` or `“♡”` lines without Han letters)
-  out = out.replace(/\u201c([^\u201d\r\n]*)\u201d/g, '「$1」');
-  out = out.replace(/\u2018([^\u2019\r\n]*)\u2019/g, '『$1』');
+  // Convert remaining paired Chinese curly quotes ONLY when interior or line carries CJK/LN context
+  // (preserving pure English `She whispered, “Good morning.”`!)
+  out = out.replace(/\u201c([^\u201d\r\n]*)\u201d/g, (whole, inner: string, offset: number) => {
+    const neighborSlice = out.slice(Math.max(0, offset - 2), Math.min(out.length, offset + whole.length + 2));
+    return LIGHT_NOVEL_INTERIOR_HINT_RE.test(inner) || LIGHT_NOVEL_INTERIOR_HINT_RE.test(neighborSlice)
+      ? `「${inner}」`
+      : whole;
+  });
+  out = out.replace(/\u2018([^\u2019\r\n]*)\u2019/g, (whole, inner: string, offset: number) => {
+    const neighborSlice = out.slice(Math.max(0, offset - 2), Math.min(out.length, offset + whole.length + 2));
+    return LIGHT_NOVEL_INTERIOR_HINT_RE.test(inner) || LIGHT_NOVEL_INTERIOR_HINT_RE.test(neighborSlice)
+      ? `『${inner}』`
+      : whole;
+  });
 
   // Convert paired straight quotes whose interior clearly carries CJK punctuation, LN symbols, or shielded `。。。`/kaomoji
   out = out.replace(/"([^"\r\n]+)"/g, (whole, inner: string) =>
@@ -320,11 +358,11 @@ export function finalizeLightNovelSegment(segment: string): string {
       LIGHT_NOVEL_INTERIOR_HINT_RE.test(inner) ? `${lead}『${inner}』` : whole
   );
 
-  // Normalize nested `「outer「inner」outer」` -> `「outer『inner』outer」` per paragraph
+  // Normalize nested `「outer「inner」outer」` -> `「outer『inner』outer」` strictly per single `\n` line
   out = out
-    .split(/\n\n/)
-    .map((para) => normalizeNestedCornerQuotesInParagraph(para))
-    .join('\n\n');
+    .split('\n')
+    .map((line) => normalizeNestedCornerQuotesInLine(line))
+    .join('\n');
 
   // Remove leftover spaces adjacent to fullwidth corner brackets when switching from `vmark-default`
   out = out.replace(
@@ -341,12 +379,36 @@ export function finalizeLightNovelSegment(segment: string): string {
 
 /**
  * Convert paired corner quotes `「...」` / `『...』` back to standard Chinese curly quotes `“...”` / `‘...’`
- * when switching a draft to a curly-quote template (e.g. VMark Default or New Media).
+ * when switching a Chinese draft to a curly-quote template.
+ * When `preserveJapaneseKana` is true (`vmark-default`), Japanese Hiragana/Katakana quotes like `の「かぎかっこ」` stay intact.
  */
-export function convertCornerQuotesToCurly(segment: string): string {
-  return segment
-    .replace(/「/g, '\u201c')
-    .replace(/」/g, '\u201d')
-    .replace(/『/g, '\u2018')
-    .replace(/』/g, '\u2019');
+export function convertCornerQuotesToCurly(
+  segment: string,
+  opts?: { preserveJapaneseKana?: boolean }
+): string {
+  if (!opts?.preserveJapaneseKana) {
+    return segment
+      .replace(/「/g, '\u201c')
+      .replace(/」/g, '\u201d')
+      .replace(/『/g, '\u2018')
+      .replace(/』/g, '\u2019');
+  }
+
+  let out = segment.replace(/『([^』\r\n]*)』/g, (whole, inner: string, offset: number) => {
+    const ctx = segment.slice(Math.max(0, offset - 2), Math.min(segment.length, offset + whole.length + 2));
+    if (JAPANESE_KANA_RE.test(inner) || JAPANESE_KANA_RE.test(ctx)) {
+      return whole;
+    }
+    return `\u2018${inner}\u2019`;
+  });
+
+  out = out.replace(/「([^」\r\n]*)」/g, (whole, inner: string, offset: number) => {
+    const ctx = out.slice(Math.max(0, offset - 2), Math.min(out.length, offset + whole.length + 2));
+    if (JAPANESE_KANA_RE.test(inner) || JAPANESE_KANA_RE.test(ctx)) {
+      return whole;
+    }
+    return `\u201c${inner}\u201d`;
+  });
+
+  return out;
 }

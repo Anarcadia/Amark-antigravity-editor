@@ -9,23 +9,42 @@ import type {
   WsServerMessage,
 } from '../shared/protocol.js';
 
+export interface SnapshotDeliveryMeta {
+  isSelfEcho?: boolean;
+}
+
+export interface SyncAckInfo {
+  docId: string;
+  revision: string;
+  dirty: boolean;
+}
+
 export interface TransportCallbacks {
-  onSnapshot: (snapshot: DocumentSnapshot) => void;
+  onSnapshot: (snapshot: DocumentSnapshot, meta?: SnapshotDeliveryMeta) => void;
+  onSyncAck?: (ack: SyncAckInfo) => void;
   onTransportKind: (kind: TransportKind) => void;
   onError: (message: string) => void;
+}
+
+function makeClientId(): string {
+  return `cli_${Math.random().toString(36).slice(2, 10)}_${Date.now().toString(36)}`;
 }
 
 export class AdaptiveEditorTransport {
   private readonly app: App;
   private readonly boot: BootConfig;
   private readonly cb: TransportCallbacks;
+  private readonly clientId: string = makeClientId();
 
   private sessionId: string | undefined;
   private ws: WebSocket | null = null;
   private wsReady = false;
   private destroyed = false;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
-  private inFlightRpc = 0;
+  private readonly lastKnownRevisions = new Map<string, string>();
+  private rpcSyncInFlight = false;
+  private rpcSyncPromise: Promise<void> | null = null;
   private pendingSyncArgs: {
     sessionId?: string;
     docId: string;
@@ -36,15 +55,51 @@ export class AdaptiveEditorTransport {
   } | null = null;
   private syncDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
-  constructor(app: App, boot: BootConfig, initialSessionId: string | undefined, cb: TransportCallbacks) {
+  constructor(
+    app: App,
+    boot: BootConfig,
+    initialSessionId: string | undefined,
+    cb: TransportCallbacks
+  ) {
     this.app = app;
     this.boot = boot;
     this.sessionId = initialSessionId || boot.defaultSessionId;
     this.cb = cb;
   }
 
+  getClientId(): string {
+    return this.clientId;
+  }
+
   getSessionId(): string | undefined {
     return this.sessionId;
+  }
+
+  hasUnsentSyncFor(docId: string): boolean {
+    return Boolean(this.pendingSyncArgs && this.pendingSyncArgs.docId === docId);
+  }
+
+  private recordSnapshotRevision(snap: DocumentSnapshot): void {
+    if (snap.hasActiveDocument && snap.docId && snap.revision) {
+      this.lastKnownRevisions.set(snap.docId, snap.revision);
+    }
+  }
+
+  private deliverSnapshot(snap: DocumentSnapshot, meta?: SnapshotDeliveryMeta): void {
+    if (snap.sessionId) {
+      this.sessionId = snap.sessionId;
+    }
+    if (snap.deferredContent) {
+      // Never apply an empty truncated trajectory snapshot to the editor canvas; fetch full state!
+      void this.fetchStateViaRpc(snap.filePath ?? undefined);
+      return;
+    }
+    // Only advance `lastKnownRevisions` when this snapshot's content is actually adopted (or self-echo);
+    // if local unsent edits are pending, keep the base revision so `syncFromUi` triggers 3-way merge instead of clobbering!
+    if (meta?.isSelfEcho || !this.hasUnsentSyncFor(snap.docId)) {
+      this.recordSnapshotRevision(snap);
+    }
+    this.cb.onSnapshot(snap, meta);
   }
 
   bindSession(nextSessionId: string): void {
@@ -67,6 +122,18 @@ export class AdaptiveEditorTransport {
     await this.fetchStateViaRpc();
   }
 
+  private scheduleWsReconnect(): void {
+    if (this.destroyed || this.reconnectTimer || !this.boot.wsPort || !this.boot.wsToken) {
+      return;
+    }
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      if (!this.destroyed && !this.wsReady && this.boot.wsPort && this.boot.wsToken) {
+        void this.tryConnectWs(this.boot.wsPort, this.boot.wsToken);
+      }
+    }, 2500);
+  }
+
   private tryConnectWs(port: number, token: string): Promise<boolean> {
     return new Promise((resolve) => {
       if (this.destroyed) {
@@ -85,8 +152,9 @@ export class AdaptiveEditorTransport {
       let socket: WebSocket;
       try {
         const sidParam = this.sessionId ? `&sessionId=${encodeURIComponent(this.sessionId)}` : '';
+        const cidParam = `&clientId=${encodeURIComponent(this.clientId)}`;
         socket = new WebSocket(
-          `ws://127.0.0.1:${port}/?token=${encodeURIComponent(token)}${sidParam}`
+          `ws://127.0.0.1:${port}/?token=${encodeURIComponent(token)}${sidParam}${cidParam}`
         );
       } catch {
         finish(false);
@@ -126,15 +194,24 @@ export class AdaptiveEditorTransport {
             return;
           }
           if (msg.type === 'state') {
-            if (msg.snapshot.sessionId) {
-              this.sessionId = msg.snapshot.sessionId;
-            }
-            this.cb.onSnapshot(msg.snapshot);
+            const isSelfEcho = Boolean(
+              msg.originClientId && msg.originClientId === this.clientId
+            );
+            this.deliverSnapshot(msg.snapshot, { isSelfEcho });
             return;
           }
           if (msg.type === 'sync_ack') {
             if (msg.conflict && msg.snapshot) {
-              this.cb.onSnapshot(msg.snapshot);
+              this.deliverSnapshot(msg.snapshot, { isSelfEcho: false });
+            } else if (msg.revision) {
+              if (msg.docId) {
+                this.lastKnownRevisions.set(msg.docId, msg.revision);
+              }
+              this.cb.onSyncAck?.({
+                docId: msg.docId ?? '',
+                revision: msg.revision,
+                dirty: msg.dirty,
+              });
             }
             return;
           }
@@ -161,6 +238,7 @@ export class AdaptiveEditorTransport {
           finish(false);
         } else if (wasReady && !this.destroyed) {
           this.cb.onTransportKind('rpc');
+          this.scheduleWsReconnect();
         }
       };
     });
@@ -179,7 +257,6 @@ export class AdaptiveEditorTransport {
     args: Record<string, unknown>
   ): Promise<T | null> {
     if (this.destroyed) return null;
-    this.inFlightRpc += 1;
     try {
       const fullArgs = this.sessionId ? { sessionId: this.sessionId, ...args } : args;
       const result = await this.app.callServerTool({ name, arguments: fullArgs });
@@ -197,20 +274,17 @@ export class AdaptiveEditorTransport {
         this.cb.onError(err instanceof Error ? err.message : String(err));
       }
       return null;
-    } finally {
-      this.inFlightRpc = Math.max(0, this.inFlightRpc - 1);
     }
   }
 
   async fetchStateViaRpc(filePath?: string): Promise<void> {
-    if (this.sendWs({ type: 'get_state', sessionId: this.sessionId })) return;
+    if (!filePath && this.sendWs({ type: 'get_state', sessionId: this.sessionId })) return;
     const snap = await this.callAppTool<DocumentSnapshot & Record<string, unknown>>(
       'amark_app_state',
       filePath ? { filePath } : {}
     );
     if (snap && snap.workspace) {
-      if (snap.sessionId) this.sessionId = snap.sessionId;
-      this.cb.onSnapshot(snap as unknown as DocumentSnapshot);
+      this.deliverSnapshot(snap as unknown as DocumentSnapshot, { isSelfEcho: false });
     }
   }
 
@@ -222,11 +296,16 @@ export class AdaptiveEditorTransport {
     nativeContextActive?: boolean;
   }): void {
     if (!params.docId) return;
-    this.pendingSyncArgs = { ...params, sessionId: this.sessionId };
+    const latestRev = this.lastKnownRevisions.get(params.docId) ?? params.expectedRevision;
+    this.pendingSyncArgs = {
+      ...params,
+      expectedRevision: latestRev,
+      sessionId: this.sessionId,
+    };
     if (this.syncDebounceTimer) {
       clearTimeout(this.syncDebounceTimer);
     }
-    const delay = this.wsReady ? 80 : 220;
+    const delay = this.wsReady ? 80 : 200;
     this.syncDebounceTimer = setTimeout(() => {
       void this.flushPendingSync();
     }, delay);
@@ -240,13 +319,17 @@ export class AdaptiveEditorTransport {
     const payload = this.pendingSyncArgs;
     if (!payload) return;
 
+    const effectiveExpectedRev =
+      this.lastKnownRevisions.get(payload.docId) ?? payload.expectedRevision;
+
     if (
       this.sendWs({
         type: 'sync',
+        clientId: this.clientId,
         sessionId: payload.sessionId ?? this.sessionId,
         docId: payload.docId,
         content: payload.content,
-        expectedRevision: payload.expectedRevision,
+        expectedRevision: effectiveExpectedRev,
         selection: payload.selection,
         nativeContextActive: payload.nativeContextActive,
       })
@@ -255,20 +338,53 @@ export class AdaptiveEditorTransport {
       return;
     }
 
-    if (this.inFlightRpc >= 2) {
-      this.syncDebounceTimer = setTimeout(() => void this.flushPendingSync(), 180);
+    // Strictly serialize RPC sync requests; callers like `save()` await the active drain promise!
+    if (this.rpcSyncInFlight && this.rpcSyncPromise) {
+      await this.rpcSyncPromise;
       return;
     }
 
-    this.pendingSyncArgs = null;
-    const res = await this.callAppTool<{
-      accepted?: boolean;
-      conflict?: boolean;
-      snapshot?: DocumentSnapshot;
-    }>('amark_app_sync', payload as unknown as Record<string, unknown>);
-    if (res?.conflict && res.snapshot) {
-      this.cb.onSnapshot(res.snapshot);
-    }
+    this.rpcSyncInFlight = true;
+    this.rpcSyncPromise = (async () => {
+      try {
+        while (this.pendingSyncArgs && !this.destroyed) {
+          const batch = this.pendingSyncArgs;
+          this.pendingSyncArgs = null;
+          const revForBatch =
+            this.lastKnownRevisions.get(batch.docId) ?? batch.expectedRevision;
+
+          const res = await this.callAppTool<{
+            accepted?: boolean;
+            conflict?: boolean;
+            revision?: string;
+            dirty?: boolean;
+            snapshot?: DocumentSnapshot;
+          }>('amark_app_sync', {
+            ...batch,
+            clientId: this.clientId,
+            expectedRevision: revForBatch,
+          });
+
+          if (res?.conflict && res.snapshot) {
+            this.deliverSnapshot(res.snapshot, { isSelfEcho: false });
+            break;
+          }
+          if (res?.accepted && res.revision) {
+            this.lastKnownRevisions.set(batch.docId, res.revision);
+            this.cb.onSyncAck?.({
+              docId: batch.docId,
+              revision: res.revision,
+              dirty: Boolean(res.dirty),
+            });
+          }
+        }
+      } finally {
+        this.rpcSyncInFlight = false;
+        this.rpcSyncPromise = null;
+      }
+    })();
+
+    await this.rpcSyncPromise;
   }
 
   async save(docId: string): Promise<void> {
@@ -278,7 +394,7 @@ export class AdaptiveEditorTransport {
       'amark_app_save',
       { docId }
     );
-    if (snap && snap.workspace) this.cb.onSnapshot(snap as unknown as DocumentSnapshot);
+    if (snap && snap.workspace) this.deliverSnapshot(snap as unknown as DocumentSnapshot);
   }
 
   async saveCopy(docId: string, targetPath: string): Promise<void> {
@@ -288,7 +404,7 @@ export class AdaptiveEditorTransport {
       'amark_app_workspace',
       { action: 'save_copy', docId, targetPath }
     );
-    if (snap && snap.workspace) this.cb.onSnapshot(snap as unknown as DocumentSnapshot);
+    if (snap && snap.workspace) this.deliverSnapshot(snap as unknown as DocumentSnapshot);
   }
 
   async openFile(filePath: string): Promise<void> {
@@ -298,7 +414,7 @@ export class AdaptiveEditorTransport {
       'amark_app_open_file',
       { filePath }
     );
-    if (snap && snap.workspace) this.cb.onSnapshot(snap as unknown as DocumentSnapshot);
+    if (snap && snap.workspace) this.deliverSnapshot(snap as unknown as DocumentSnapshot);
   }
 
   async mountHostFile(resourceUri: string, name: string, content: string): Promise<void> {
@@ -318,7 +434,7 @@ export class AdaptiveEditorTransport {
       'amark_app_mount_host_file',
       { resourceUri, name, content }
     );
-    if (snap && snap.workspace) this.cb.onSnapshot(snap as unknown as DocumentSnapshot);
+    if (snap && snap.workspace) this.deliverSnapshot(snap as unknown as DocumentSnapshot);
   }
 
   async browseDir(dirPath?: string): Promise<void> {
@@ -328,7 +444,7 @@ export class AdaptiveEditorTransport {
       'amark_app_workspace',
       { action: 'browse_dir', ...(dirPath ? { dirPath } : {}) }
     );
-    if (snap && snap.workspace) this.cb.onSnapshot(snap as unknown as DocumentSnapshot);
+    if (snap && snap.workspace) this.deliverSnapshot(snap as unknown as DocumentSnapshot);
   }
 
   async createFile(fileName: string, dirPath?: string): Promise<void> {
@@ -338,7 +454,7 @@ export class AdaptiveEditorTransport {
       'amark_app_workspace',
       { action: 'create_file', ...(dirPath ? { dirPath } : {}), fileName }
     );
-    if (snap && snap.workspace) this.cb.onSnapshot(snap as unknown as DocumentSnapshot);
+    if (snap && snap.workspace) this.deliverSnapshot(snap as unknown as DocumentSnapshot);
   }
 
   async closeToWorkspace(): Promise<void> {
@@ -348,16 +464,39 @@ export class AdaptiveEditorTransport {
       'amark_app_workspace',
       { action: 'close_to_workspace' }
     );
-    if (snap && snap.workspace) this.cb.onSnapshot(snap as unknown as DocumentSnapshot);
+    if (snap && snap.workspace) this.deliverSnapshot(snap as unknown as DocumentSnapshot);
   }
 
   async reviewProposal(docId: string, decision: 'accept' | 'reject'): Promise<void> {
+    await this.flushPendingSync();
     if (this.sendWs({ type: 'review', sessionId: this.sessionId, docId, decision })) return;
     const snap = await this.callAppTool<DocumentSnapshot & Record<string, unknown>>(
       'amark_app_review',
       { docId, decision }
     );
-    if (snap && snap.workspace) this.cb.onSnapshot(snap as unknown as DocumentSnapshot);
+    if (snap && snap.workspace) this.deliverSnapshot(snap as unknown as DocumentSnapshot);
+  }
+
+  async resolveDiskConflict(
+    docId: string,
+    resolution: 'keep_local' | 'load_disk'
+  ): Promise<void> {
+    await this.flushPendingSync();
+    if (
+      this.sendWs({
+        type: 'resolve_disk_conflict',
+        sessionId: this.sessionId,
+        docId,
+        resolution,
+      })
+    ) {
+      return;
+    }
+    const snap = await this.callAppTool<DocumentSnapshot & Record<string, unknown>>(
+      'amark_app_review',
+      { docId, decision: resolution }
+    );
+    if (snap && snap.workspace) this.deliverSnapshot(snap as unknown as DocumentSnapshot);
   }
 
   async addPin(selection: SelectionInfo, nativeContextActive: boolean): Promise<void> {
@@ -376,7 +515,7 @@ export class AdaptiveEditorTransport {
       'amark_app_pin',
       { action: 'add', selection, nativeContextActive }
     );
-    if (snap && snap.workspace) this.cb.onSnapshot(snap as unknown as DocumentSnapshot);
+    if (snap && snap.workspace) this.deliverSnapshot(snap as unknown as DocumentSnapshot);
   }
 
   async removePin(pinId: string, nativeContextActive: boolean): Promise<void> {
@@ -394,7 +533,7 @@ export class AdaptiveEditorTransport {
       'amark_app_pin',
       { action: 'remove', pinId, nativeContextActive }
     );
-    if (snap && snap.workspace) this.cb.onSnapshot(snap as unknown as DocumentSnapshot);
+    if (snap && snap.workspace) this.deliverSnapshot(snap as unknown as DocumentSnapshot);
   }
 
   async clearPins(nativeContextActive: boolean): Promise<void> {
@@ -411,7 +550,7 @@ export class AdaptiveEditorTransport {
       'amark_app_pin',
       { action: 'clear', nativeContextActive }
     );
-    if (snap && snap.workspace) this.cb.onSnapshot(snap as unknown as DocumentSnapshot);
+    if (snap && snap.workspace) this.deliverSnapshot(snap as unknown as DocumentSnapshot);
   }
 
   async updateSettings(patch: Partial<AmarkSettings>): Promise<void> {
@@ -428,7 +567,7 @@ export class AdaptiveEditorTransport {
       'amark_app_settings',
       patch as Record<string, unknown>
     );
-    if (snap && snap.workspace) this.cb.onSnapshot(snap as unknown as DocumentSnapshot);
+    if (snap && snap.workspace) this.deliverSnapshot(snap as unknown as DocumentSnapshot);
   }
 
   async queueGlobalHandoff(promptPrefix: string, selection: SelectionInfo): Promise<void> {
@@ -447,7 +586,7 @@ export class AdaptiveEditorTransport {
       'amark_app_handoff',
       { action: 'queue', promptPrefix, selection }
     );
-    if (snap && snap.workspace) this.cb.onSnapshot(snap as unknown as DocumentSnapshot);
+    if (snap && snap.workspace) this.deliverSnapshot(snap as unknown as DocumentSnapshot);
   }
 
   async clearGlobalHandoff(): Promise<void> {
@@ -463,12 +602,16 @@ export class AdaptiveEditorTransport {
       'amark_app_handoff',
       { action: 'clear' }
     );
-    if (snap && snap.workspace) this.cb.onSnapshot(snap as unknown as DocumentSnapshot);
+    if (snap && snap.workspace) this.deliverSnapshot(snap as unknown as DocumentSnapshot);
   }
 
   destroy(): void {
+    if (this.pendingSyncArgs && !this.destroyed) {
+      void this.flushPendingSync();
+    }
     this.destroyed = true;
     if (this.syncDebounceTimer) clearTimeout(this.syncDebounceTimer);
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     if (this.ws) {
       try {
         this.ws.close();

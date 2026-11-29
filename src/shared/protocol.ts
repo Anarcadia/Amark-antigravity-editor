@@ -45,9 +45,16 @@ export const DEFAULT_AMARK_SETTINGS: AmarkSettings = {
 export interface ReviewProposal {
   id: string;
   baseRevision: string;
+  baseContent?: string;
   proposedContent: string;
   summary: string;
   createdAt: string;
+}
+
+export interface DiskConflictInfo {
+  detectedAt: string;
+  diskHash: string;
+  message: string;
 }
 
 export interface DirectoryEntry {
@@ -94,11 +101,13 @@ export interface DocumentSnapshot {
   isExternalPath?: boolean;
   title: string;
   content: string;
+  deferredContent?: boolean;
   revision: string;
   dirty: boolean;
   saving: boolean;
   lastSavedAt: string | null;
   externalModified: boolean;
+  diskConflict?: DiskConflictInfo | null;
   updatedAt: string;
   selection: SelectionInfo | null;
   pinnedQuotes: PinnedQuote[];
@@ -119,12 +128,13 @@ export interface BootConfig {
 export type TransportKind = 'ws' | 'rpc' | 'connecting';
 
 export type WsClientMessage =
-  | { type: 'auth'; token: string; sessionId?: string }
+  | { type: 'auth'; token: string; sessionId?: string; clientId?: string }
   | { type: 'bind_session'; sessionId: string }
   | { type: 'get_state'; sessionId?: string }
   | {
       type: 'sync';
       requestId?: string;
+      clientId?: string;
       sessionId?: string;
       docId: string;
       content: string;
@@ -192,15 +202,24 @@ export type WsClientMessage =
     }
   | { type: 'close_to_workspace'; requestId?: string; sessionId?: string }
   | { type: 'review'; requestId?: string; sessionId?: string; docId: string; decision: 'accept' | 'reject' }
+  | {
+      type: 'resolve_disk_conflict';
+      requestId?: string;
+      sessionId?: string;
+      docId: string;
+      resolution: 'keep_local' | 'load_disk';
+    }
   | { type: 'ping' };
 
 export type WsServerMessage =
   | { type: 'auth_ok'; sessionId: string }
   | { type: 'auth_error'; message: string }
-  | { type: 'state'; snapshot: DocumentSnapshot }
+  | { type: 'state'; snapshot: DocumentSnapshot; originClientId?: string }
   | {
       type: 'sync_ack';
       requestId?: string;
+      clientId?: string;
+      docId?: string;
       revision: string;
       dirty: boolean;
       conflict?: boolean;

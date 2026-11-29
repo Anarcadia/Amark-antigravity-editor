@@ -8,7 +8,11 @@ import {
   optimizeCjkTypography,
 } from '../shared/cjkTransform.js';
 import {
+  EDITABLE_EXT_RE,
+  applyEol,
+  assertEditableDocumentPath,
   atomicWriteFileSyncCrossPlatform,
+  detectEol,
   getPortableFilenameError,
   isInternalPluginOrHiddenDirPlatform,
   isSameFsPath,
@@ -16,10 +20,12 @@ import {
   normalizeCanonicalPath,
   pathComparisonKey,
 } from './fsPlatform.js';
+import { mergeThreeWay } from './threeWayMerge.js';
 import {
   DEFAULT_AMARK_SETTINGS,
   type AmarkSettings,
   type DirectoryEntry,
+  type DiskConflictInfo,
   type DocumentSnapshot,
   type GlobalChatHandoff,
   type PinnedQuote,
@@ -41,13 +47,19 @@ interface InternalDoc {
   docId: string;
   filePath: string;
   hostResourceUri?: string | null;
+  lastMountedHostHash?: string | null;
   title: string;
   content: string;
+  eol?: '\r\n' | '\n';
   revisionNum: number;
   dirty: boolean;
   lastSavedHash: string;
+  lastSavedContent?: string;
   lastSavedAt: string | null;
   externalModified: boolean;
+  diskConflict?: DiskConflictInfo | null;
+  diskConflictContent?: string | null;
+  revHistory?: Array<{ rev: string; content: string }>;
   updatedAt: string;
   selection: SelectionInfo | null;
   pendingProposal: ReviewProposal | null;
@@ -58,6 +70,8 @@ interface SessionView {
   workspaceRoot: string;
   currentDir: string;
   activeDocId: string | null;
+  liveSelection?: SelectionInfo | null;
+  selectionUpdatedAt?: string | null;
   pinnedQuotes: PinnedQuote[];
   externalGrantedFiles?: string[];
   nativeContextActive?: boolean;
@@ -113,8 +127,26 @@ export type AgentEditResult =
       dirty: boolean;
     };
 
-const IGNORED_DIRS = new Set(['node_modules', 'dist', 'release', '__pycache__', '.git', '.obsidian']);
-const EDITABLE_EXT_RE = /\.(md|markdown|mdown|mkd|mdx|txt)$/i;
+const IGNORED_DIRS = new Set([
+  'node_modules',
+  '.git',
+  '.hg',
+  '.svn',
+  'dist',
+  'build',
+  '.next',
+  '.turbo',
+  '.cache',
+  '__pycache__',
+  '.venv',
+  'venv',
+  'target',
+  'release',
+]);
+
+const HANDOFF_TTL_MS = 20 * 60 * 1000;
+const DIR_CACHE_TTL_MS = 1500;
+const STALE_IPC_FILE_AGE_MS = 24 * 60 * 60 * 1000;
 
 function sha256(text: string): string {
   return crypto.createHash('sha256').update(text, 'utf8').digest('hex');
@@ -128,6 +160,27 @@ function atomicWriteFileSync(target: string, data: string): void {
   atomicWriteFileSyncCrossPlatform(target, data);
 }
 
+function countOccurrencesAndOffsets(haystack: string, needle: string): number[] {
+  const offsets: number[] = [];
+  if (!needle) return offsets;
+  let pos = 0;
+  while (pos <= haystack.length) {
+    const idx = haystack.indexOf(needle, pos);
+    if (idx === -1) break;
+    offsets.push(idx);
+    pos = idx + Math.max(1, needle.length);
+  }
+  return offsets;
+}
+
+function lineNumberAtOffset(text: string, offset: number): number {
+  let line = 1;
+  for (let i = 0; i < offset && i < text.length; i++) {
+    if (text.charCodeAt(i) === 10) line += 1;
+  }
+  return line;
+}
+
 export function isInternalPluginOrHiddenDir(dirPath: string): boolean {
   return isInternalPluginOrHiddenDirPlatform(dirPath);
 }
@@ -138,6 +191,12 @@ export function isInternalPluginOrHiddenDir(dirPath: string): boolean {
 export function isWithinRoot(candidate: string, rootDir: string): boolean {
   return isWithinRootPlatform(candidate, rootDir);
 }
+
+export type StoreSubscriber = (
+  sessionId: string,
+  snapshot: DocumentSnapshot,
+  originClientId?: string
+) => void;
 
 export class DocumentStore {
   private readonly dataDir: string;
@@ -151,8 +210,12 @@ export class DocumentStore {
   private readonly docs = new Map<string, InternalDoc>();
   private readonly sessions = new Map<string, SessionView>();
   private readonly autoSaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  private readonly listeners = new Set<(sessionId: string, snapshot: DocumentSnapshot) => void>();
+  private readonly persistDocTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly fileWatchers = new Map<string, fs.FSWatcher>();
+  private readonly dirCache = new Map<string, { expiresAt: number; entries: DirectoryEntry[] }>();
+  private readonly listeners = new Set<StoreSubscriber>();
 
+  private persistMetaTimer: ReturnType<typeof setTimeout> | null = null;
   private hostRoots: string[] = [];
   private lastSessionId: string = DEFAULT_SESSION_ID;
   private recentFiles: string[] = [];
@@ -161,14 +224,14 @@ export class DocumentStore {
   private sessionsWatcher?: fs.FSWatcher;
 
   constructor(options: DocumentStoreOptions) {
-    this.dataDir = path.resolve(options.dataDir);
+    this.dataDir = normalizeCanonicalPath(options.dataDir);
     this.draftsDir = path.join(this.dataDir, 'drafts');
     this.sessionsDir = path.join(this.dataDir, 'sessions');
     this.focusDir = path.join(this.dataDir, 'focus');
     this.statePath = path.join(this.dataDir, 'state.json');
     this.explicitWorkspaceDir =
       options.workspaceDir && !isInternalPluginOrHiddenDir(options.workspaceDir)
-        ? path.resolve(options.workspaceDir)
+        ? normalizeCanonicalPath(options.workspaceDir)
         : undefined;
     this.autoSaveDelayMs = options.autoSaveDelayMs ?? 450;
 
@@ -176,11 +239,12 @@ export class DocumentStore {
     fs.mkdirSync(this.sessionsDir, { recursive: true });
     fs.mkdirSync(this.focusDir, { recursive: true });
 
+    this.pruneStaleIpcFiles();
     this.restoreFromDisk(options.initialFilePath);
     this.startWatchingHookSessions();
   }
 
-  subscribe(fn: (sessionId: string, snapshot: DocumentSnapshot) => void): () => void {
+  subscribe(fn: StoreSubscriber): () => void {
     this.listeners.add(fn);
     return () => this.listeners.delete(fn);
   }
@@ -189,34 +253,77 @@ export class DocumentStore {
     return this.lastSessionId;
   }
 
-  markSessionActive(sessionId?: string): string {
-    const resolvedId = sessionId?.trim() || this.lastSessionId || DEFAULT_SESSION_ID;
-    this.lastSessionId = resolvedId;
+  /**
+   * Resolve session ID cleanly:
+   * - Explicit `sessionId` (conversation UUID) updates `lastSessionId` when non-default.
+   * - Omitted `sessionId` (e.g. `global` view outside a conversation) maps to `DEFAULT_SESSION_ID`
+   *   so `global` never hijacks an unrelated chat session!
+   */
+  markSessionActive(sessionId?: string, opts?: { fallbackToLast?: boolean }): string {
+    const trimmed = sessionId?.trim();
+    const resolvedId = trimmed
+      ? trimmed
+      : opts?.fallbackToLast
+        ? this.lastSessionId || DEFAULT_SESSION_ID
+        : DEFAULT_SESSION_ID;
+    if (resolvedId !== DEFAULT_SESSION_ID) {
+      this.lastSessionId = resolvedId;
+    }
     this.ensureSession(resolvedId);
     return resolvedId;
   }
 
-  private emitSessionChange(sessionId: string): void {
+  private emitSessionChange(sessionId: string, originClientId?: string): void {
     const snap = this.getSnapshot(sessionId);
     for (const fn of this.listeners) {
       try {
-        fn(sessionId, snap);
+        fn(sessionId, snap, originClientId);
       } catch {
         // ignore subscriber errors
       }
     }
   }
 
-  private emitDocChange(docId: string): void {
+  private emitDocChange(docId: string, originClientId?: string): void {
     const notified = new Set<string>();
     for (const [sid, s] of this.sessions.entries()) {
       if (s.activeDocId === docId) {
         notified.add(sid);
-        this.emitSessionChange(sid);
+        this.emitSessionChange(sid, originClientId);
       }
     }
     if (notified.size === 0) {
-      this.emitSessionChange(this.lastSessionId);
+      this.emitSessionChange(this.lastSessionId, originClientId);
+    }
+  }
+
+  private pruneStaleIpcFiles(): void {
+    const now = Date.now();
+    for (const dir of [this.sessionsDir, this.focusDir]) {
+      try {
+        for (const name of fs.readdirSync(dir)) {
+          if (name.startsWith('_')) continue;
+          if (
+            name.endsWith('.preload.json') ||
+            name.endsWith('.consumed.json') ||
+            name.endsWith('.injected.json') ||
+            name.endsWith('.tmp') ||
+            name.includes('.claim.')
+          ) {
+            const full = path.join(dir, name);
+            try {
+              const st = fs.statSync(full);
+              if (now - st.mtimeMs > STALE_IPC_FILE_AGE_MS) {
+                fs.unlinkSync(full);
+              }
+            } catch {
+              // ignore
+            }
+          }
+        }
+      } catch {
+        // ignore
+      }
     }
   }
 
@@ -225,7 +332,18 @@ export class DocumentStore {
       this.sessionsWatcher = fs.watch(this.sessionsDir, (_event, filename) => {
         if (!filename || !filename.endsWith('.json') || filename.endsWith('.tmp')) return;
         if (filename === '_handoff_consumed.json') {
-          if (this.pendingGlobalHandoff) {
+          try {
+            const consumed = JSON.parse(
+              fs.readFileSync(path.join(this.sessionsDir, filename), 'utf8')
+            ) as { id?: string };
+            if (
+              this.pendingGlobalHandoff &&
+              (!consumed.id || consumed.id === this.pendingGlobalHandoff.id)
+            ) {
+              this.pendingGlobalHandoff = null;
+              this.emitSessionChange(DEFAULT_SESSION_ID);
+            }
+          } catch {
             this.pendingGlobalHandoff = null;
             this.emitSessionChange(DEFAULT_SESSION_ID);
           }
@@ -234,9 +352,16 @@ export class DocumentStore {
         if (filename.endsWith('.preload.json')) {
           const sid = filename.slice(0, -'.preload.json'.length);
           try {
-            const preload = JSON.parse(
-              fs.readFileSync(path.join(this.sessionsDir, filename), 'utf8')
-            ) as { filePath?: string; workspaceRoot?: string };
+            const preloadPath = path.join(this.sessionsDir, filename);
+            const preload = JSON.parse(fs.readFileSync(preloadPath, 'utf8')) as {
+              filePath?: string;
+              workspaceRoot?: string;
+            };
+            try {
+              fs.unlinkSync(preloadPath);
+            } catch {
+              // ignore
+            }
             if (preload.workspaceRoot) {
               this.bindSessionWorkspace(sid, preload.workspaceRoot);
             }
@@ -255,10 +380,25 @@ export class DocumentStore {
           const sid = filename.slice(0, -'.consumed.json'.length);
           const sess = this.sessions.get(sid);
           if (sess && sess.pinnedQuotes.length > 0) {
-            sess.pinnedQuotes = [];
+            try {
+              const consumedPath = path.join(this.sessionsDir, filename);
+              const rec = JSON.parse(fs.readFileSync(consumedPath, 'utf8')) as {
+                consumedPinIds?: string[];
+              };
+              if (Array.isArray(rec.consumedPinIds) && rec.consumedPinIds.length > 0) {
+                const consumedSet = new Set(rec.consumedPinIds);
+                sess.pinnedQuotes = sess.pinnedQuotes
+                  .filter((q) => !consumedSet.has(q.id))
+                  .map((q, idx) => ({ ...q, index: idx + 1 }));
+              } else {
+                sess.pinnedQuotes = [];
+              }
+            } catch {
+              sess.pinnedQuotes = [];
+            }
             const activeDoc = sess.activeDocId ? (this.docs.get(sess.activeDocId) ?? null) : null;
             this.writeSessionFocusFile(sess, activeDoc);
-            this.persistMeta();
+            this.schedulePersistMeta();
             this.emitSessionChange(sid);
           }
           return;
@@ -270,10 +410,9 @@ export class DocumentStore {
             this.bindSessionWorkspace(sid, fromHook);
           }
         } else if (!sid) {
-          // If default session is still on fallback, align it with _latest.json
           const def = this.sessions.get(DEFAULT_SESSION_ID);
           const latestRoot = this.readHookWorkspaceForSession('_latest');
-          if (def && latestRoot && def.workspaceRoot !== latestRoot && !def.activeDocId) {
+          if (def && latestRoot && !isSameFsPath(def.workspaceRoot, latestRoot) && !def.activeDocId) {
             this.bindSessionWorkspace(DEFAULT_SESSION_ID, latestRoot);
           }
         }
@@ -284,12 +423,53 @@ export class DocumentStore {
     }
   }
 
+  private watchDocumentFile(doc: InternalDoc): void {
+    if (doc.filePath.startsWith('antigravity-file://')) return;
+    if (this.fileWatchers.has(doc.docId)) return;
+    if (!fs.existsSync(doc.filePath)) return;
+
+    try {
+      let debounce: ReturnType<typeof setTimeout> | null = null;
+      const watcher = fs.watch(doc.filePath, () => {
+        if (debounce) clearTimeout(debounce);
+        debounce = setTimeout(() => {
+          const current = this.docs.get(doc.docId);
+          if (!current) return;
+          const prevRev = current.revisionNum;
+          const prevExt = current.externalModified;
+          const prevConflict = Boolean(current.diskConflict);
+          this.refreshExternalStatus(current);
+          if (
+            current.revisionNum !== prevRev ||
+            current.externalModified !== prevExt ||
+            Boolean(current.diskConflict) !== prevConflict
+          ) {
+            this.emitDocChange(current.docId);
+          }
+        }, 120);
+      });
+      watcher.unref?.();
+      this.fileWatchers.set(doc.docId, watcher);
+    } catch {
+      // fs.watch optional on some network mounts
+    }
+  }
+
   closeWatchers(): void {
+    this.flushAllDirtyToDisk();
     try {
       this.sessionsWatcher?.close();
     } catch {
       // ignore
     }
+    for (const w of this.fileWatchers.values()) {
+      try {
+        w.close();
+      } catch {
+        // ignore
+      }
+    }
+    this.fileWatchers.clear();
   }
 
   private readHookWorkspaceForSession(sessionKey: string): string | null {
@@ -307,7 +487,7 @@ export class DocumentStore {
         fs.existsSync(candidate) &&
         fs.statSync(candidate).isDirectory()
       ) {
-        return path.resolve(candidate);
+        return normalizeCanonicalPath(candidate);
       }
     } catch {
       // ignore malformed hook file
@@ -317,7 +497,7 @@ export class DocumentStore {
 
   recordConversationWorkspace(sessionId: string, workspaceDir: string): void {
     if (!sessionId || !workspaceDir || isInternalPluginOrHiddenDir(workspaceDir)) return;
-    const resolved = path.resolve(workspaceDir);
+    const resolved = normalizeCanonicalPath(workspaceDir);
     if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) return;
 
     const payload: HookSessionRecord = {
@@ -338,7 +518,7 @@ export class DocumentStore {
 
   bindSessionWorkspace(sessionId: string, workspaceRoot: string): void {
     if (isInternalPluginOrHiddenDir(workspaceRoot)) return;
-    const resolvedRoot = path.resolve(workspaceRoot);
+    const resolvedRoot = normalizeCanonicalPath(workspaceRoot);
     if (!fs.existsSync(resolvedRoot) || !fs.statSync(resolvedRoot).isDirectory()) return;
 
     const existing = this.sessions.get(sessionId);
@@ -350,35 +530,37 @@ export class DocumentStore {
         activeDocId: null,
         pinnedQuotes: [],
       });
-      this.persistMeta();
+      this.schedulePersistMeta();
       this.emitSessionChange(sessionId);
       return;
     }
 
-    if (existing.workspaceRoot !== resolvedRoot) {
+    if (!isSameFsPath(existing.workspaceRoot, resolvedRoot)) {
       existing.workspaceRoot = resolvedRoot;
       if (!isWithinRoot(existing.currentDir, resolvedRoot)) {
         existing.currentDir = resolvedRoot;
       }
       if (existing.activeDocId) {
         const doc = this.docs.get(existing.activeDocId);
-        if (!doc || !isWithinRoot(doc.filePath, resolvedRoot)) {
+        const isGrantedExt =
+          doc &&
+          (doc.filePath.startsWith('antigravity-file://') ||
+            (existing.externalGrantedFiles ?? []).some((p) => isSameFsPath(p, doc.filePath)));
+        if (!doc || (!isWithinRoot(doc.filePath, resolvedRoot) && !isGrantedExt)) {
           existing.activeDocId = null;
         }
       }
-      this.persistMeta();
+      this.schedulePersistMeta();
       this.emitSessionChange(sessionId);
     }
   }
 
   private resolveWorkspaceForSession(sessionId: string): string {
-    // 1. Exact conversation session file written by SessionStart / PreInvocation hook
     if (sessionId && sessionId !== DEFAULT_SESSION_ID) {
       const exact = this.readHookWorkspaceForSession(sessionId);
       if (exact) return exact;
     }
 
-    // 2. Explicit CLI --workspace or MCP roots/list
     if (this.explicitWorkspaceDir && fs.existsSync(this.explicitWorkspaceDir)) {
       return this.explicitWorkspaceDir;
     }
@@ -386,20 +568,18 @@ export class DocumentStore {
       return this.hostRoots[0];
     }
 
-    // 3. Latest active Antigravity conversation workspace recorded by hook
     const latest = this.readHookWorkspaceForSession('_latest');
     if (latest) return latest;
 
-    // 4. Generic safe fallback
     const docsDir = path.join(os.homedir(), 'Documents');
     if (fs.existsSync(docsDir) && fs.statSync(docsDir).isDirectory()) {
-      return docsDir;
+      return normalizeCanonicalPath(docsDir);
     }
-    return os.homedir();
+    return normalizeCanonicalPath(os.homedir());
   }
 
   private ensureSession(sessionId?: string): SessionView {
-    const id = sessionId?.trim() || this.lastSessionId || DEFAULT_SESSION_ID;
+    const id = sessionId?.trim() || DEFAULT_SESSION_ID;
     const hookRoot =
       id !== DEFAULT_SESSION_ID
         ? this.readHookWorkspaceForSession(id)
@@ -419,15 +599,18 @@ export class DocumentStore {
       return session;
     }
 
-    // Always keep workspaceRoot strictly synced with authoritative conversation root if known
-    if (hookRoot && session.workspaceRoot !== hookRoot) {
+    if (hookRoot && !isSameFsPath(session.workspaceRoot, hookRoot)) {
       session.workspaceRoot = hookRoot;
       if (!isWithinRoot(session.currentDir, hookRoot)) {
         session.currentDir = hookRoot;
       }
       if (session.activeDocId) {
         const doc = this.docs.get(session.activeDocId);
-        if (!doc || !isWithinRoot(doc.filePath, hookRoot)) {
+        const isGrantedExt =
+          doc &&
+          (doc.filePath.startsWith('antigravity-file://') ||
+            (session.externalGrantedFiles ?? []).some((p) => isSameFsPath(p, doc.filePath)));
+        if (!doc || (!isWithinRoot(doc.filePath, hookRoot) && !isGrantedExt)) {
           session.activeDocId = null;
         }
       }
@@ -440,20 +623,42 @@ export class DocumentStore {
   }
 
   setHostWorkspaces(paths: string[]): void {
-    const valid = paths
-      .map((p) => path.resolve(p))
-      .filter((p) => !isInternalPluginOrHiddenDir(p) && fs.existsSync(p));
+    const valid: string[] = [];
+    const seen = new Set<string>();
+    for (const p of paths) {
+      if (!fs.existsSync(p) || isInternalPluginOrHiddenDir(p)) continue;
+      const canon = normalizeCanonicalPath(p);
+      const key = pathComparisonKey(canon);
+      if (!seen.has(key)) {
+        seen.add(key);
+        valid.push(canon);
+      }
+    }
     if (valid.length === 0) return;
 
-    this.hostRoots = Array.from(new Set(valid));
+    this.hostRoots = valid;
     const def = this.sessions.get(DEFAULT_SESSION_ID);
     if (def && !this.readHookWorkspaceForSession(DEFAULT_SESSION_ID)) {
       this.bindSessionWorkspace(DEFAULT_SESSION_ID, this.hostRoots[0]);
     }
   }
 
+  private invalidateDirCache(dirPath?: string): void {
+    if (!dirPath) {
+      this.dirCache.clear();
+      return;
+    }
+    this.dirCache.delete(pathComparisonKey(dirPath));
+  }
+
   private listDirectoryEntries(dirPath: string): DirectoryEntry[] {
     if (!dirPath || !fs.existsSync(dirPath)) return [];
+    const cacheKey = pathComparisonKey(dirPath);
+    const cached = this.dirCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.entries;
+    }
+
     try {
       const dirents = fs.readdirSync(dirPath, { withFileTypes: true });
       const dirs: DirectoryEntry[] = [];
@@ -488,7 +693,9 @@ export class DocumentStore {
         return a.name.localeCompare(b.name, 'zh-CN');
       });
 
-      return [...dirs, ...files].slice(0, 200);
+      const entries = [...dirs, ...files].slice(0, 200);
+      this.dirCache.set(cacheKey, { expiresAt: Date.now() + DIR_CACHE_TTL_MS, entries });
+      return entries;
     } catch {
       return [];
     }
@@ -503,7 +710,6 @@ export class DocumentStore {
     const rel = path.relative(root, dir);
     const relativeDir = rel === '' ? '/' : `/${rel.replace(/\\/g, '/')}`;
 
-    // Strict root lock: parentDir is null when already at workspaceRoot (cannot navigate above root!)
     let parentDir: string | null = null;
     if (!isSameFsPath(dir, root)) {
       const candidateParent = path.dirname(dir);
@@ -526,9 +732,10 @@ export class DocumentStore {
     const out: string[] = [];
     const seen = new Set<string>();
     for (const f of this.recentFiles) {
+      if (!fs.existsSync(f)) continue;
       const resolved = normalizeCanonicalPath(f);
       const key = pathComparisonKey(resolved);
-      if (!seen.has(key) && isWithinRoot(resolved, workspaceRoot) && fs.existsSync(resolved)) {
+      if (!seen.has(key) && isWithinRoot(resolved, workspaceRoot)) {
         seen.add(key);
         out.push(resolved);
       }
@@ -537,28 +744,34 @@ export class DocumentStore {
     return out;
   }
 
+  private getEffectiveSelection(session: SessionView, doc: InternalDoc | null): SelectionInfo | null {
+    const sel = session.liveSelection ?? doc?.selection ?? null;
+    if (!sel || sel.isEmpty || !sel.text.trim()) return null;
+    return sel;
+  }
+
   private writeSessionFocusFile(session: SessionView, doc: InternalDoc | null): void {
     try {
-      const liveSel =
-        doc?.selection && !doc.selection.isEmpty && doc.selection.text.trim()
-          ? doc.selection
-          : null;
+      const now = new Date().toISOString();
+      const liveSel = this.getEffectiveSelection(session, doc);
       const payload = {
         sessionId: session.sessionId,
         hasActiveDocument: Boolean(doc),
+        docId: doc?.docId ?? '',
         filePath: doc?.filePath ?? null,
         title: doc?.title ?? path.basename(session.workspaceRoot),
         revision: doc ? `rev-${doc.revisionNum}` : 'rev-0',
         liveSelection: liveSel,
+        selectionUpdatedAt: session.selectionUpdatedAt ?? now,
         pinnedQuotes: session.pinnedQuotes ?? [],
         nativeContextActive: Boolean(session.nativeContextActive),
-        updatedAt: new Date().toISOString(),
+        updatedAt: now,
       };
       atomicWriteFileSync(
         path.join(this.focusDir, `${session.sessionId}.json`),
         JSON.stringify(payload, null, 2)
       );
-      if (session.sessionId === this.lastSessionId) {
+      if (session.sessionId === this.lastSessionId && session.sessionId !== DEFAULT_SESSION_ID) {
         atomicWriteFileSync(
           path.join(this.focusDir, '_latest.json'),
           JSON.stringify(payload, null, 2)
@@ -578,7 +791,7 @@ export class DocumentStore {
                 revision: `rev-${doc.revisionNum}`,
                 liveSelection: liveSel,
                 handedOffTo: [],
-                updatedAt: new Date().toISOString(),
+                updatedAt: now,
               },
               null,
               2
@@ -587,7 +800,7 @@ export class DocumentStore {
         } else if (fs.existsSync(globalActivePath)) {
           atomicWriteFileSync(
             globalActivePath,
-            JSON.stringify({ hasActiveDocument: false, updatedAt: new Date().toISOString() }, null, 2)
+            JSON.stringify({ hasActiveDocument: false, updatedAt: now }, null, 2)
           );
         }
       }
@@ -596,12 +809,23 @@ export class DocumentStore {
     }
   }
 
+  private getActiveGlobalHandoff(): GlobalChatHandoff | null {
+    if (!this.pendingGlobalHandoff) return null;
+    const age = Date.now() - Date.parse(this.pendingGlobalHandoff.createdAt);
+    if (age < 0 || age > HANDOFF_TTL_MS) {
+      this.pendingGlobalHandoff = null;
+      return null;
+    }
+    return this.pendingGlobalHandoff;
+  }
+
   private toSnapshot(session: SessionView, doc: InternalDoc | null): DocumentSnapshot {
     const workspace = this.buildWorkspaceState(session);
     const recentFiles = this.computeRecentFilesForRoot(session.workspaceRoot);
     const externalRecentFiles = (session.externalGrantedFiles ?? []).filter(
       (p) => !isWithinRoot(p, session.workspaceRoot) && fs.existsSync(p)
     );
+    const activeHandoff = this.getActiveGlobalHandoff();
 
     if (!doc) {
       return {
@@ -618,11 +842,12 @@ export class DocumentStore {
         saving: false,
         lastSavedAt: null,
         externalModified: false,
+        diskConflict: null,
         updatedAt: new Date().toISOString(),
         selection: null,
         pinnedQuotes: session.pinnedQuotes ?? [],
         pendingProposal: null,
-        pendingGlobalHandoff: this.pendingGlobalHandoff,
+        pendingGlobalHandoff: activeHandoff,
         recentFiles,
         externalRecentFiles,
         workspace,
@@ -630,7 +855,9 @@ export class DocumentStore {
       };
     }
 
-    const isOpaqueHostOnly = Boolean(doc.hostResourceUri && doc.filePath.startsWith('antigravity-file://'));
+    const isOpaqueHostOnly = Boolean(
+      doc.hostResourceUri && doc.filePath.startsWith('antigravity-file://')
+    );
     const isExternalPath =
       isOpaqueHostOnly || !isWithinRoot(doc.filePath, session.workspaceRoot);
 
@@ -648,11 +875,12 @@ export class DocumentStore {
       saving: this.autoSaveTimers.has(doc.docId),
       lastSavedAt: doc.lastSavedAt,
       externalModified: doc.externalModified,
+      diskConflict: doc.diskConflict ?? null,
       updatedAt: doc.updatedAt,
-      selection: doc.selection,
+      selection: session.liveSelection ?? doc.selection ?? null,
       pinnedQuotes: session.pinnedQuotes ?? [],
       pendingProposal: doc.pendingProposal,
-      pendingGlobalHandoff: this.pendingGlobalHandoff,
+      pendingGlobalHandoff: activeHandoff,
       recentFiles,
       externalRecentFiles,
       workspace,
@@ -660,7 +888,11 @@ export class DocumentStore {
     };
   }
 
-  private persistMeta(): void {
+  private persistMetaNow(): void {
+    if (this.persistMetaTimer) {
+      clearTimeout(this.persistMetaTimer);
+      this.persistMetaTimer = null;
+    }
     const sessionsObj: Record<string, SessionView> = {};
     for (const [k, v] of this.sessions.entries()) {
       sessionsObj[k] = v;
@@ -674,10 +906,34 @@ export class DocumentStore {
     atomicWriteFileSync(this.statePath, JSON.stringify(state, null, 2));
   }
 
-  private persistDoc(doc: InternalDoc): void {
+  private schedulePersistMeta(): void {
+    if (this.persistMetaTimer) return;
+    this.persistMetaTimer = setTimeout(() => {
+      this.persistMetaTimer = null;
+      this.persistMetaNow();
+    }, 220);
+    this.persistMetaTimer.unref?.();
+  }
+
+  private persistDocNow(doc: InternalDoc): void {
+    const t = this.persistDocTimers.get(doc.docId);
+    if (t) {
+      clearTimeout(t);
+      this.persistDocTimers.delete(doc.docId);
+    }
     const draftPath = path.join(this.draftsDir, `${doc.docId}.json`);
     atomicWriteFileSync(draftPath, JSON.stringify(doc, null, 2));
-    this.persistMeta();
+    this.persistMetaNow();
+  }
+
+  private schedulePersistDoc(doc: InternalDoc): void {
+    if (this.persistDocTimers.has(doc.docId)) return;
+    const timer = setTimeout(() => {
+      this.persistDocTimers.delete(doc.docId);
+      this.persistDocNow(doc);
+    }, 220);
+    timer.unref?.();
+    this.persistDocTimers.set(doc.docId, timer);
   }
 
   private restoreFromDisk(initialFilePath?: string): void {
@@ -709,17 +965,29 @@ export class DocumentStore {
           const doc = JSON.parse(
             fs.readFileSync(path.join(this.draftsDir, name), 'utf8')
           ) as InternalDoc;
-          if (doc && doc.docId && doc.filePath && fs.existsSync(doc.filePath)) {
-            const diskContent = fs.readFileSync(doc.filePath, 'utf8');
-            const diskHash = sha256(diskContent);
+          if (
+            doc &&
+            doc.docId &&
+            doc.filePath &&
+            !doc.filePath.startsWith('antigravity-file://') &&
+            fs.existsSync(doc.filePath)
+          ) {
+            doc.filePath = normalizeCanonicalPath(doc.filePath);
+            const diskRaw = fs.readFileSync(doc.filePath, 'utf8');
+            const diskHash = sha256(diskRaw);
+            doc.eol = detectEol(diskRaw);
             if (!doc.dirty && diskHash !== doc.lastSavedHash) {
-              doc.content = diskContent;
+              doc.content = diskRaw;
               doc.lastSavedHash = diskHash;
+              doc.lastSavedContent = diskRaw;
               doc.revisionNum += 1;
             } else if (doc.dirty && diskHash !== doc.lastSavedHash) {
               doc.externalModified = true;
+            } else if (doc.lastSavedContent === undefined) {
+              doc.lastSavedContent = diskRaw;
             }
             this.docs.set(doc.docId, doc);
+            this.watchDocumentFile(doc);
           }
         } catch {
           // ignore malformed draft
@@ -735,19 +1003,20 @@ export class DocumentStore {
           !isInternalPluginOrHiddenDir(s.workspaceRoot) &&
           fs.existsSync(s.workspaceRoot)
         ) {
+          const canonRoot = normalizeCanonicalPath(s.workspaceRoot);
           const validDocId = s.activeDocId && this.docs.has(s.activeDocId) ? s.activeDocId : null;
           const validDir =
-            s.currentDir && fs.existsSync(s.currentDir) && isWithinRoot(s.currentDir, s.workspaceRoot)
-              ? s.currentDir
-              : s.workspaceRoot;
+            s.currentDir && fs.existsSync(s.currentDir) && isWithinRoot(s.currentDir, canonRoot)
+              ? normalizeCanonicalPath(s.currentDir)
+              : canonRoot;
           this.sessions.set(sid, {
             sessionId: sid,
-            workspaceRoot: path.resolve(s.workspaceRoot),
-            currentDir: path.resolve(validDir),
+            workspaceRoot: canonRoot,
+            currentDir: validDir,
             activeDocId: validDocId,
             pinnedQuotes: Array.isArray(s.pinnedQuotes) ? s.pinnedQuotes : [],
             externalGrantedFiles: Array.isArray(s.externalGrantedFiles)
-              ? s.externalGrantedFiles
+              ? s.externalGrantedFiles.map((p) => normalizeCanonicalPath(p))
               : [],
             nativeContextActive: s.nativeContextActive,
           });
@@ -758,7 +1027,7 @@ export class DocumentStore {
     this.ensureSession(DEFAULT_SESSION_ID);
 
     if (initialFilePath) {
-      const resolvedFile = path.resolve(initialFilePath);
+      const resolvedFile = normalizeCanonicalPath(initialFilePath);
       if (!this.explicitWorkspaceDir) {
         this.bindSessionWorkspace(DEFAULT_SESSION_ID, path.dirname(resolvedFile));
       }
@@ -769,9 +1038,12 @@ export class DocumentStore {
   getSnapshot(sessionId?: string, filePath?: string): DocumentSnapshot {
     const session = this.ensureSession(sessionId);
     if (filePath) {
-      const resolved = path.resolve(filePath);
+      const resolved = normalizeCanonicalPath(filePath);
       const doc = this.docs.get(docIdForPath(resolved));
-      if (doc) return this.toSnapshot(session, doc);
+      if (doc) {
+        this.refreshExternalStatus(doc);
+        return this.toSnapshot(session, doc);
+      }
     }
     const active = session.activeDocId ? (this.docs.get(session.activeDocId) ?? null) : null;
     if (active) {
@@ -781,44 +1053,51 @@ export class DocumentStore {
   }
 
   private refreshExternalStatus(doc: InternalDoc): void {
+    if (doc.filePath.startsWith('antigravity-file://')) return;
     if (!fs.existsSync(doc.filePath)) return;
     try {
-      const disk = fs.readFileSync(doc.filePath, 'utf8');
-      const diskHash = sha256(disk);
+      const diskRaw = fs.readFileSync(doc.filePath, 'utf8');
+      const diskHash = sha256(diskRaw);
       if (diskHash !== doc.lastSavedHash) {
+        doc.eol = detectEol(diskRaw);
         if (!doc.dirty) {
-          doc.content = disk;
+          // Clean local buffer: hot-reload external disk changes seamlessly!
+          doc.content = diskRaw;
           doc.lastSavedHash = diskHash;
+          doc.lastSavedContent = diskRaw;
           doc.revisionNum += 1;
           doc.externalModified = false;
+          doc.diskConflict = null;
+          doc.diskConflictContent = null;
           doc.updatedAt = new Date().toISOString();
-          this.persistDoc(doc);
+          this.schedulePersistDoc(doc);
         } else {
           doc.externalModified = true;
         }
       } else {
         doc.externalModified = false;
+        if (doc.diskConflict && doc.diskConflict.diskHash !== diskHash) {
+          doc.diskConflict = null;
+          doc.diskConflictContent = null;
+        }
       }
     } catch {
       // ignore read error
     }
   }
 
-  /**
-   * Navigate subdirectories STRICTLY within the session's locked workspaceRoot.
-   * Never alters workspaceRoot, and refuses to climb above workspaceRoot.
-   */
   browseDirectory(dirPath?: string, sessionId?: string): DocumentSnapshot {
     const session = this.ensureSession(sessionId);
-    const target = dirPath ? path.resolve(dirPath) : session.workspaceRoot;
+    const target = dirPath ? normalizeCanonicalPath(dirPath) : session.workspaceRoot;
     if (!isWithinRoot(target, session.workspaceRoot)) {
       throw new Error(`目录超出当前会话工作区范围（已锁定在 ${session.workspaceRoot}）`);
     }
     if (!fs.existsSync(target) || !fs.statSync(target).isDirectory()) {
       throw new Error(`目录不存在：${target}`);
     }
+    this.invalidateDirCache(target);
     session.currentDir = target;
-    this.persistMeta();
+    this.schedulePersistMeta();
     this.emitSessionChange(session.sessionId);
     return this.getSnapshot(session.sessionId);
   }
@@ -827,14 +1106,19 @@ export class DocumentStore {
     this.flushAllDirtyToDisk();
     const session = this.ensureSession(sessionId);
     const cur = session.activeDocId ? (this.docs.get(session.activeDocId) ?? null) : null;
-    if (cur && isWithinRoot(path.dirname(cur.filePath), session.workspaceRoot)) {
+    if (
+      cur &&
+      !cur.filePath.startsWith('antigravity-file://') &&
+      isWithinRoot(path.dirname(cur.filePath), session.workspaceRoot)
+    ) {
       session.currentDir = path.dirname(cur.filePath);
     } else {
       session.currentDir = session.workspaceRoot;
     }
     session.activeDocId = null;
+    session.liveSelection = null;
     this.writeSessionFocusFile(session, null);
-    this.persistMeta();
+    this.schedulePersistMeta();
     this.emitSessionChange(session.sessionId);
     return this.getSnapshot(session.sessionId);
   }
@@ -845,12 +1129,17 @@ export class DocumentStore {
   ): DocumentSnapshot {
     this.flushAllDirtyToDisk();
     const session = this.ensureSession(opts?.sessionId);
-    const resolved = path.isAbsolute(filePath)
-      ? path.resolve(filePath)
+    const rawTarget = path.isAbsolute(filePath)
+      ? filePath
       : path.resolve(session.currentDir, filePath);
+    const resolved = normalizeCanonicalPath(rawTarget);
+
+    assertEditableDocumentPath(resolved);
 
     const insideWorkspace = isWithinRoot(resolved, session.workspaceRoot);
-    const alreadyGrantedExternal = Boolean(session.externalGrantedFiles?.includes(resolved));
+    const alreadyGrantedExternal = Boolean(
+      session.externalGrantedFiles?.some((p) => isSameFsPath(p, resolved))
+    );
 
     if (!insideWorkspace && !opts?.allowOutsideWorkspace && !alreadyGrantedExternal) {
       throw new Error(`仅允许打开当前工作区（${session.workspaceRoot}）或对话特许挂载的文档`);
@@ -860,7 +1149,7 @@ export class DocumentStore {
       const prevExt = session.externalGrantedFiles ?? [];
       session.externalGrantedFiles = [
         resolved,
-        ...prevExt.filter((p) => p !== resolved),
+        ...prevExt.filter((p) => !isSameFsPath(p, resolved)),
       ].slice(0, 12);
     }
 
@@ -869,52 +1158,64 @@ export class DocumentStore {
     if (existing) {
       this.refreshExternalStatus(existing);
       if (session.activeDocId !== docId) {
-        existing.selection = null;
+        session.liveSelection = null;
       }
       session.activeDocId = docId;
       if (isWithinRoot(path.dirname(resolved), session.workspaceRoot)) {
         session.currentDir = path.dirname(resolved);
       }
       this.pushRecent(resolved);
+      this.watchDocumentFile(existing);
       this.writeSessionFocusFile(session, existing);
-      this.persistMeta();
+      this.schedulePersistMeta();
       this.emitSessionChange(session.sessionId);
       return this.toSnapshot(session, existing);
     }
 
     let content = '';
+    let eol: '\r\n' | '\n' = process.platform === 'win32' ? '\r\n' : '\n';
     if (fs.existsSync(resolved)) {
       content = fs.readFileSync(resolved, 'utf8');
+      eol = detectEol(content);
     } else if (opts?.createIfMissing) {
       fs.mkdirSync(path.dirname(resolved), { recursive: true });
-      content = `# ${path.basename(resolved, path.extname(resolved))}\n\n`;
+      content = applyEol(`# ${path.basename(resolved, path.extname(resolved))}\n\n`, eol);
       atomicWriteFileSync(resolved, content);
+      this.invalidateDirCache(path.dirname(resolved));
     } else {
       throw new Error(`File not found: ${resolved}`);
     }
 
+    const now = new Date().toISOString();
     const doc: InternalDoc = {
       docId,
       filePath: resolved,
       title: path.basename(resolved),
       content,
+      eol,
       revisionNum: 1,
       dirty: false,
       lastSavedHash: sha256(content),
-      lastSavedAt: new Date().toISOString(),
+      lastSavedContent: content,
+      lastSavedAt: now,
       externalModified: false,
-      updatedAt: new Date().toISOString(),
+      diskConflict: null,
+      diskConflictContent: null,
+      revHistory: content.length <= 500_000 ? [{ rev: 'rev-1', content }] : [],
+      updatedAt: now,
       selection: null,
       pendingProposal: null,
     };
     this.docs.set(docId, doc);
     session.activeDocId = docId;
+    session.liveSelection = null;
     if (isWithinRoot(path.dirname(resolved), session.workspaceRoot)) {
       session.currentDir = path.dirname(resolved);
     }
     this.pushRecent(resolved);
+    this.watchDocumentFile(doc);
     this.writeSessionFocusFile(session, doc);
-    this.persistDoc(doc);
+    this.persistDocNow(doc);
     this.emitSessionChange(session.sessionId);
     return this.toSnapshot(session, doc);
   }
@@ -926,7 +1227,9 @@ export class DocumentStore {
     initialContent?: string;
   }): DocumentSnapshot {
     const session = this.ensureSession(params.sessionId);
-    const dir = path.resolve(params.dirPath || session.currentDir || session.workspaceRoot);
+    const dir = normalizeCanonicalPath(
+      params.dirPath || session.currentDir || session.workspaceRoot
+    );
     if (!isWithinRoot(dir, session.workspaceRoot)) {
       throw new Error(`新建位置必须在当前工作区（${session.workspaceRoot}）内`);
     }
@@ -940,17 +1243,20 @@ export class DocumentStore {
     if (portableErr) {
       throw new Error(portableErr);
     }
-    const targetPath = path.resolve(dir, cleanName);
+    const targetPath = normalizeCanonicalPath(path.resolve(dir, cleanName));
     if (!isWithinRoot(targetPath, session.workspaceRoot)) {
       throw new Error(`文件名不能跳出当前工作区根目录（${session.workspaceRoot}）`);
     }
+    assertEditableDocumentPath(targetPath);
     if (fs.existsSync(targetPath)) {
       throw new Error(`文件已存在：${cleanName}（为避免误覆盖，请直接点击打开或换一个文件名）`);
     }
 
     const baseTitle = path.basename(cleanName, path.extname(cleanName));
-    const content = params.initialContent ?? `# ${baseTitle}\n\n`;
+    const eol: '\r\n' | '\n' = process.platform === 'win32' ? '\r\n' : '\n';
+    const content = applyEol(params.initialContent ?? `# ${baseTitle}\n\n`, eol);
     atomicWriteFileSync(targetPath, content);
+    this.invalidateDirCache(dir);
     return this.openFile(targetPath, { sessionId: session.sessionId, createIfMissing: false });
   }
 
@@ -959,12 +1265,11 @@ export class DocumentStore {
     fileName: string,
     contentHash: string
   ): string | null {
-    // 1. Check recentFiles first (O(1))
     for (const r of this.recentFiles) {
       if (path.basename(r) === fileName && isWithinRoot(r, workspaceRoot) && fs.existsSync(r)) {
         try {
           if (sha256(fs.readFileSync(r, 'utf8')) === contentHash) {
-            return path.resolve(r);
+            return normalizeCanonicalPath(r);
           }
         } catch {
           // ignore
@@ -972,34 +1277,30 @@ export class DocumentStore {
       }
     }
 
-    // 2. Bounded shallow search (depth <= 2, max 250 dirs) inside workspaceRoot
     let visitedDirs = 0;
     const queue: Array<{ dir: string; depth: number }> = [{ dir: workspaceRoot, depth: 0 }];
     while (queue.length > 0 && visitedDirs < 250) {
       const item = queue.shift()!;
       visitedDirs += 1;
-      const candidate = path.join(item.dir, fileName);
-      if (fs.existsSync(candidate)) {
-        try {
-          const st = fs.statSync(candidate);
-          if (st.isFile() && st.size < 5 * 1024 * 1024) {
-            if (sha256(fs.readFileSync(candidate, 'utf8')) === contentHash) {
-              return path.resolve(candidate);
-            }
-          }
-        } catch {
-          // ignore
-        }
-      }
-      if (item.depth >= 2) continue;
       try {
-        for (const d of fs.readdirSync(item.dir, { withFileTypes: true })) {
-          if (d.isDirectory() && !d.name.startsWith('.') && !IGNORED_DIRS.has(d.name)) {
-            queue.push({ dir: path.join(item.dir, d.name), depth: item.depth + 1 });
+        const entries = fs.readdirSync(item.dir, { withFileTypes: true });
+        for (const ent of entries) {
+          if (ent.name.startsWith('.') || IGNORED_DIRS.has(ent.name)) continue;
+          const full = path.join(item.dir, ent.name);
+          if (ent.isFile() && ent.name === fileName) {
+            try {
+              if (sha256(fs.readFileSync(full, 'utf8')) === contentHash) {
+                return normalizeCanonicalPath(full);
+              }
+            } catch {
+              // ignore
+            }
+          } else if (ent.isDirectory() && item.depth < 2) {
+            queue.push({ dir: full, depth: item.depth + 1 });
           }
         }
       } catch {
-        // ignore
+        // ignore unreadable dir
       }
     }
     return null;
@@ -1025,32 +1326,64 @@ export class DocumentStore {
       const localDoc = this.docs.get(snap.docId);
       if (localDoc) {
         localDoc.hostResourceUri = params.resourceUri;
+        localDoc.lastMountedHostHash = contentHash;
         return this.toSnapshot(session, localDoc);
       }
       return snap;
     }
 
     const docId = 'host_' + sha256(params.resourceUri).slice(0, 16);
+    const existing = this.docs.get(docId);
+    if (existing) {
+      // Idempotent remount: only update buffer if host provided genuinely newer external content (not the old pre-edit snapshot!)
+      if (
+        !existing.dirty &&
+        contentHash !== existing.lastSavedHash &&
+        contentHash !== existing.lastMountedHostHash
+      ) {
+        existing.content = params.content;
+        existing.eol = detectEol(params.content);
+        existing.lastSavedHash = contentHash;
+        existing.lastSavedContent = params.content;
+        existing.lastMountedHostHash = contentHash;
+        existing.revisionNum += 1;
+        existing.updatedAt = new Date().toISOString();
+      }
+      session.activeDocId = docId;
+      this.writeSessionFocusFile(session, existing);
+      this.schedulePersistMeta();
+      this.emitSessionChange(session.sessionId);
+      return this.toSnapshot(session, existing);
+    }
+
     const now = new Date().toISOString();
     const doc: InternalDoc = {
       docId,
       filePath: params.resourceUri,
       hostResourceUri: params.resourceUri,
+      lastMountedHostHash: contentHash,
       title: params.name || '未命名.md',
       content: params.content,
+      eol: detectEol(params.content),
       revisionNum: 1,
       dirty: false,
       lastSavedHash: contentHash,
+      lastSavedContent: params.content,
       lastSavedAt: now,
       externalModified: false,
+      diskConflict: null,
+      diskConflictContent: null,
+      revHistory:
+        params.content.length <= 500_000 ? [{ rev: 'rev-1', content: params.content }] : [],
       updatedAt: now,
       selection: null,
       pendingProposal: null,
     };
     this.docs.set(docId, doc);
     session.activeDocId = docId;
+    session.liveSelection = null;
     this.writeSessionFocusFile(session, doc);
-    this.persistMeta();
+    this.schedulePersistMeta();
     this.emitSessionChange(session.sessionId);
     return this.toSnapshot(session, doc);
   }
@@ -1058,9 +1391,11 @@ export class DocumentStore {
   saveCopy(docId: string | undefined, targetPathInput: string, sessionId?: string): DocumentSnapshot {
     this.flushAllDirtyToDisk();
     const session = this.ensureSession(sessionId);
-    const doc =
-      (docId ? this.docs.get(docId) : undefined) ??
-      (session.activeDocId ? this.docs.get(session.activeDocId) : undefined);
+    const doc = docId
+      ? this.docs.get(docId)
+      : session.activeDocId
+        ? this.docs.get(session.activeDocId)
+        : undefined;
     if (!doc) {
       throw new Error('No active document to copy');
     }
@@ -1071,19 +1406,27 @@ export class DocumentStore {
     const isOpaqueHostOnly = doc.filePath.startsWith('antigravity-file://');
     const baseDir = isOpaqueHostOnly ? session.currentDir : path.dirname(doc.filePath);
     const resolvedRaw = path.isAbsolute(trimmed) ? trimmed : path.resolve(baseDir, trimmed);
-    const resolved = EDITABLE_EXT_RE.test(resolvedRaw) ? resolvedRaw : `${resolvedRaw}.md`;
+    const withExt = EDITABLE_EXT_RE.test(resolvedRaw) ? resolvedRaw : `${resolvedRaw}.md`;
+    const portableErr = getPortableFilenameError(path.basename(withExt));
+    if (portableErr) {
+      throw new Error(portableErr);
+    }
+    const resolved = normalizeCanonicalPath(withExt);
+    assertEditableDocumentPath(resolved);
 
     const insideWorkspace = isWithinRoot(resolved, session.workspaceRoot);
     const sameDirAsGrantedExternal =
       !isOpaqueHostOnly &&
-      Boolean(session.externalGrantedFiles?.includes(doc.filePath)) &&
-      path.dirname(resolved) === path.dirname(doc.filePath);
+      Boolean(session.externalGrantedFiles?.some((p) => isSameFsPath(p, doc.filePath))) &&
+      isSameFsPath(path.dirname(resolved), path.dirname(doc.filePath));
 
     if (!insideWorkspace && !sameDirAsGrantedExternal) {
       throw new Error(`副本路径必须位于当前工作区（${session.workspaceRoot}）或当前外部文档同级目录内`);
     }
 
-    atomicWriteFileSync(resolved, doc.content);
+    const encoded = applyEol(doc.content, doc.eol ?? '\n');
+    atomicWriteFileSync(resolved, encoded);
+    this.invalidateDirCache(path.dirname(resolved));
     return this.openFile(resolved, {
       sessionId: session.sessionId,
       createIfMissing: false,
@@ -1092,10 +1435,27 @@ export class DocumentStore {
   }
 
   private pushRecent(resolved: string): void {
-    this.recentFiles = [resolved, ...this.recentFiles.filter((p) => p !== resolved)].slice(0, 30);
+    this.recentFiles = [
+      resolved,
+      ...this.recentFiles.filter((p) => !isSameFsPath(p, resolved)),
+    ].slice(0, 30);
+  }
+
+  private recordRevisionBase(doc: InternalDoc): void {
+    // Keep up to 20 recent revision bases (for documents <= 500KB) so concurrent UI/Agent edits 3-way merge cleanly
+    if (doc.content.length > 500_000) return;
+    const rev = `rev-${doc.revisionNum}`;
+    const hist = doc.revHistory ?? [];
+    if (hist.length > 0 && hist[hist.length - 1].rev === rev) {
+      hist[hist.length - 1] = { rev, content: doc.content };
+      doc.revHistory = hist;
+      return;
+    }
+    doc.revHistory = [...hist.slice(-19), { rev, content: doc.content }];
   }
 
   private scheduleAutoSave(doc: InternalDoc): void {
+    if (doc.diskConflict) return; // Paused while awaiting user conflict resolution
     const existingTimer = this.autoSaveTimers.get(doc.docId);
     if (existingTimer) clearTimeout(existingTimer);
 
@@ -1106,7 +1466,7 @@ export class DocumentStore {
     this.autoSaveTimers.set(doc.docId, timer);
   }
 
-  private flushDocToDisk(docId: string): boolean {
+  private flushDocToDisk(docId: string, forceOverwriteConflict = false): boolean {
     const timer = this.autoSaveTimers.get(docId);
     if (timer) {
       clearTimeout(timer);
@@ -1114,23 +1474,133 @@ export class DocumentStore {
     }
     const doc = this.docs.get(docId);
     if (!doc) return false;
-    if (!doc.dirty && sha256(doc.content) === doc.lastSavedHash) {
+    if (doc.diskConflict && !forceOverwriteConflict) {
       return false;
     }
 
-    if (!doc.filePath.startsWith('antigravity-file://')) {
-      atomicWriteFileSync(doc.filePath, doc.content);
+    const targetEol = doc.eol ?? '\n';
+    const candidateDiskContent = applyEol(doc.content, targetEol);
+    if (!doc.dirty && sha256(candidateDiskContent) === doc.lastSavedHash) {
+      return false;
     }
-    doc.lastSavedHash = sha256(doc.content);
+
+    const isOpaqueHostOnly = doc.filePath.startsWith('antigravity-file://');
+    if (!isOpaqueHostOnly && fs.existsSync(doc.filePath) && !forceOverwriteConflict) {
+      const currentDiskRaw = fs.readFileSync(doc.filePath, 'utf8');
+      const currentDiskHash = sha256(currentDiskRaw);
+      if (currentDiskHash !== doc.lastSavedHash) {
+        // Legacy draft without `lastSavedContent` cannot safely compute a 3-way base -> pause for explicit choice!
+        const mergeRes =
+          doc.lastSavedContent !== undefined
+            ? mergeThreeWay(doc.lastSavedContent, doc.content, currentDiskRaw)
+            : ({
+                ok: false,
+                reason:
+                  '检测到旧版未落盘草稿与当前磁盘文件内容不一致，已暂停自动覆盖请手动选择保留版本',
+              } as const);
+        if (mergeRes.ok) {
+          doc.eol = detectEol(currentDiskRaw);
+          doc.content = mergeRes.merged;
+          doc.revisionNum += 1;
+          this.recordRevisionBase(doc);
+          doc.externalModified = false;
+          doc.diskConflict = null;
+          doc.diskConflictContent = null;
+        } else {
+          // Overlapping edit on same lines (or missing legacy base): PAUSE auto-save to protect both versions!
+          const now = new Date().toISOString();
+          doc.externalModified = true;
+          doc.diskConflict = {
+            detectedAt: now,
+            diskHash: currentDiskHash,
+            message: mergeRes.reason,
+          };
+          doc.diskConflictContent = currentDiskRaw;
+          doc.updatedAt = now;
+          this.persistDocNow(doc);
+          this.emitDocChange(docId);
+          return false;
+        }
+      }
+    }
+
+    const finalEncoded = applyEol(doc.content, doc.eol ?? '\n');
+    if (!isOpaqueHostOnly) {
+      atomicWriteFileSync(doc.filePath, finalEncoded);
+    }
+    doc.lastSavedHash = sha256(finalEncoded);
+    doc.lastSavedContent = finalEncoded;
     doc.dirty = false;
     doc.externalModified = false;
+    doc.diskConflict = null;
+    doc.diskConflictContent = null;
     doc.lastSavedAt = new Date().toISOString();
     doc.updatedAt = doc.lastSavedAt;
-    if (!doc.filePath.startsWith('antigravity-file://')) {
-      this.persistDoc(doc);
+    if (!isOpaqueHostOnly) {
+      this.persistDocNow(doc);
     }
     this.emitDocChange(docId);
     return true;
+  }
+
+  resolveDiskConflict(
+    docId: string,
+    resolution: 'keep_local' | 'load_disk',
+    sessionId?: string
+  ): DocumentSnapshot {
+    const session = this.ensureSession(sessionId);
+    const doc = this.docs.get(docId);
+    if (!doc) {
+      throw new Error('冲突文档不存在或已关闭，请刷新当前视图');
+    }
+
+    if (resolution === 'keep_local') {
+      // Back up the discarded disk version into draftsDir before overwriting
+      if (!doc.filePath.startsWith('antigravity-file://') && fs.existsSync(doc.filePath)) {
+        try {
+          const diskRaw = fs.readFileSync(doc.filePath, 'utf8');
+          atomicWriteFileSync(
+            path.join(this.draftsDir, `conflict_disk_${doc.docId}_${Date.now()}.md`),
+            diskRaw
+          );
+        } catch {
+          // ignore backup error
+        }
+      }
+      doc.diskConflict = null;
+      doc.diskConflictContent = null;
+      doc.externalModified = false;
+      doc.dirty = true;
+      this.flushDocToDisk(doc.docId, true);
+      return this.toSnapshot(session, doc);
+    }
+
+    // `load_disk`: back up discarded local buffer into draftsDir, then adopt the external disk file cleanly
+    try {
+      atomicWriteFileSync(
+        path.join(this.draftsDir, `conflict_local_${doc.docId}_${Date.now()}.md`),
+        doc.content
+      );
+    } catch {
+      // ignore backup error
+    }
+    if (!doc.filePath.startsWith('antigravity-file://') && fs.existsSync(doc.filePath)) {
+      const diskRaw = fs.readFileSync(doc.filePath, 'utf8');
+      doc.eol = detectEol(diskRaw);
+      doc.content = diskRaw;
+      doc.lastSavedHash = sha256(diskRaw);
+      doc.lastSavedContent = diskRaw;
+      doc.revisionNum += 1;
+      this.recordRevisionBase(doc);
+      doc.dirty = false;
+      doc.externalModified = false;
+      doc.diskConflict = null;
+      doc.diskConflictContent = null;
+      doc.updatedAt = new Date().toISOString();
+      this.persistDocNow(doc);
+      this.emitDocChange(doc.docId);
+    }
+    return this.toSnapshot(session, doc);
   }
 
   flushAllDirtyToDisk(): void {
@@ -1140,14 +1610,20 @@ export class DocumentStore {
       this.flushDocToDisk(docId);
     }
     for (const doc of this.docs.values()) {
-      if (doc.dirty) {
+      if (doc.dirty && !doc.diskConflict) {
         this.flushDocToDisk(doc.docId);
+      } else if (this.persistDocTimers.has(doc.docId)) {
+        this.persistDocNow(doc);
       }
+    }
+    if (this.persistMetaTimer) {
+      this.persistMetaNow();
     }
   }
 
   syncFromUi(params: {
     sessionId?: string;
+    clientId?: string;
     docId: string;
     content: string;
     expectedRevision?: string;
@@ -1162,21 +1638,52 @@ export class DocumentStore {
     if (params.nativeContextActive !== undefined) {
       session.nativeContextActive = params.nativeContextActive;
     }
-    const doc =
-      this.docs.get(params.docId) ??
-      (session.activeDocId ? (this.docs.get(session.activeDocId) ?? null) : null);
+
+    // Strict docId lookup: NEVER fall back to `session.activeDocId` on unknown/stale `docId`!
+    const doc = this.docs.get(params.docId);
     if (!doc) {
       this.writeSessionFocusFile(session, null);
       return {
         accepted: false,
-        conflict: false,
+        conflict: true,
         snapshot: this.getSnapshot(session.sessionId),
       };
     }
 
+    const incomingLf = params.content.replace(/\r\n/g, '\n');
+    const currentLf = doc.content.replace(/\r\n/g, '\n');
     const currentRev = `rev-${doc.revisionNum}`;
+
     if (params.expectedRevision && params.expectedRevision !== currentRev) {
-      if (params.content !== doc.content) {
+      if (incomingLf !== currentLf) {
+        // Attempt 3-way merge against revision history if available so in-flight typing + external/Agent edit both survive!
+        const baseEntry = doc.revHistory?.find((h) => h.rev === params.expectedRevision);
+        if (baseEntry) {
+          const merged = mergeThreeWay(baseEntry.content, incomingLf, currentLf);
+          if (merged.ok) {
+            doc.content = applyEol(merged.merged, doc.eol ?? '\n');
+            doc.revisionNum += 1;
+            this.recordRevisionBase(doc);
+            doc.dirty = sha256(doc.content) !== doc.lastSavedHash;
+            doc.updatedAt = new Date().toISOString();
+            if (params.selection !== undefined) {
+              session.liveSelection = params.selection;
+              session.selectionUpdatedAt = doc.updatedAt;
+              doc.selection = params.selection;
+            }
+            this.writeSessionFocusFile(session, doc);
+            if (doc.dirty && !doc.diskConflict) {
+              this.scheduleAutoSave(doc);
+            }
+            this.schedulePersistDoc(doc);
+            this.emitDocChange(doc.docId);
+            return {
+              accepted: true,
+              conflict: true,
+              snapshot: this.toSnapshot(session, doc),
+            };
+          }
+        }
         return {
           accepted: false,
           conflict: true,
@@ -1186,26 +1693,30 @@ export class DocumentStore {
     }
 
     let changed = false;
-    if (params.content !== doc.content) {
-      doc.content = params.content;
+    if (incomingLf !== currentLf) {
+      this.recordRevisionBase(doc);
+      doc.content = applyEol(incomingLf, doc.eol ?? '\n');
       doc.revisionNum += 1;
+      this.recordRevisionBase(doc);
       doc.dirty = sha256(doc.content) !== doc.lastSavedHash;
       doc.updatedAt = new Date().toISOString();
       changed = true;
     }
 
     if (params.selection !== undefined) {
+      session.liveSelection = params.selection;
+      session.selectionUpdatedAt = new Date().toISOString();
       doc.selection = params.selection;
     }
 
     this.writeSessionFocusFile(session, doc);
 
-    if (doc.dirty) {
+    if (doc.dirty && !doc.diskConflict) {
       this.scheduleAutoSave(doc);
     }
-    this.persistDoc(doc);
+    this.schedulePersistDoc(doc);
     if (changed) {
-      this.emitDocChange(doc.docId);
+      this.emitDocChange(doc.docId, params.clientId);
     }
     return {
       accepted: true,
@@ -1224,7 +1735,7 @@ export class DocumentStore {
       session.nativeContextActive = params.nativeContextActive;
     }
     const doc = session.activeDocId ? (this.docs.get(session.activeDocId) ?? null) : null;
-    const sel = params.selection ?? doc?.selection ?? null;
+    const sel = params.selection ?? session.liveSelection ?? doc?.selection ?? null;
     if (!doc || !sel || sel.isEmpty || !sel.text.trim()) {
       return this.toSnapshot(session, doc);
     }
@@ -1232,7 +1743,7 @@ export class DocumentStore {
     const cleanText = sel.text.trim();
     const duplicate = session.pinnedQuotes.some(
       (q) =>
-        q.filePath === doc.filePath &&
+        isSameFsPath(q.filePath ?? '', doc.filePath) &&
         q.fromLine === sel.fromLine &&
         q.toLine === sel.toLine &&
         q.text === cleanText
@@ -1255,7 +1766,7 @@ export class DocumentStore {
     };
     session.pinnedQuotes = [...session.pinnedQuotes, quote];
     this.writeSessionFocusFile(session, doc);
-    this.persistMeta();
+    this.schedulePersistMeta();
     this.emitSessionChange(session.sessionId);
     return this.toSnapshot(session, doc);
   }
@@ -1274,7 +1785,7 @@ export class DocumentStore {
       .map((q, idx) => ({ ...q, index: idx + 1 }));
     const doc = session.activeDocId ? (this.docs.get(session.activeDocId) ?? null) : null;
     this.writeSessionFocusFile(session, doc);
-    this.persistMeta();
+    this.schedulePersistMeta();
     this.emitSessionChange(session.sessionId);
     return this.toSnapshot(session, doc);
   }
@@ -1287,7 +1798,7 @@ export class DocumentStore {
     session.pinnedQuotes = [];
     const doc = session.activeDocId ? (this.docs.get(session.activeDocId) ?? null) : null;
     this.writeSessionFocusFile(session, doc);
-    this.persistMeta();
+    this.schedulePersistMeta();
     this.emitSessionChange(session.sessionId);
     return this.toSnapshot(session, doc);
   }
@@ -1298,7 +1809,7 @@ export class DocumentStore {
       ...this.settings,
       ...patch,
     };
-    this.persistMeta();
+    this.persistMetaNow();
     for (const sid of this.sessions.keys()) {
       this.emitSessionChange(sid);
     }
@@ -1360,9 +1871,11 @@ export class DocumentStore {
     if (saveAsPath) {
       return this.saveCopy(docId, saveAsPath, session.sessionId);
     }
-    const doc =
-      (docId ? this.docs.get(docId) : undefined) ??
-      (session.activeDocId ? this.docs.get(session.activeDocId) : undefined);
+    const doc = docId
+      ? this.docs.get(docId)
+      : session.activeDocId
+        ? this.docs.get(session.activeDocId)
+        : undefined;
     if (!doc) {
       throw new Error('No active document to save');
     }
@@ -1413,7 +1926,9 @@ export class DocumentStore {
       };
     }
 
-    let nextContent = doc.content;
+    const workingLf = doc.content.replace(/\r\n/g, '\n');
+    let nextLf = workingLf;
+
     switch (input.action) {
       case 'write': {
         if (typeof input.content !== 'string') {
@@ -1425,11 +1940,12 @@ export class DocumentStore {
             dirty: doc.dirty,
           };
         }
-        nextContent = input.content;
+        nextLf = input.content.replace(/\r\n/g, '\n');
         break;
       }
       case 'replace_selection': {
-        if (!doc.selection || doc.selection.isEmpty || !doc.selection.text) {
+        const activeSel = session.liveSelection ?? doc.selection;
+        if (!activeSel || activeSel.isEmpty || !activeSel.text) {
           return {
             ok: false,
             code: 'EMPTY_SELECTION',
@@ -1447,16 +1963,35 @@ export class DocumentStore {
             dirty: doc.dirty,
           };
         }
-        if (!doc.content.includes(doc.selection.text)) {
+        const selLf = activeSel.text.replace(/\r\n/g, '\n');
+        const offsets = countOccurrencesAndOffsets(workingLf, selLf);
+        if (offsets.length === 0) {
           return {
             ok: false,
             code: 'MATCH_NOT_FOUND',
-            message: 'Current selection text could not be uniquely located in markdown buffer.',
+            message:
+              'Current selection text could not be matched directly in Markdown (it may contain inline formatting); use `replace_match` with exact Markdown source lines.',
             current_revision: currentRev,
             dirty: doc.dirty,
           };
         }
-        nextContent = doc.content.replace(doc.selection.text, input.content);
+        // Pick occurrence closest to `activeSel.fromLine` and replace literally (safe for `$`, `$$`, `$&`!)
+        let chosenOffset = offsets[0];
+        if (offsets.length > 1 && activeSel.fromLine > 0) {
+          let bestDist = Infinity;
+          for (const off of offsets) {
+            const d = Math.abs(lineNumberAtOffset(workingLf, off) - activeSel.fromLine);
+            if (d < bestDist) {
+              bestDist = d;
+              chosenOffset = off;
+            }
+          }
+        }
+        const repLf = input.content.replace(/\r\n/g, '\n');
+        nextLf =
+          workingLf.slice(0, chosenOffset) +
+          repLf +
+          workingLf.slice(chosenOffset + selLf.length);
         break;
       }
       case 'replace_match': {
@@ -1469,7 +2004,9 @@ export class DocumentStore {
             dirty: doc.dirty,
           };
         }
-        if (!doc.content.includes(input.search)) {
+        const searchLf = input.search.replace(/\r\n/g, '\n');
+        const offsets = countOccurrencesAndOffsets(workingLf, searchLf);
+        if (offsets.length === 0) {
           return {
             ok: false,
             code: 'MATCH_NOT_FOUND',
@@ -1478,39 +2015,62 @@ export class DocumentStore {
             dirty: doc.dirty,
           };
         }
-        nextContent = doc.content.replace(input.search, input.replace);
+        if (offsets.length > 1) {
+          return {
+            ok: false,
+            code: 'INVALID_ARGS',
+            message: `Search text matched ${offsets.length} locations in document; include more surrounding context so it matches uniquely.`,
+            current_revision: currentRev,
+            dirty: doc.dirty,
+          };
+        }
+        const repLf = input.replace.replace(/\r\n/g, '\n');
+        nextLf =
+          workingLf.slice(0, offsets[0]) +
+          repLf +
+          workingLf.slice(offsets[0] + searchLf.length);
         break;
       }
       case 'cjk_format':
-        nextContent = optimizeCjkTypography(
-          doc.content,
+        nextLf = optimizeCjkTypography(
+          workingLf,
           this.settings.cjkTemplateId ?? 'vmark-default'
         );
         break;
       case 'cjk_spacing':
-        nextContent = formatCjkSpacing(doc.content);
+        nextLf = formatCjkSpacing(workingLf);
         break;
       case 'cjk_punctuation':
-        nextContent = formatCjkPunctuation(doc.content);
+        nextLf = formatCjkPunctuation(workingLf);
         break;
     }
 
-    const delivery = input.delivery ?? 'propose';
+    const nextContent = applyEol(nextLf, doc.eol ?? '\n');
+
+    // Safety: if user has unsaved typing (`doc.dirty`) without `expectedRevision` OR active `diskConflict`, force `propose` review card
+    const delivery =
+      input.delivery === 'apply' && ((doc.dirty && !input.expectedRevision) || Boolean(doc.diskConflict))
+        ? 'propose'
+        : (input.delivery ?? 'propose');
+
     if (delivery === 'propose') {
       doc.pendingProposal = {
         id: `prop_${Date.now()}`,
         baseRevision: currentRev,
+        baseContent: doc.content,
         proposedContent: nextContent,
         summary: input.summary?.trim() || `Agent ${input.action}`,
         createdAt: new Date().toISOString(),
       };
-      this.persistDoc(doc);
+      this.persistDocNow(doc);
       this.emitDocChange(doc.docId);
       return { ok: true, snapshot: this.toSnapshot(session, doc), mode: 'proposed' };
     }
 
+    this.recordRevisionBase(doc);
     doc.content = nextContent;
     doc.revisionNum += 1;
+    this.recordRevisionBase(doc);
     doc.pendingProposal = null;
     doc.dirty = true;
     this.flushDocToDisk(doc.docId);
@@ -1519,16 +2079,36 @@ export class DocumentStore {
 
   resolveProposal(docId: string, decision: 'accept' | 'reject', sessionId?: string): DocumentSnapshot {
     const session = this.ensureSession(sessionId);
-    const doc =
-      this.docs.get(docId) ??
-      (session.activeDocId ? (this.docs.get(session.activeDocId) ?? null) : null);
-    if (!doc) return this.getSnapshot(session.sessionId);
+    // Strict docId lookup: never apply a proposal onto an unintended document
+    const doc = this.docs.get(docId);
+    if (!doc) {
+      throw new Error('待审阅文档已不存在或已切换，请刷新视图');
+    }
     if (!doc.pendingProposal) {
       return this.toSnapshot(session, doc);
     }
 
     if (decision === 'accept') {
-      doc.content = doc.pendingProposal.proposedContent;
+      const proposal = doc.pendingProposal;
+      const currentRev = `rev-${doc.revisionNum}`;
+
+      if (proposal.baseRevision === currentRev || proposal.baseContent === undefined) {
+        doc.content = applyEol(proposal.proposedContent, doc.eol ?? '\n');
+      } else {
+        // User continued editing while proposal was pending -> run strict 3-way line merge!
+        const mergeRes = mergeThreeWay(
+          proposal.baseContent,
+          doc.content,
+          proposal.proposedContent
+        );
+        if (!mergeRes.ok) {
+          throw new Error(
+            `审阅合并冲突：${mergeRes.reason}。已保留您的本地内容，请忽略旧建议并让 AI 基于新版重新提议`
+          );
+        }
+        doc.content = applyEol(mergeRes.merged, doc.eol ?? '\n');
+      }
+
       doc.revisionNum += 1;
       doc.pendingProposal = null;
       doc.dirty = true;
@@ -1537,7 +2117,7 @@ export class DocumentStore {
     }
 
     doc.pendingProposal = null;
-    this.persistDoc(doc);
+    this.persistDocNow(doc);
     this.emitDocChange(doc.docId);
     return this.toSnapshot(session, doc);
   }

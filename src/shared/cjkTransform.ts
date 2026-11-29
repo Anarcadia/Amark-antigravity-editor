@@ -87,6 +87,7 @@ export const LIGHT_NOVEL_CORNER_SETTINGS: CJKFormattingSettings = {
   quoteStyle: 'corner',
   cjkCornerQuotes: true,
   cjkNestedQuotes: true,
+  cjkParenthesisSpacing: false,
   quoteSpacing: false,
   singleQuoteSpacing: false,
   emdashSpacing: false,
@@ -128,12 +129,28 @@ export const BUILTIN_TYPOGRAPHY_TEMPLATES: Record<TypographyTemplateId, Typograp
   'clean-no-space': CLEAN_NO_SPACE_TEMPLATE,
 };
 
+const STRUCTURAL_DELIMITERS = ['[^', '<!--', '```', '~~~', '$$', '[[', '`'] as const;
+
+function hasIdenticalStructuralDelimiters(before: string, after: string): boolean {
+  for (const pat of STRUCTURAL_DELIMITERS) {
+    if (before.split(pat).length !== after.split(pat).length) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function runLightNovelPipeline(markdown: string): string {
   // Step 1: Convert glossy Apple color bitmap emojis -> monochrome Japanese symbols/kaomoji inside unprotected prose
   const emojiNormalized = overFormattableSegments(markdown, convertAppleEmojiToJapaneseSymbols);
 
-  // Step 2: Shield `。。+` runs and Japanese kaomoji with a document-wide PUA vault so fullwidth/spacing rules never touch them
-  const vaultSession = createLightNovelVaultSession();
+  // Verify Markdown structural delimiters (`[^`, `<!--`, ``` , `~~~`, `$$`, `[[`, `` ` ``) survived emoji replacement
+  if (!hasIdenticalStructuralDelimiters(markdown, emojiNormalized)) {
+    return markdown;
+  }
+
+  // Step 2: Shield `。。+` runs and Japanese kaomoji with a collision-free document-wide PUA vault
+  const vaultSession = createLightNovelVaultSession(emojiNormalized);
   const shielded = overFormattableSegments(emojiNormalized, vaultSession.shield);
 
   // Step 3: Run VMark checked formatter with corner-quote rules (`verifyIntegrity` runs against `shielded`)
@@ -151,8 +168,9 @@ function runLightNovelPipeline(markdown: string): string {
   const postIntegrity = verifyIntegrity(shielded, finalizedShielded);
   const safeShielded = postIntegrity.ok ? finalizedShielded : formattedShielded;
 
-  // Step 5: Restore shielded `。。。` and kaomoji tokens losslessly
-  return vaultSession.restore(safeShielded);
+  // Step 5: Restore shielded `。。。` and kaomoji tokens losslessly and verify skeleton against `emojiNormalized`
+  const restored = vaultSession.restore(safeShielded);
+  return verifyIntegrity(emojiNormalized, restored).ok ? restored : markdown;
 }
 
 function runCleanNoSpacePipeline(markdown: string): string {
@@ -162,7 +180,9 @@ function runCleanNoSpacePipeline(markdown: string): string {
   if (firstPass.refused) {
     return markdown;
   }
-  const curlyConverted = overFormattableSegments(firstPass.text, convertCornerQuotesToCurly);
+  const curlyConverted = overFormattableSegments(firstPass.text, (seg) =>
+    convertCornerQuotesToCurly(seg, { preserveJapaneseKana: false })
+  );
   const secondPass = formatMarkdownChecked(curlyConverted, CLEAN_NO_SPACE_SETTINGS, {
     preserveTwoSpaceHardBreaks: true,
   });
@@ -180,7 +200,9 @@ function runVmarkDefaultPipeline(markdown: string): string {
   if (firstPass.refused) {
     return markdown;
   }
-  const curlyConverted = overFormattableSegments(firstPass.text, convertCornerQuotesToCurly);
+  const curlyConverted = overFormattableSegments(firstPass.text, (seg) =>
+    convertCornerQuotesToCurly(seg, { preserveJapaneseKana: true })
+  );
   if (curlyConverted === firstPass.text) {
     return firstPass.text;
   }
@@ -236,18 +258,19 @@ export function formatCjkFull(
  * Narrow spacing transform using VMark's protected-region segmentation.
  */
 export function formatCjkSpacing(markdown: string): string {
-  return overFormattableSegments(markdown, (segment) =>
+  const out = overFormattableSegments(markdown, (segment) =>
     segment
       .replace(new RegExp(`(${CJK_RE})([A-Za-z0-9])`, 'g'), '$1 $2')
       .replace(new RegExp(`([A-Za-z0-9])(${CJK_RE})`, 'g'), '$1 $2')
   );
+  return verifyIntegrity(markdown, out).ok ? out : markdown;
 }
 
 /**
  * Narrow half-width -> full-width punctuation transform using VMark's protected-region segmentation.
  */
 export function formatCjkPunctuation(markdown: string): string {
-  return overFormattableSegments(markdown, (segment) => {
+  const out = overFormattableSegments(markdown, (segment) => {
     let result = segment;
     for (const [half, full] of Object.entries(HALF_TO_FULL)) {
       const escaped = half.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -257,4 +280,5 @@ export function formatCjkPunctuation(markdown: string): string {
     }
     return result;
   });
+  return verifyIntegrity(markdown, out).ok ? out : markdown;
 }

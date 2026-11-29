@@ -6,7 +6,7 @@
 const WIN_DRIVE_PREFIX_RE = /^[a-zA-Z]:\//;
 
 export function toPosixSlashes(rawPath: string): string {
-  return String(rawPath || '').replace(/\\/g, '/');
+  return String(rawPath || '').normalize('NFC').replace(/\\/g, '/');
 }
 
 function stripTrailingSlash(posixPath: string): string {
@@ -35,7 +35,7 @@ export function formatShortPathTail(filePath: string, segments = 2): string {
 
 /**
  * Format `filePath` relative to `workspaceRoot` across both POSIX and Windows paths
- * (handling backslashes and case-insensitive Windows drive letters like `c:\` vs `C:\`).
+ * (handling backslashes, NFC normalization, and case-insensitive Windows drive letters).
  */
 export function formatWorkspaceRelativePath(filePath: string, workspaceRoot: string): string {
   const normFile = toPosixSlashes(filePath);
@@ -74,7 +74,8 @@ export function detectWindowsClient(userAgent?: string, platform?: string): bool
   const ua =
     userAgent ??
     (typeof navigator !== 'undefined' ? navigator.userAgent || '' : '');
-  return /win/i.test(p) || /\bwindows\b/i.test(ua);
+  // Use `^win` so POSIX `'darwin'` is never misclassified as Windows!
+  return /^win/i.test(p) || /\bwindows\b/i.test(ua);
 }
 
 export interface ShortcutLabels {

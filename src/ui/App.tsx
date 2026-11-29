@@ -5,6 +5,7 @@ import { applyDocumentTheme, type App } from '@modelcontextprotocol/ext-apps';
 import { joinFrontmatter, splitFrontmatter } from '../shared/frontmatter.js';
 import { optimizeCjkTypography } from '../shared/cjkTransform.js';
 import { isSameDisplayPath } from '../shared/displayPaths.js';
+import { assessWysiwygCompatibility } from '../shared/markdownCodec.js';
 import {
   DEFAULT_AMARK_SETTINGS,
   type AmarkSettings,
@@ -15,7 +16,11 @@ import {
   type SelectionInfo,
   type TransportKind,
 } from '../shared/protocol.js';
-import { AdaptiveEditorTransport } from './transport.js';
+import {
+  AdaptiveEditorTransport,
+  type SnapshotDeliveryMeta,
+  type SyncAckInfo,
+} from './transport.js';
 import { TopToolbar } from './components/TopToolbar.js';
 import { WorkspaceHome } from './components/WorkspaceHome.js';
 import { SettingsPanel } from './components/SettingsPanel.js';
@@ -46,10 +51,42 @@ export const AppRoot: React.FC<AppRootProps> = ({
   initialSnapshot = null,
   initialHostFile = null,
 }) => {
+  const resolveSafeModeForContent = (
+    preferred: EditorMode,
+    content: string
+  ): { effectiveMode: EditorMode; guardReason: string | null } => {
+    if (preferred !== 'wysiwyg') {
+      return { effectiveMode: 'source', guardReason: null };
+    }
+    const check = assessWysiwygCompatibility(content);
+    if (!check.safe) {
+      return {
+        effectiveMode: 'source',
+        guardReason: check.reason ?? '包含高级语法，已自动切换为源码模式保护原稿',
+      };
+    }
+    return { effectiveMode: 'wysiwyg', guardReason: null };
+  };
+
+  const initialModeEval = useMemo(
+    () =>
+      initialSnapshot?.hasActiveDocument
+        ? resolveSafeModeForContent(
+            initialSnapshot.settings?.defaultMode ?? 'wysiwyg',
+            initialSnapshot.content
+          )
+        : {
+            effectiveMode: initialSnapshot?.settings?.defaultMode ?? ('wysiwyg' as EditorMode),
+            guardReason: null,
+          },
+    [initialSnapshot]
+  );
+
   const [snapshot, setSnapshot] = useState<DocumentSnapshot | null>(initialSnapshot);
   const [localContent, setLocalContent] = useState<string>(initialSnapshot?.content ?? '');
-  const [mode, setMode] = useState<EditorMode>(
-    initialSnapshot?.settings?.defaultMode ?? 'wysiwyg'
+  const [mode, setMode] = useState<EditorMode>(initialModeEval.effectiveMode);
+  const [roundtripGuardNotice, setRoundtripGuardNotice] = useState<string | null>(
+    initialModeEval.guardReason
   );
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [systemDark, setSystemDark] = useState<boolean>(() =>
@@ -149,22 +186,77 @@ export const AppRoot: React.FC<AppRootProps> = ({
     [flushHostResourceWrite, mcpApp]
   );
 
-  const applyServerSnapshot = useCallback((next: DocumentSnapshot) => {
-    const rb = cjkRollbackRef.current;
-    if (rb && (!next.hasActiveDocument || next.docId !== rb.docId || next.content !== rb.afterContent)) {
-      setCjkRollback(null);
-    }
-    if (next.hasActiveDocument && next.docId && next.docId !== lastDocIdForModeRef.current) {
-      lastDocIdForModeRef.current = next.docId;
-      if (next.settings?.defaultMode) {
-        setMode(next.settings.defaultMode);
+  const applyServerSnapshot = useCallback(
+    (next: DocumentSnapshot, meta?: SnapshotDeliveryMeta) => {
+      if (next.deferredContent) {
+        void transportRef.current?.fetchStateViaRpc(next.filePath ?? undefined);
+        return;
       }
-    } else if (!next.hasActiveDocument) {
-      lastDocIdForModeRef.current = '';
+
+      const prevSnap = snapshotRef.current;
+      const isSameDoc = Boolean(
+        prevSnap && next.hasActiveDocument && prevSnap.docId === next.docId
+      );
+      const suppressContentOverwrite =
+        isSameDoc &&
+        (Boolean(meta?.isSelfEcho) ||
+          Boolean(transportRef.current?.hasUnsentSyncFor(next.docId)));
+
+      const rb = cjkRollbackRef.current;
+      if (
+        !suppressContentOverwrite &&
+        rb &&
+        (!next.hasActiveDocument || next.docId !== rb.docId || next.content !== rb.afterContent)
+      ) {
+        setCjkRollback(null);
+      }
+
+      if (next.hasActiveDocument && next.docId && next.docId !== lastDocIdForModeRef.current) {
+        lastDocIdForModeRef.current = next.docId;
+        const preferred = next.settings?.defaultMode ?? 'wysiwyg';
+        const evalRes = resolveSafeModeForContent(preferred, next.content);
+        setMode(evalRes.effectiveMode);
+        setRoundtripGuardNotice(evalRes.guardReason);
+      } else if (!next.hasActiveDocument) {
+        lastDocIdForModeRef.current = '';
+        setRoundtripGuardNotice(null);
+      }
+
+      setSnapshot(next);
+      if (!suppressContentOverwrite) {
+        localContentRef.current = next.content;
+        setLocalContent(next.content);
+      }
+      setErrorBanner(null);
+    },
+    []
+  );
+
+  const handleSyncAck = useCallback((ack: SyncAckInfo) => {
+    setSnapshot((prev) => {
+      if (!prev || !prev.hasActiveDocument) return prev;
+      if (ack.docId && prev.docId !== ack.docId) return prev;
+      return {
+        ...prev,
+        revision: ack.revision,
+        dirty: ack.dirty,
+      };
+    });
+  }, []);
+
+  const handleModeSwitch = useCallback((targetMode: EditorMode) => {
+    if (targetMode === 'wysiwyg') {
+      const check = assessWysiwygCompatibility(localContentRef.current);
+      if (!check.safe) {
+        setRoundtripGuardNotice(
+          `${check.reason ?? '当前文稿含特殊语法'}，为 100% 保护原稿不丢失结构，已保持在「源码」模式`
+        );
+        setMode('source');
+        return;
+      }
     }
-    setSnapshot(next);
-    setLocalContent(next.content);
-    setErrorBanner(null);
+    setRoundtripGuardNotice(null);
+    setMode(targetMode);
   }, []);
 
   // Track OS prefers-color-scheme in real time for "system" auto-follow mode
@@ -235,6 +327,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
       initialSnapshot?.sessionId,
       {
         onSnapshot: applyServerSnapshot,
+        onSyncAck: handleSyncAck,
         onTransportKind: setTransportKind,
         onError: setErrorBanner,
       }
@@ -255,10 +348,11 @@ export const AppRoot: React.FC<AppRootProps> = ({
       transport.destroy();
       transportRef.current = null;
     };
-  }, [
+    }, [
     mcpApp,
     bootConfig,
     applyServerSnapshot,
+    handleSyncAck,
     initialHostFile,
     openHostFileDescriptor,
     flushHostResourceWrite,
@@ -267,10 +361,14 @@ export const AppRoot: React.FC<AppRootProps> = ({
   const handleFullContentUpdate = useCallback(
     (nextContent: string) => {
       setCjkRollback(null);
+      localContentRef.current = nextContent;
       setLocalContent(nextContent);
       const cur = snapshotRef.current;
       if (!cur || !cur.hasActiveDocument || !cur.docId) return;
-      scheduleHostResourceWrite(cur.hostResourceUri, nextContent);
+      // Only write via host resource API when opaque `antigravity-file://` has no local disk `filePath` (prevents dual-writer race)
+      if (!cur.filePath) {
+        scheduleHostResourceWrite(cur.hostResourceUri, nextContent);
+      }
       transportRef.current?.scheduleSync({
         docId: cur.docId,
         content: nextContent,
@@ -293,8 +391,11 @@ export const AppRoot: React.FC<AppRootProps> = ({
         beforeContent: before,
         afterContent: after,
       });
+      localContentRef.current = after;
       setLocalContent(after);
-      scheduleHostResourceWrite(cur.hostResourceUri, after);
+      if (!cur.filePath) {
+        scheduleHostResourceWrite(cur.hostResourceUri, after);
+      }
       transportRef.current?.scheduleSync({
         docId: cur.docId,
         content: after,
@@ -318,8 +419,11 @@ export const AppRoot: React.FC<AppRootProps> = ({
       return;
     }
     setCjkRollback(null);
+    localContentRef.current = rb.beforeContent;
     setLocalContent(rb.beforeContent);
-    scheduleHostResourceWrite(cur.hostResourceUri, rb.beforeContent);
+    if (!cur.filePath) {
+      scheduleHostResourceWrite(cur.hostResourceUri, rb.beforeContent);
+    }
     transportRef.current?.scheduleSync({
       docId: cur.docId,
       content: rb.beforeContent,
@@ -390,14 +494,14 @@ export const AppRoot: React.FC<AppRootProps> = ({
       if (cur && cur.hasActiveDocument && cur.docId) {
         transportRef.current?.scheduleSync({
           docId: cur.docId,
-          content: localContent,
+          content: localContentRef.current,
           expectedRevision: cur.revision,
           selection: sel,
           nativeContextActive: caps.canContext,
         });
       }
     },
-    [caps.canContext, localContent]
+    [caps.canContext]
   );
 
   const handlePinSelection = useCallback(
@@ -594,7 +698,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
         canRollbackCjk={canRollbackCjk}
         settingsOpen={settingsOpen}
         onToggleSettings={() => setSettingsOpen((v) => !v)}
-        onModeChange={setMode}
+        onModeChange={handleModeSwitch}
         onOptimizeCjk={handleOptimizeCjk}
         onRollbackCjk={handleRollbackCjk}
         onBackToWorkspace={handleBackToWorkspace}
@@ -602,6 +706,19 @@ export const AppRoot: React.FC<AppRootProps> = ({
       />
 
       {errorBanner && <div className="vmark-alert-warn">⚠️ {errorBanner}</div>}
+      {roundtripGuardNotice && (
+        <div className="vmark-guard-banner">
+          <span>🛡️ 源码护栏：{roundtripGuardNotice}</span>
+          <button
+            type="button"
+            className="vmark-btn"
+            style={{ height: 20, fontSize: 10.5, padding: '0 6px' }}
+            onClick={() => setRoundtripGuardNotice(null)}
+          >
+            知道了
+          </button>
+        </div>
+      )}
       {!caps.canMessage && snapshot.pendingGlobalHandoff && (
         <div className="vmark-global-handoff-banner">
           <div style={{ minWidth: 0 }}>
@@ -623,9 +740,47 @@ export const AppRoot: React.FC<AppRootProps> = ({
           </button>
         </div>
       )}
-      {snapshot.externalModified && (
-        <div className="vmark-alert-warn">
-          ⚠️ 磁盘原文件已被外部修改，当前保留你的编辑缓冲区。
+      {(snapshot.diskConflict || snapshot.externalModified) && (
+        <div className="vmark-conflict-banner">
+          <div className="vmark-conflict-text">
+            <strong>⚠️ 外部文件变更冲突保护（已暂停自动覆盖）：</strong>
+            <span>
+              {snapshot.diskConflict?.message ??
+                '磁盘上的原文件已被外部工具修改，同时编辑器内有未保存修改。请选择处理方式：'}
+            </span>
+          </div>
+          <div className="vmark-conflict-actions">
+            <button
+              type="button"
+              className="vmark-btn vmark-btn-primary"
+              onClick={() =>
+                void transportRef.current?.resolveDiskConflict(snapshot.docId, 'keep_local')
+              }
+            >
+              保留编辑器版本
+            </button>
+            <button
+              type="button"
+              className="vmark-btn"
+              onClick={() =>
+                void transportRef.current?.resolveDiskConflict(snapshot.docId, 'load_disk')
+              }
+            >
+              加载磁盘新版
+            </button>
+            <button
+              type="button"
+              className="vmark-btn"
+              onClick={() =>
+                void transportRef.current?.saveCopy(
+                  snapshot.docId,
+                  `${snapshot.title.replace(/\.[^.]+$/, '')}-冲突备份.md`
+                )
+              }
+            >
+              另存副本
+            </button>
+          </div>
         </div>
       )}
 
@@ -646,6 +801,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
         {mode === 'wysiwyg' ? (
           <WysiwygCanvas
             docId={snapshot.docId}
+            fullMarkdown={localContent}
             bodyMarkdown={fmSplit.body}
             cjkVisualSpacing={activeSettings.cjkVisualSpacing}
             onBodyChange={handleBodyChange}

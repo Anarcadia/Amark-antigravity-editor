@@ -5,6 +5,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export interface PlatformPathEnv {
   isWin32?: boolean;
+  isCaseInsensitive?: boolean;
+  useRealpath?: boolean;
   pathMod?: typeof path.posix | typeof path.win32;
   tmpDir?: string;
 }
@@ -12,35 +14,86 @@ export interface PlatformPathEnv {
 const WIN_RESERVED_CHARS_RE = /[<>:"/\\|?*\x00-\x1f]/;
 const WIN_RESERVED_DEVICE_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
 
+export const EDITABLE_EXT_RE = /\.(md|markdown|mdx|txt)$/i;
+
 /**
- * Resolve a filesystem path and canonicalize Windows drive letters to uppercase (`c:\foo` -> `C:\foo`).
+ * Resolve symlinks and on-disk casing for the deepest existing ancestor when running on real host FS.
+ * Prevents symlink sandbox escapes and duplicate `docId`s on macOS APFS / Windows NTFS.
+ */
+function resolveWithRealpathFallback(resolvedPath: string): string {
+  try {
+    return fs.realpathSync.native(resolvedPath);
+  } catch {
+    const tailSegments: string[] = [];
+    let cur = resolvedPath;
+    for (let depth = 0; depth < 32; depth++) {
+      const parent = path.dirname(cur);
+      if (parent === cur) break;
+      tailSegments.unshift(path.basename(cur));
+      cur = parent;
+      try {
+        const realBase = fs.realpathSync.native(cur);
+        return path.join(realBase, ...tailSegments);
+      } catch {
+        // continue climbing to deepest existing ancestor
+      }
+    }
+    return resolvedPath;
+  }
+}
+
+/**
+ * Resolve a filesystem path, apply Unicode NFC normalization (for macOS NFD CJK/Kana filenames),
+ * and canonicalize Windows drive letters (`c:\` -> `C:\`), preserving user-visible symlink names
+ * (e.g. `/Users/.../Wiki` or `/var/folders/...` rather than `/private/var/...`).
  */
 export function normalizeCanonicalPath(rawPath: string, env: PlatformPathEnv = {}): string {
   const isWin32 = env.isWin32 ?? process.platform === 'win32';
   const pathMod = env.pathMod ?? (isWin32 ? path.win32 : path);
-  const resolved = pathMod.resolve(rawPath);
+  const nfcInput = String(rawPath || '').normalize('NFC');
+  const resolved = pathMod.resolve(nfcInput);
+
   if (isWin32 && /^[a-z]:\\/.test(resolved)) {
     return resolved[0].toUpperCase() + resolved.slice(1);
   }
   return resolved;
 }
 
+function resolvePhysicalPathForSecurity(rawPath: string, env: PlatformPathEnv = {}): string {
+  const isWin32 = env.isWin32 ?? process.platform === 'win32';
+  const hasSyntheticPathMod = env.pathMod !== undefined;
+  const canonical = normalizeCanonicalPath(rawPath, env);
+  const shouldUseRealpath =
+    env.useRealpath ?? (!hasSyntheticPathMod && isWin32 === (process.platform === 'win32'));
+  if (!shouldUseRealpath) {
+    return canonical;
+  }
+  const real = resolveWithRealpathFallback(canonical).normalize('NFC');
+  if (isWin32 && /^[a-z]:\\/.test(real)) {
+    return real[0].toUpperCase() + real.slice(1);
+  }
+  return real;
+}
+
 /**
- * Produce a comparison key that is case-insensitive on Windows and case-preserving on POSIX.
+ * Produce a physical comparison key (resolves symlinks + case-insensitive on Windows & macOS APFS).
  */
 export function pathComparisonKey(rawPath: string, env: PlatformPathEnv = {}): string {
   const isWin32 = env.isWin32 ?? process.platform === 'win32';
-  const canonical = normalizeCanonicalPath(rawPath, env);
-  return isWin32 ? canonical.toLowerCase() : canonical;
+  const isCaseInsensitive =
+    env.isCaseInsensitive ?? (isWin32 || (!env.pathMod && process.platform === 'darwin'));
+  const physical = resolvePhysicalPathForSecurity(rawPath, env);
+  return isCaseInsensitive ? physical.toLowerCase() : physical;
 }
 
 export function isSameFsPath(a: string, b: string, env: PlatformPathEnv = {}): boolean {
+  if (!a || !b) return false;
   return pathComparisonKey(a, env) === pathComparisonKey(b, env);
 }
 
 /**
  * True iff `candidate` is `rootDir` itself or a strict descendant inside `rootDir`
- * across both POSIX (`/Users/...`) and Windows (`C:\...`, case-insensitive drive/folder names, cross-drive safe).
+ * across both POSIX (`/Users/...`) and Windows (`C:\...`, symlink-safe, case-insensitive, cross-drive safe).
  */
 export function isWithinRootPlatform(
   candidate: string,
@@ -48,20 +101,21 @@ export function isWithinRootPlatform(
   env: PlatformPathEnv = {}
 ): boolean {
   const isWin32 = env.isWin32 ?? process.platform === 'win32';
+  const isCaseInsensitive =
+    env.isCaseInsensitive ?? (isWin32 || (!env.pathMod && process.platform === 'darwin'));
   const pathMod = env.pathMod ?? (isWin32 ? path.win32 : path);
-  const candNorm = isWin32
-    ? normalizeCanonicalPath(candidate, { isWin32, pathMod }).toLowerCase()
-    : normalizeCanonicalPath(candidate, { isWin32, pathMod });
-  const rootNorm = isWin32
-    ? normalizeCanonicalPath(rootDir, { isWin32, pathMod }).toLowerCase()
-    : normalizeCanonicalPath(rootDir, { isWin32, pathMod });
+
+  const rawCand = resolvePhysicalPathForSecurity(candidate, env);
+  const rawRoot = resolvePhysicalPathForSecurity(rootDir, env);
+  const candNorm = isCaseInsensitive ? rawCand.toLowerCase() : rawCand;
+  const rootNorm = isCaseInsensitive ? rawRoot.toLowerCase() : rawRoot;
 
   const rel = pathMod.relative(rootNorm, candNorm);
   return rel === '' || (!rel.startsWith('..') && !pathMod.isAbsolute(rel));
 }
 
 /**
- * Reject filesystem roots (`/` on POSIX, `C:\` / `\\server\share\` on Windows), OS temp dirs,
+ * Reject filesystem roots (`/` on POSIX, `C:\` / `\\server\share\` on Windows), exact OS temp root,
  * `.gemini` plugin/config internals, and `node_modules`.
  */
 export function isInternalPluginOrHiddenDirPlatform(
@@ -70,12 +124,12 @@ export function isInternalPluginOrHiddenDirPlatform(
 ): boolean {
   const isWin32 = env.isWin32 ?? process.platform === 'win32';
   const pathMod = env.pathMod ?? (isWin32 ? path.win32 : path);
-  const resolved = normalizeCanonicalPath(dirPath, { isWin32, pathMod });
+  const resolved = normalizeCanonicalPath(dirPath, env);
   const parsed = pathMod.parse(resolved);
   if (parsed.root === resolved) return true;
 
   const tmpDir = env.tmpDir ?? os.tmpdir();
-  if (tmpDir && isSameFsPath(resolved, tmpDir, { isWin32, pathMod })) {
+  if (tmpDir && isSameFsPath(resolved, tmpDir, env)) {
     return true;
   }
 
@@ -83,6 +137,31 @@ export function isInternalPluginOrHiddenDirPlatform(
   if (slashLower.includes('/.gemini/') || slashLower.endsWith('/.gemini')) return true;
   if (slashLower.includes('/node_modules/') || slashLower.endsWith('/node_modules')) return true;
   return false;
+}
+
+/**
+ * Enforce that Amark only opens/edits Markdown & plain-text prose documents,
+ * blocking arbitrary dotfiles, credentials, shell rc files, or binaries.
+ */
+export function assertEditableDocumentPath(filePath: string, env: PlatformPathEnv = {}): void {
+  if (filePath.startsWith('antigravity-file://')) return;
+  const isWin32 = env.isWin32 ?? process.platform === 'win32';
+  const pathMod = env.pathMod ?? (isWin32 ? path.win32 : path);
+  const base = pathMod.basename(filePath);
+  if (base.startsWith('.')) {
+    throw new Error(`出于安全保护，禁止在编辑器中打开隐藏配置文件：${base}`);
+  }
+  if (!EDITABLE_EXT_RE.test(base)) {
+    throw new Error(`仅支持打开 Markdown 或纯文本文档（.md / .markdown / .mdx / .txt）：${base}`);
+  }
+  const slashLower = filePath.replace(/\\/g, '/').toLowerCase();
+  if (
+    slashLower.includes('/.ssh/') ||
+    slashLower.includes('/.gnupg/') ||
+    slashLower.includes('/.aws/')
+  ) {
+    throw new Error('禁止访问系统敏感凭证目录');
+  }
 }
 
 /**
@@ -101,7 +180,7 @@ export function parseHostFileUri(
 }
 
 export function toPortableFileUrl(absPath: string): string {
-  return pathToFileURL(path.resolve(absPath)).href;
+  return pathToFileURL(normalizeCanonicalPath(absPath)).href;
 }
 
 /**
@@ -122,11 +201,23 @@ export function getPortableFilenameError(fileName: string): string | null {
 }
 
 /**
+ * Detect dominant EOL convention (`\r\n` vs `\n`) of raw file content, and normalize output back to it.
+ */
+export function detectEol(raw: string): '\r\n' | '\n' {
+  return raw.includes('\r\n') ? '\r\n' : '\n';
+}
+
+export function applyEol(content: string, eol: '\r\n' | '\n'): string {
+  const lf = content.replace(/\r\n/g, '\n');
+  return eol === '\r\n' ? lf.replace(/\n/g, '\r\n') : lf;
+}
+
+/**
  * Atomic file write with Windows NTFS `EPERM` / `EACCES` rename lock fallback.
  */
 export function atomicWriteFileSyncCrossPlatform(target: string, data: string): void {
   fs.mkdirSync(path.dirname(target), { recursive: true });
-  const tmp = `${target}.${process.pid}.${Date.now()}.tmp`;
+  const tmp = `${target}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
   fs.writeFileSync(tmp, data, 'utf8');
   try {
     fs.renameSync(tmp, target);

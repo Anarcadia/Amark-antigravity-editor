@@ -6,10 +6,11 @@ import { z } from 'zod';
 import type { DocumentStore } from './documentStore.js';
 import type { WsBridgeServer } from './wsBridge.js';
 import type { BootConfig, DocumentSnapshot, SelectionInfo } from '../shared/protocol.js';
+import { AMARK_VERSION } from '../shared/version.js';
 
 export const APP_URI = 'ui://amark/app.html';
 export const APP_MIME_TYPE = 'text/html;profile=mcp-app';
-export const AMARK_VERSION = '0.3.0-beta.3';
+export { AMARK_VERSION };
 
 const MAX_INLINE_SNAPSHOT_CHARS = 200_000;
 
@@ -427,6 +428,7 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
       description: 'Internal app-only tool to sync UI edits & selection to server state with auto-save.',
       inputSchema: {
         sessionId: z.string().optional(),
+        clientId: z.string().optional(),
         docId: z.string(),
         content: z.string(),
         expectedRevision: z.string().optional(),
@@ -439,6 +441,7 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
       const sid = store.markSessionActive(extractSessionId(extra, args.sessionId));
       const res = store.syncFromUi({
         sessionId: sid,
+        clientId: args.clientId,
         docId: args.docId,
         content: args.content,
         expectedRevision: args.expectedRevision,
@@ -450,7 +453,9 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
         structuredContent: {
           accepted: res.accepted,
           conflict: res.conflict,
-          snapshot: res.conflict ? res.snapshot : buildCompactStructuredSnapshot(res.snapshot),
+          revision: res.snapshot.revision,
+          dirty: res.snapshot.dirty,
+          snapshot: res.conflict ? res.snapshot : undefined,
         },
       };
     }
@@ -569,22 +574,32 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
   server.registerTool(
     'amark_app_review',
     {
-      title: 'App Review Proposal',
-      description: 'Internal app-only tool to accept or reject a pending AI diff proposal.',
+      title: 'App Review Proposal & Disk Conflict',
+      description: 'Internal app-only tool to accept/reject a pending AI diff proposal or resolve an external disk conflict.',
       inputSchema: {
         sessionId: z.string().optional(),
         docId: z.string(),
-        decision: z.enum(['accept', 'reject']),
+        decision: z.enum(['accept', 'reject', 'keep_local', 'load_disk']),
       },
       _meta: APP_ONLY_META,
     },
     async (args, extra) => {
-      const sid = store.markSessionActive(extractSessionId(extra, args.sessionId));
-      const snapshot = store.resolveProposal(args.docId, args.decision, sid);
-      return {
-        content: [{ type: 'text', text: `${args.decision}:${snapshot.revision}` }],
-        structuredContent: snapshot as unknown as Record<string, unknown>,
-      };
+      try {
+        const sid = store.markSessionActive(extractSessionId(extra, args.sessionId));
+        const snapshot =
+          args.decision === 'keep_local' || args.decision === 'load_disk'
+            ? store.resolveDiskConflict(args.docId, args.decision, sid)
+            : store.resolveProposal(args.docId, args.decision, sid);
+        return {
+          content: [{ type: 'text', text: `${args.decision}:${snapshot.revision}` }],
+          structuredContent: snapshot as unknown as Record<string, unknown>,
+        };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: err instanceof Error ? err.message : String(err) }],
+        };
+      }
     }
   );
 
@@ -626,7 +641,8 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
       }
       return {
         content: [{ type: 'text', text: `pins:${snapshot.pinnedQuotes.length}` }],
-        structuredContent: buildCompactStructuredSnapshot(snapshot),
+        // App-only tools return full snapshot (never strip `content` to '' on >200K char novels!)
+        structuredContent: snapshot as unknown as Record<string, unknown>,
       };
     }
   );
@@ -659,7 +675,7 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
       const snapshot = store.updateSettings(patch, sid);
       return {
         content: [{ type: 'text', text: 'settings:updated' }],
-        structuredContent: buildCompactStructuredSnapshot(snapshot),
+        structuredContent: snapshot as unknown as Record<string, unknown>,
       };
     }
   );
@@ -687,7 +703,7 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
       });
       return {
         content: [{ type: 'text', text: snapshot.title }],
-        structuredContent: buildCompactStructuredSnapshot(snapshot),
+        structuredContent: snapshot as unknown as Record<string, unknown>,
       };
     }
   );
@@ -717,7 +733,7 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
           : store.clearGlobalHandoff(sid);
       return {
         content: [{ type: 'text', text: `handoff:${args.action}` }],
-        structuredContent: buildCompactStructuredSnapshot(snapshot),
+        structuredContent: snapshot as unknown as Record<string, unknown>,
       };
     }
   );

@@ -2,6 +2,7 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { App, applyDocumentTheme } from '@modelcontextprotocol/ext-apps';
 import type { BootConfig, DocumentSnapshot, HostFileDescriptor } from '../shared/protocol.js';
+import { AMARK_VERSION } from '../shared/version.js';
 import { AppRoot } from './App.js';
 import './styles.css';
 
@@ -30,7 +31,7 @@ function extractHostFile(obj: unknown): HostFileDescriptor | null {
 }
 
 async function bootstrap(): Promise<void> {
-  const mcpApp = new App({ name: 'Amark', version: '0.3.0-beta.2' }, {});
+  const mcpApp = new App({ name: 'Amark', version: AMARK_VERSION }, {});
 
   let initialSnapshot: DocumentSnapshot | null = null;
   let initialHostFile: HostFileDescriptor | null = null;

@@ -4,12 +4,61 @@ import remarkGfm from 'remark-gfm';
 import remarkRehype from 'remark-rehype';
 import rehypeStringify from 'rehype-stringify';
 import TurndownService from 'turndown';
-import { tables } from '@joplin/turndown-plugin-gfm';
 import { joinFrontmatter, splitFrontmatter } from './frontmatter.js';
+import { findProtectedRegions } from './vmarkCjk/cjkFormatter/markdownParser.js';
+import { verifyIntegrity } from './vmarkCjk/cjkFormatter/integrity.js';
+
+interface MdastNode {
+  type: string;
+  value?: string;
+  children?: MdastNode[];
+}
+
+/**
+ * Convert single `\n` line breaks inside Markdown paragraphs into mdast `break` (`<br>`) nodes
+ * so TipTap/HTML DOM whitespace collapsing never merges light-novel or prose single line breaks into spaces.
+ */
+function remarkPreserveParagraphLineBreaks() {
+  return (tree: MdastNode) => {
+    const walk = (node: MdastNode, inTableCell = false) => {
+      const nextInTable =
+        inTableCell || node.type === 'tableCell' || node.type === 'tableRow' || node.type === 'table';
+      if (!node.children) return;
+
+      if (node.type === 'paragraph' && !nextInTable) {
+        const expanded: MdastNode[] = [];
+        for (const child of node.children) {
+          if (child.type === 'text' && typeof child.value === 'string' && child.value.includes('\n')) {
+            const lines = child.value.split('\n');
+            lines.forEach((seg, idx) => {
+              if (seg.length > 0) {
+                expanded.push({ type: 'text', value: seg });
+              }
+              if (idx < lines.length - 1) {
+                expanded.push({ type: 'break' });
+              }
+            });
+          } else {
+            walk(child, nextInTable);
+            expanded.push(child);
+          }
+        }
+        node.children = expanded;
+        return;
+      }
+
+      for (const child of node.children) {
+        walk(child, nextInTable);
+      }
+    };
+    walk(tree, false);
+  };
+}
 
 const mdToHtmlProcessor = unified()
   .use(remarkParse)
   .use(remarkGfm)
+  .use(remarkPreserveParagraphLineBreaks)
   .use(remarkRehype, { allowDangerousHtml: true })
   .use(rehypeStringify, { allowDangerousHtml: true });
 
@@ -18,8 +67,9 @@ const mdToHtmlProcessor = unified()
  * Converts remark-gfm task list items into Tiptap `<ul data-type="taskList">` / `<li data-type="taskItem">`.
  */
 export function markdownBodyToHtml(markdownBody: string): string {
-  if (!markdownBody.trim()) return '<p></p>';
-  let html = String(mdToHtmlProcessor.processSync(markdownBody));
+  const normalized = markdownBody.replace(/\r\n/g, '\n');
+  if (!normalized.trim()) return '<p></p>';
+  let html = String(mdToHtmlProcessor.processSync(normalized));
 
   // Transform remark-gfm task lists into Tiptap TaskList/TaskItem structure
   html = html.replace(
@@ -37,6 +87,78 @@ export function markdownBodyToHtml(markdownBody: string): string {
   return html;
 }
 
+/**
+ * Surgical Markdown text escaping that preserves `snake_case` identifiers and `[[Obsidian wiki links]]`
+ * while still escaping genuine CommonMark structural triggers in plain text.
+ */
+function surgicalMarkdownEscape(text: string): string {
+  return (
+    text
+      .replace(/\\/g, '\\\\')
+      .replace(/`/g, '\\`')
+      // Escape `*` so literal asterisks in prose don't trigger accidental emphasis
+      .replace(/\*/g, '\\*')
+      // Only escape `_` when NOT flanked on both sides by word chars (`snake_case` stays clean!)
+      .replace(/(?<![A-Za-z0-9\u4e00-\u9fff])_|_(?![A-Za-z0-9\u4e00-\u9fff])/gu, '\\_')
+      // Line-leading block syntax triggers
+      .replace(/^(\s*)(#{1,6})(?=\s)/gm, '$1\\$2')
+      .replace(/^(\s*)>/gm, '$1\\>')
+      .replace(/^(\s*)([-+])(?=\s)/gm, '$1\\$2')
+      .replace(/^(\s*)(\d+)\.(?=\s)/gm, '$1$2\\.')
+      // Preserve `[[wiki]]` and `![[embed]]`; only escape `](` in plain text so non-links don't turn into links
+      .replace(/\](?=\()/g, '\\]')
+  );
+}
+
+function isInsideTableCell(node: Node | null): boolean {
+  let cur: Node | null = node?.parentNode ?? null;
+  while (cur) {
+    if (cur.nodeName === 'TD' || cur.nodeName === 'TH') return true;
+    cur = cur.parentNode;
+  }
+  return false;
+}
+
+function extractCellAlign(cell: Element): 'left' | 'center' | 'right' | null {
+  const alignAttr = cell.getAttribute('align')?.toLowerCase();
+  if (alignAttr === 'left' || alignAttr === 'center' || alignAttr === 'right') {
+    return alignAttr;
+  }
+  const styleAttr = cell.getAttribute('style') ?? '';
+  const m = /text-align\s*:\s*(left|center|right)/i.exec(styleAttr);
+  if (m) {
+    return m[1].toLowerCase() as 'left' | 'center' | 'right';
+  }
+  return null;
+}
+
+function serializeCellChildren(td: TurndownService, cell: Element): string {
+  // TipTap wraps cell contents in one or more `<p>` blocks; unwrap them cleanly without `\n\n` bloat
+  const childElements = Array.from(cell.childNodes);
+  const hasOnlyParagraphs =
+    childElements.length > 0 &&
+    childElements.every(
+      (n) =>
+        n.nodeName === 'P' ||
+        (n.nodeType === 3 && !(n.nodeValue ?? '').trim())
+    );
+
+  let raw: string;
+  if (hasOnlyParagraphs) {
+    const parts = childElements
+      .filter((n) => n.nodeName === 'P')
+      .map((p) => td.turndown((p as Element).innerHTML).trim());
+    raw = parts.join('<br>');
+  } else {
+    raw = td.turndown((cell as HTMLElement).innerHTML ?? '').trim();
+  }
+
+  return raw
+    .replace(/\r?\n+/g, '<br>')
+    .replace(/(?<!\\)\|/g, '\\|')
+    .trim();
+}
+
 let turndownSingleton: TurndownService | null = null;
 
 function getTurndown(): TurndownService {
@@ -50,9 +172,33 @@ function getTurndown(): TurndownService {
     emDelimiter: '*',
     strongDelimiter: '**',
     linkStyle: 'inlined',
+    br: '\n',
   });
 
-  td.use(tables);
+  td.escape = surgicalMarkdownEscape;
+
+  // Soft / hard `<br>`: keep `<br>` inside table cells, emit clean `\n` in normal prose
+  td.addRule('cleanLineBreak', {
+    filter: 'br',
+    replacement: (_content, node) => (isInsideTableCell(node) ? '<br>' : '\n'),
+  });
+
+  // Lossless Markdown image serialization (`![alt](src "title")`)
+  td.addRule('markdownImage', {
+    filter: 'img',
+    replacement: (_content, node) => {
+      const el = node as Element;
+      const src = el.getAttribute('src') ?? '';
+      if (!src) return '';
+      const alt = (el.getAttribute('alt') ?? '').replace(/\]/g, '\\]');
+      const title = el.getAttribute('title');
+      if (title && title.trim()) {
+        const escapedTitle = title.replace(/"/g, '\\"');
+        return `![${alt}](${src} "${escapedTitle}")`;
+      }
+      return `![${alt}](${src})`;
+    },
+  });
 
   td.addRule('strikethrough', {
     filter: ['del', 's'],
@@ -70,7 +216,7 @@ function getTurndown(): TurndownService {
     filter: (node) =>
       node.nodeName === 'LI' &&
       ((node as Element).getAttribute?.('data-type') === 'taskItem' ||
-        (node as Element).querySelector?.('input[type="checkbox"]') !== null),
+        Boolean((node as Element).querySelector?.('input[type="checkbox"]'))),
     replacement: (content, node) => {
       const el = node as Element;
       const dataChecked = el.getAttribute?.('data-checked');
@@ -87,13 +233,75 @@ function getTurndown(): TurndownService {
     },
   });
 
-  // Unwrap Tiptap table colgroup / clean trailing whitespace inside cells
   td.addRule('tiptapParagraphInLi', {
     filter: (node) =>
       node.nodeName === 'P' &&
       node.parentNode !== null &&
       node.parentNode.nodeName === 'LI',
-    replacement: (content) => content.trim(),
+    replacement: (content, node) => {
+      const el = node as Element;
+      const hasNextBlock = Boolean(el.nextElementSibling);
+      return hasNextBlock ? `${content.trim()}\n\n` : content.trim();
+    },
+  });
+
+  // Deterministic GFM Table serializer supporting BOTH `<thead><tr><th>` (remark) AND `<tbody><tr><th><p>` (TipTap)
+  td.addRule('deterministicGfmTable', {
+    filter: 'table',
+    replacement: (_content, node) => {
+      const tableEl = node as Element;
+      const rows = Array.from(tableEl.querySelectorAll('tr')).filter(
+        (tr) => tr.closest('table') === tableEl
+      );
+      if (rows.length === 0) return '';
+
+      const matrix: string[][] = [];
+      const alignments: Array<'left' | 'center' | 'right' | null> = [];
+      let colCount = 0;
+
+      rows.forEach((tr, rowIdx) => {
+        const cells = Array.from(tr.children).filter(
+          (c) => c.nodeName === 'TH' || c.nodeName === 'TD'
+        );
+        colCount = Math.max(colCount, cells.length);
+        const rowValues = cells.map((cell, colIdx) => {
+          if (rowIdx === 0) {
+            alignments[colIdx] = extractCellAlign(cell);
+          }
+          return serializeCellChildren(td, cell);
+        });
+        matrix.push(rowValues);
+      });
+
+      if (colCount === 0) return '';
+
+      const padRow = (r: string[]): string[] => {
+        const copy = [...r];
+        while (copy.length < colCount) copy.push('');
+        return copy;
+      };
+
+      const headerRow = padRow(matrix[0]);
+      const sepRow = Array.from({ length: colCount }, (_, idx) => {
+        const align = alignments[idx];
+        if (align === 'center') return ':---:';
+        if (align === 'right') return '---:';
+        if (align === 'left') return ':---';
+        return '---';
+      });
+
+      const lines: string[] = [
+        `| ${headerRow.join(' | ')} |`,
+        `| ${sepRow.join(' | ')} |`,
+      ];
+
+      for (let i = 1; i < matrix.length; i++) {
+        const bodyRow = padRow(matrix[i]);
+        lines.push(`| ${bodyRow.join(' | ')} |`);
+      }
+
+      return `\n\n${lines.join('\n')}\n\n`;
+    },
   });
 
   turndownSingleton = td;
@@ -113,10 +321,145 @@ export function htmlToMarkdownBody(html: string): string {
 }
 
 /**
- * Full-document helper preserving YAML frontmatter while replacing body via HTML.
+ * Full-document helper preserving YAML frontmatter & file EOL while replacing body via HTML.
  */
 export function replaceBodyFromHtml(originalMarkdown: string, html: string): string {
   const split = splitFrontmatter(originalMarkdown);
+  const hadLeadingBlankLine = split.frontmatter !== null && /^\r?\n/.test(split.body);
   const nextBody = htmlToMarkdownBody(html);
-  return joinFrontmatter(split.frontmatter, nextBody, split.eol, split.bom);
+  const bodyWithSpacing =
+    hadLeadingBlankLine && nextBody.length > 0 ? `\n${nextBody}` : nextBody;
+  return joinFrontmatter(split.frontmatter, bodyWithSpacing, split.eol, split.bom);
+}
+
+export interface WysiwygSafetyReport {
+  safe: boolean;
+  reason?: string;
+}
+
+/**
+ * Roundtrip Guard: detect advanced Markdown constructs (footnotes, raw HTML blocks/tags,
+ * display math, reference-style link definitions, or content-skeleton drift) before WYSIWYG mount
+ * so complex technical documents automatically fall back to lossless Source mode.
+ */
+export function assessWysiwygCompatibility(rawMarkdown: string): WysiwygSafetyReport {
+  const { body } = splitFrontmatter(rawMarkdown);
+  const lfBody = body.replace(/\r\n/g, '\n');
+  if (!lfBody.trim()) return { safe: true };
+
+  const regions = findProtectedRegions(lfBody);
+  for (const r of regions) {
+    if (r.type === 'footnote_ref' || r.type === 'footnote_def') {
+      return { safe: false, reason: '包含 Markdown 脚注语法（[^...]）' };
+    }
+    if (r.type === 'math_block' || r.type === 'math_inline') {
+      return { safe: false, reason: '包含 LaTeX 数学公式块' };
+    }
+    if (r.type === 'html_tag') {
+      const snippet = lfBody.slice(r.start, r.end).trim();
+      if (!/^<br\s*\/?>$/i.test(snippet)) {
+        return { safe: false, reason: '包含内联原生 HTML 标签或注释' };
+      }
+    }
+  }
+
+  // Check reference-style link definitions `^[id]: url` outside fenced code
+  const nonCodeText = lfBody.replace(/```[\s\S]*?```|~~~[\s\S]*?~~~/g, '');
+  if (/^\s*\[[^\^\]\r\n]+\]:\s+\S+/m.test(nonCodeText)) {
+    return { safe: false, reason: '包含引用式链接定义（[ref]: url）' };
+  }
+
+  // Structural, content-skeleton & word-boundary roundtrip verification
+  try {
+    const roundtripped = htmlToMarkdownBody(markdownBodyToHtml(lfBody));
+    const integrity = verifyIntegrity(lfBody, roundtripped);
+    if (!integrity.ok) {
+      return { safe: false, reason: '包含复杂嵌套结构，所见即所得往返会改变原稿骨架' };
+    }
+    const toWordTokens = (s: string): string =>
+      s
+        .normalize('NFKC')
+        .replace(/[\p{P}\p{S}]+/gu, ' ')
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean)
+        .join(' ');
+    if (toWordTokens(lfBody) !== toWordTokens(roundtripped)) {
+      return { safe: false, reason: '包含多段缩进列表或特殊空白结构，已启用源码保护防止粘连' };
+    }
+  } catch {
+    return { safe: false, reason: '富文本解析异常，已启用源码保护' };
+  }
+
+  return { safe: true };
+}
+
+/**
+ * Map a plain-text selection inside `WysiwygCanvas` back to accurate 1-based line numbers
+ * in the real `.md` document (accounting for YAML frontmatter lines, blank lines, and Markdown markers).
+ */
+export function computeMarkdownSelectionLines(
+  fullMarkdown: string,
+  selectedText: string,
+  approxProgressRatio = 0
+): { fromLine: number; toLine: number } {
+  const lf = fullMarkdown.replace(/\r\n/g, '\n');
+  const trimmedSel = selectedText.trim();
+  if (!trimmedSel) return { fromLine: 1, toLine: 1 };
+
+  const countLinesUpTo = (offset: number): number => {
+    let lines = 1;
+    for (let i = 0; i < offset && i < lf.length; i++) {
+      if (lf.charCodeAt(i) === 10) lines += 1;
+    }
+    return lines;
+  };
+
+  // 1. Try exact substring match closest to `approxProgressRatio * lf.length`
+  const targetOffset = Math.floor(Math.max(0, Math.min(1, approxProgressRatio)) * lf.length);
+  let bestIdx = -1;
+  let bestDist = Infinity;
+  let searchPos = 0;
+  while (searchPos <= lf.length) {
+    const idx = lf.indexOf(trimmedSel, searchPos);
+    if (idx === -1) break;
+    const dist = Math.abs(idx - targetOffset);
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestIdx = idx;
+    }
+    searchPos = idx + Math.max(1, trimmedSel.length);
+  }
+
+  if (bestIdx !== -1) {
+    const fromLine = countLinesUpTo(bestIdx);
+    const toLine = countLinesUpTo(bestIdx + trimmedSel.length);
+    return { fromLine, toLine };
+  }
+
+  // 2. If Markdown inline formatting (`**bold**`, `*em*`) split the substring, anchor by first & last line fragments
+  const selLines = trimmedSel.split('\n').map((l) => l.trim()).filter(Boolean);
+  const firstFrag = (selLines[0] ?? trimmedSel).slice(0, 18);
+  const lastFrag = (selLines[selLines.length - 1] ?? trimmedSel).slice(-18);
+
+  const firstIdx = firstFrag ? lf.indexOf(firstFrag, Math.max(0, targetOffset - 1200)) : -1;
+  const resolvedFirst = firstIdx !== -1 ? firstIdx : firstFrag ? lf.indexOf(firstFrag) : -1;
+  if (resolvedFirst !== -1) {
+    const fromLine = countLinesUpTo(resolvedFirst);
+    const endSearchStart = resolvedFirst + firstFrag.length;
+    const lastIdx = lastFrag ? lf.indexOf(lastFrag, endSearchStart) : -1;
+    const toLine =
+      lastIdx !== -1 && lastIdx - resolvedFirst < trimmedSel.length * 3 + 200
+        ? countLinesUpTo(lastIdx + lastFrag.length)
+        : fromLine + Math.max(0, selLines.length - 1);
+    return { fromLine, toLine };
+  }
+
+  // 3. Proportional fallback (including frontmatter lines)
+  const totalLines = countLinesUpTo(lf.length);
+  const approxFrom = Math.max(1, Math.min(totalLines, Math.round(approxProgressRatio * totalLines) || 1));
+  return {
+    fromLine: approxFrom,
+    toLine: Math.min(totalLines, approxFrom + Math.max(0, selLines.length - 1)),
+  };
 }

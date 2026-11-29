@@ -1584,3 +1584,54 @@ body,
   color: var(--text-tertiary);
   font-family: var(--font-mono);
 }
+
+.vmark-inline-img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+  margin: 6px 0;
+  border: 1px solid var(--border-secondary);
+}
+
+.vmark-guard-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  background: rgba(56, 107, 75, 0.08);
+  border-bottom: 1px solid rgba(56, 107, 75, 0.22);
+}
+
+[data-theme="dark"] .vmark-guard-banner {
+  background: rgba(115, 205, 148, 0.1);
+  border-bottom-color: rgba(115, 205, 148, 0.24);
+}
+
+.vmark-conflict-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  font-size: 11.5px;
+  background: rgba(217, 119, 6, 0.11);
+  border-bottom: 1px solid rgba(217, 119, 6, 0.35);
+  color: var(--text-primary);
+}
+
+.vmark-conflict-text {
+  min-width: 200px;
+  flex: 1 1 260px;
+  line-height: 1.45;
+}
+
+.vmark-conflict-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}

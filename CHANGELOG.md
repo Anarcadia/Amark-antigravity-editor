@@ -2,6 +2,26 @@
 
 All notable changes to **Amark** (`Amark-antigravity-editor`) are documented in this file.
 
+## [0.3.0-beta.4] - 2026-11-29
+
+### Added
+- **Full macOS × Windows Dual-Platform Parity**:
+  - Switched `mcp_config.json` to direct `"command": "node"` (`${PLUGIN_ROOT}/bin/server.mjs`, leveraging Antigravity's built-in Node runtime fallback) and `hooks.json` to `"node ./bin/hook.mjs ..."`, removing all `bash`/`mv`/`zip` POSIX shell dependencies.
+  - Added cross-platform filesystem & URI layer (`fsPlatform.ts` & `displayPaths.ts`) supporting Windows drive canonicalization, case-insensitive & symlink-safe `isWithinRoot` checks, `file:///c%3A/` root URI decoding, NTFS `EPERM` atomic-write fallback, portable filename validation, original `CRLF`/`LF` preservation, and OS-aware shortcut labels (`⌥⇧F` / `Alt+Shift+F`).
+  - Added cross-platform `pnpm run install:plugin` (`scripts/install-plugin.mjs`) and PowerShell `install.ps1`.
+- **Three Built-In CJK Typography Templates & Bidirectional Quote Conversion**:
+  - Enabled live selection & persistence across **`VMark 标准中文排版`** (`vmark-default`, preserving Japanese Kana `「」`), **`轻小说 · 直角引号「」`** (`light-novel-corner`), and **`新媒体 · 无物理硬空格`** (`clean-no-space`).
+  - `light-novel-corner` converts straight/curly quotes into `「」` and single-line balanced nested `『』`, unconditionally preserves consecutive fullwidth periods (`。。`, `。。。`, `。。。。`), shields Japanese kaomoji & monochrome symbols (`♡`, `♥`, `■`, `□`, `☆`, `♪`) via collision-free dynamic PUA tokens, and deterministically converts Apple color bitmap emojis into Japanese monochrome text symbols or kaomoji.
+- **Standalone Dual-Skin System (`草墨石砚` × `幽森模式`) & Global-to-Chat Handoff**:
+  - Built-in standalone light skin (**草墨石砚**) and dark skin (**幽森模式**) with automatic OS dark-mode follow (`system` / `light` / `dark`) in Settings.
+  - Seamless handoff from `global` full-page editor (`润色 / 精简 / 提问` selection bubble) into new or active conversation side panes via atomic workspace-scoped hook claim.
+- **Lossless WYSIWYG Hardening & 3-Way Merge Concurrency Safety**:
+  - Added inline `MarkdownImage` TipTap extension, paragraph single-newline preservation, surgical Markdown escaping (preserving `[[wiki]]` links & `snake_case`), deterministic GFM table serialization, and automatic **Roundtrip Guard** (`assessWysiwygCompatibility`) that switches documents with footnotes, raw HTML, math blocks, or reference link definitions to lossless `Source` mode.
+  - Added strict line-level 3-way merge (`threeWayMerge.ts`) across AI review proposal acceptance, external disk modifications (`flushDocToDisk` pre-write hash check + 3-choice conflict resolution banner with automatic `.md` backup), and concurrent in-flight UI syncs (`revHistory`), plus `clientId` self-echo suppression and CJK IME composition protection.
+
+### Known Limitations
+- Editing a document for the first time in `WYSIWYG` mode normalizes minor CommonMark stylistic variants (such as `*` bullet markers to `-`, `***` horizontal rules to `---`, or consecutive blank lines) while preserving prose, images, wiki links, tables, and single line breaks; use `Source` mode when strict byte-for-byte formatting preservation is required.
+
 ## [0.3.0-beta.3] - 2026-11-29
 
 ### Added

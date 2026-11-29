@@ -62,13 +62,16 @@ export function joinFrontmatter(
   eol: '\n' | '\r\n' = '\n',
   bom = ''
 ): string {
+  const normalizedBody =
+    eol === '\r\n' ? body.replace(/\r\n/g, '\n').replace(/\n/g, '\r\n') : body.replace(/\r\n/g, '\n');
   if (frontmatter === null) {
-    return `${bom}${body}`;
+    return `${bom}${normalizedBody}`;
   }
   const cleanYaml = frontmatter.replace(/\r\n/g, '\n').replace(/\n+$/, '');
-  const fmBlock = cleanYaml.length > 0 ? `---${eol}${cleanYaml.replace(/\n/g, eol)}${eol}---` : `---${eol}---`;
-  if (!body) {
+  const fmBlock =
+    cleanYaml.length > 0 ? `---${eol}${cleanYaml.replace(/\n/g, eol)}${eol}---` : `---${eol}---`;
+  if (!normalizedBody) {
     return `${bom}${fmBlock}${eol}`;
   }
-  return `${bom}${fmBlock}${eol}${body}`;
+  return `${bom}${fmBlock}${eol}${normalizedBody}`;
 }

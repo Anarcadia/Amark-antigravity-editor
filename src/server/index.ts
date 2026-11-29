@@ -59,13 +59,20 @@ async function main(): Promise<void> {
   const transport = new StdioServerTransport();
   await mcpServer.connect(transport);
 
+  let shuttingDown = false;
   const shutdown = async () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     store.flushAllDirtyToDisk();
     await wsBridge.stop().catch(() => undefined);
     await mcpServer.close().catch(() => undefined);
     process.exit(0);
   };
 
+  // Prevent orphan WS server processes when stdio pipe closes on Windows or macOS
+  transport.onclose = () => void shutdown();
+  process.stdin.on('end', () => void shutdown());
+  process.stdin.on('close', () => void shutdown());
   process.on('exit', () => {
     store.flushAllDirtyToDisk();
   });
