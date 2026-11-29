@@ -647,11 +647,17 @@ body,
   gap: 4px;
   padding: 2px 6px 2px 8px;
   border-radius: 999px;
-  background: rgba(217, 119, 6, 0.14);
-  border: 1px solid rgba(217, 119, 6, 0.34);
-  color: var(--text-primary);
+  background: #EEF1EE;
+  border: 1px solid #D6DDD6;
+  color: #2B302C;
   font-size: 11px;
   max-width: 240px;
+}
+
+[data-theme="dark"] .vmark-pinned-chip {
+  background: rgba(234, 239, 234, 0.08);
+  border-color: rgba(234, 239, 234, 0.16);
+  color: #EAEFEA;
 }
 
 .vmark-pinned-chip-jump {
@@ -667,15 +673,23 @@ body,
   justify-content: center;
   border: none;
   background: transparent;
-  color: var(--text-secondary);
+  color: #616762;
   cursor: pointer;
   padding: 1px;
   border-radius: 50%;
 }
 
+[data-theme="dark"] .vmark-pinned-chip-del {
+  color: #8D968E;
+}
+
 .vmark-pinned-chip-del:hover {
-  background: rgba(0, 0, 0, 0.12);
+  background: rgba(20, 22, 20, 0.1);
   color: var(--text-primary);
+}
+
+[data-theme="dark"] .vmark-pinned-chip-del:hover {
+  background: rgba(255, 255, 255, 0.14);
 }
 
 .vmark-live-glow-wrap {
@@ -685,25 +699,40 @@ body,
   flex-shrink: 0;
 }
 
-@keyframes amark-live-glow {
+@keyframes amark-live-glow-light {
   0%, 100% {
     box-shadow:
-      0 0 0 1px rgba(56, 189, 248, 0.55),
-      0 0 14px rgba(56, 189, 248, 0.28),
-      inset 0 0 10px rgba(56, 189, 248, 0.08);
+      0 0 0 1px rgba(78, 158, 96, 0.56),
+      0 0 12px rgba(78, 158, 96, 0.22),
+      inset 0 0 8px rgba(78, 158, 96, 0.08);
   }
   50% {
     box-shadow:
-      0 0 0 1.5px rgba(56, 189, 248, 0.9),
-      0 0 22px rgba(56, 189, 248, 0.48),
-      inset 0 0 14px rgba(56, 189, 248, 0.14);
+      0 0 0 1.5px rgba(56, 107, 75, 0.88),
+      0 0 20px rgba(78, 158, 96, 0.4),
+      inset 0 0 12px rgba(78, 158, 96, 0.14);
+  }
+}
+
+@keyframes amark-live-glow-dark {
+  0%, 100% {
+    box-shadow:
+      0 0 0 1px rgba(92, 184, 112, 0.52),
+      0 0 14px rgba(92, 184, 112, 0.24),
+      inset 0 0 10px rgba(92, 184, 112, 0.08);
+  }
+  50% {
+    box-shadow:
+      0 0 0 1.5px rgba(115, 205, 148, 0.9),
+      0 0 22px rgba(92, 184, 112, 0.44),
+      inset 0 0 14px rgba(115, 205, 148, 0.15);
   }
 }
 
 @keyframes amark-orb-pulse {
   0%, 100% {
     transform: scale(0.92);
-    opacity: 0.8;
+    opacity: 0.82;
   }
   50% {
     transform: scale(1.22);
@@ -717,39 +746,54 @@ body,
   gap: 7px;
   padding: 5px 8px 5px 11px;
   border-radius: 999px;
-  background: linear-gradient(90deg, rgba(14, 165, 233, 0.13), rgba(56, 189, 248, 0.06));
-  color: var(--text-primary);
+  background: linear-gradient(90deg, #E5F3E6 0%, #EEF7EE 100%);
+  color: #234930;
   font-size: 11.5px;
-  animation: amark-live-glow 2.2s ease-in-out infinite;
+  animation: amark-live-glow-light 2.2s ease-in-out infinite;
   min-width: 0;
+}
+
+[data-theme="dark"] .vmark-live-glow-pill {
+  background: linear-gradient(90deg, rgba(70, 145, 85, 0.24) 0%, rgba(92, 184, 112, 0.11) 100%);
+  color: #DCF2E1;
+  animation: amark-live-glow-dark 2.2s ease-in-out infinite;
 }
 
 .vmark-live-orb {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: #38bdf8;
-  box-shadow: 0 0 8px #38bdf8, 0 0 14px rgba(56, 189, 248, 0.85);
+  background: #4E9E60;
+  box-shadow: 0 0 8px #4E9E60, 0 0 14px rgba(128, 199, 118, 0.85);
   animation: amark-orb-pulse 1.6s ease-in-out infinite;
   flex-shrink: 0;
 }
 
+[data-theme="dark"] .vmark-live-orb {
+  background: #73CD94;
+  box-shadow: 0 0 8px #73CD94, 0 0 14px rgba(115, 205, 148, 0.85);
+}
+
 .vmark-live-tag {
   font-weight: 650;
-  color: #0284c7;
+  color: #2D5B3E;
   letter-spacing: 0.02em;
   flex-shrink: 0;
 }
 
 [data-theme="dark"] .vmark-live-tag {
-  color: #38bdf8;
+  color: #80C776;
 }
 
 .vmark-live-meta {
   font-family: var(--font-mono);
   font-size: 10.5px;
-  color: var(--text-secondary);
+  color: #386B4B;
   flex-shrink: 0;
+}
+
+[data-theme="dark"] .vmark-live-meta {
+  color: #9ED6A8;
 }
 
 .vmark-live-preview {
@@ -758,8 +802,12 @@ body,
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--text-secondary);
+  color: #3F6D4F;
   font-size: 11px;
+}
+
+[data-theme="dark"] .vmark-live-preview {
+  color: #B4DAB9;
 }
 
 .vmark-live-pin-btn {
@@ -769,27 +817,49 @@ body,
   height: 21px;
   padding: 0 8px;
   border-radius: 999px;
-  border: 1px solid rgba(56, 189, 248, 0.45);
-  background: rgba(56, 189, 248, 0.14);
-  color: var(--text-primary);
+  border: 1px solid rgba(56, 107, 75, 0.4);
+  background: rgba(56, 107, 75, 0.13);
+  color: #234930;
   font-size: 11px;
+  font-weight: 500;
   cursor: pointer;
   flex-shrink: 0;
   transition: background 0.15s ease;
 }
 
 .vmark-live-pin-btn:hover {
-  background: rgba(56, 189, 248, 0.28);
+  background: rgba(56, 107, 75, 0.24);
+}
+
+[data-theme="dark"] .vmark-live-pin-btn {
+  border-color: rgba(115, 205, 148, 0.42);
+  background: rgba(115, 205, 148, 0.16);
+  color: #E3F6E8;
+}
+
+[data-theme="dark"] .vmark-live-pin-btn:hover {
+  background: rgba(115, 205, 148, 0.28);
 }
 
 .vmark-btn-pin {
-  border-color: rgba(217, 119, 6, 0.45);
-  background: rgba(217, 119, 6, 0.12);
+  border-color: #D6DDD6;
+  background: #EEF1EE;
+  color: #2B302C;
   font-weight: 500;
 }
 
 .vmark-btn-pin:hover {
-  background: rgba(217, 119, 6, 0.24);
+  background: #E2E7E2;
+}
+
+[data-theme="dark"] .vmark-btn-pin {
+  border-color: rgba(234, 239, 234, 0.18);
+  background: rgba(234, 239, 234, 0.09);
+  color: #EAEFEA;
+}
+
+[data-theme="dark"] .vmark-btn-pin:hover {
+  background: rgba(234, 239, 234, 0.16);
 }
 
 /* Main Editor Surface */
