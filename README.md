@@ -23,17 +23,17 @@
 
 Amark 采用纯 Node 直调入口（`mcp_config.json` `"command": "node"`），在 **macOS 与 Windows 版 Google Antigravity** 下均可自动复用宿主内置 Node 运行时。
 
-1. 从 Releases 下载 `Amark-antigravity-editor-v0.3.0-beta.3.zip`（或 `.tar.gz`）。
+1. 从 Releases 下载 `Amark-antigravity-editor-v0.3.0-beta.4.zip`（或 `.tar.gz`）。
 2. 解压至 Antigravity 插件目录，确保解压后路径为 `<plugins>/amark/plugin.json`：
    - **macOS / Linux**：
      ```bash
      mkdir -p ~/.gemini/config/plugins
-     tar -xzf Amark-antigravity-editor-v0.3.0-beta.3.tar.gz -C ~/.gemini/config/plugins/
+     tar -xzf Amark-antigravity-editor-v0.3.0-beta.4.tar.gz -C ~/.gemini/config/plugins/
      ```
    - **Windows（PowerShell）**：
      ```powershell
      New-Item -ItemType Directory -Force -Path "$HOME\.gemini\config\plugins" | Out-Null
-     Expand-Archive -Path .\Amark-antigravity-editor-v0.3.0-beta.3.zip -DestinationPath "$HOME\.gemini\config\plugins" -Force
+     Expand-Archive -Path .\Amark-antigravity-editor-v0.3.0-beta.4.zip -DestinationPath "$HOME\.gemini\config\plugins" -Force
      ```
 3. 在 Google Antigravity 右侧辅助分屏点击 **`+`** 选择 **Amark**（或直接点击对话中的 `.md` 文档链接）即可开始写作，默认严格锁定在当前会话所属工作区根目录。
 
