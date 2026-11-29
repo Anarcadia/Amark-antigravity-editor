@@ -30,6 +30,8 @@ export type TypographyTemplateId =
   | 'clean-no-space'
   | 'english-prose';
 
+export type ReformatPresetId = 'unicode-plain' | 'markdown-repair' | 'obsidian-syntax';
+
 export interface AmarkSettings {
   locale: LocaleId;
   themeMode: ThemeMode;
@@ -42,6 +44,8 @@ export interface AmarkSettings {
   deAiPrompt?: string;
   /** Custom user override for preset #2 (Expand); empty string uses built-in locale default */
   expandPrompt?: string;
+  /** Selected immutable built-in preset for the "转排版 (Reformat)" floating action */
+  reformatPresetId?: ReformatPresetId;
 }
 
 export const DEFAULT_AMARK_SETTINGS: AmarkSettings = {
@@ -54,6 +58,7 @@ export const DEFAULT_AMARK_SETTINGS: AmarkSettings = {
   defaultMode: 'wysiwyg',
   deAiPrompt: '',
   expandPrompt: '',
+  reformatPresetId: 'unicode-plain',
 };
 
 export interface ReviewProposal {

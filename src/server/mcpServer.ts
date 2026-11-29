@@ -665,6 +665,9 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
         defaultMode: z.enum(['wysiwyg', 'source']).optional(),
         deAiPrompt: z.string().max(4000).optional(),
         expandPrompt: z.string().max(4000).optional(),
+        reformatPresetId: z
+          .enum(['unicode-plain', 'markdown-repair', 'obsidian-syntax'])
+          .optional(),
       },
       _meta: APP_ONLY_META,
     },
@@ -680,6 +683,7 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
       if (args.defaultMode !== undefined) patch.defaultMode = args.defaultMode;
       if (args.deAiPrompt !== undefined) patch.deAiPrompt = args.deAiPrompt;
       if (args.expandPrompt !== undefined) patch.expandPrompt = args.expandPrompt;
+      if (args.reformatPresetId !== undefined) patch.reformatPresetId = args.reformatPresetId;
       const snapshot = store.updateSettings(patch, sid);
       return {
         content: [{ type: 'text', text: 'settings:updated' }],

@@ -5,7 +5,9 @@ import {
   Download,
   FileCode2,
   Globe,
+  LayoutList,
   Loader2,
+  Lock,
   Monitor,
   Moon,
   Palette,
@@ -22,7 +24,7 @@ import type {
   TransportKind,
   TypographyTemplateId,
 } from '../../shared/protocol.js';
-import { LOCALE_OPTIONS } from '../../shared/i18n/index.js';
+import { LOCALE_OPTIONS, getReformatPresetList } from '../../shared/i18n/index.js';
 import { getShortcutLabels } from '../../shared/displayPaths.js';
 import { HeaderRightCluster } from './HeaderRightCluster.js';
 import { useI18n } from '../i18n.js';
@@ -97,6 +99,11 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   const expandDirty =
     expandDraft.trim() !==
     ((settings.expandPrompt ?? '').trim() || m.floatingAi.expandDefaultPrompt);
+
+  const reformatPresets = getReformatPresetList(locale);
+  const activeReformatId = settings.reformatPresetId ?? 'unicode-plain';
+  const activeReformatItem =
+    reformatPresets.find((p) => p.id === activeReformatId) ?? reformatPresets[0];
 
   const futureSkins = [
     { id: 'morandi', label: s.futureSkinMorandi, badge: s.futureSkinBadge },
@@ -463,6 +470,62 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                 onBlur={() => commitExpandPreset(expandDraft)}
               />
             </div>
+          </div>
+        </section>
+
+        {/* 2.5. Immutable Built-in "Reformat (转排版)" Mode Switcher (Choose 1 of 3, Read-Only Prompts) */}
+        <section className="vmark-settings-card">
+          <div className="vmark-settings-card-head">
+            <div className="vmark-settings-card-title">
+              <LayoutList size={14} />
+              <span>{s.reformatCardTitle}</span>
+            </div>
+            <span className="vmark-settings-tag is-green">{s.reformatCardTag}</span>
+          </div>
+          <p className="vmark-settings-desc">{s.reformatCardDesc}</p>
+
+          <div className="vmark-tpl-list">
+            {reformatPresets.map((item, idx) => {
+              const isSelected = activeReformatItem.id === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`vmark-tpl-item ${isSelected ? 'is-selected' : ''}`}
+                  onClick={() => onUpdateSettings({ reformatPresetId: item.id })}
+                >
+                  <div className="vmark-tpl-main">
+                    <div className="vmark-tpl-title-row">
+                      {isSelected && <Check size={12} />}
+                      <span className="vmark-tpl-name">
+                        {idx + 1}. {item.name}
+                      </span>
+                      <span className="vmark-skin-badge">
+                        {isSelected ? s.reformatActiveBadge : s.reformatSwitchBadge}
+                      </span>
+                      <span
+                        className="vmark-skin-badge"
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: 3, opacity: 0.78 }}
+                      >
+                        <Lock size={9} />
+                        <span>{s.reformatLockedBadge}</span>
+                      </span>
+                    </div>
+                    <div className="vmark-tpl-desc">{item.desc}</div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="vmark-readonly-prompt-box">
+            <div className="vmark-readonly-prompt-head">
+              <Lock size={11} />
+              <span>
+                {s.reformatPromptPreviewLabel} <strong>{activeReformatItem.name}</strong>
+              </span>
+            </div>
+            <div className="vmark-readonly-prompt-body">{activeReformatItem.prompt}</div>
           </div>
         </section>
 

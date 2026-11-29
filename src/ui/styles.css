@@ -1774,3 +1774,28 @@ body,
 [data-theme="dark"] .vmark-preset-textarea:focus {
   border-color: #80C776;
 }
+
+.vmark-readonly-prompt-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: var(--bg-secondary);
+  border: 1px dashed var(--border-secondary);
+}
+
+.vmark-readonly-prompt-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  color: var(--text-tertiary);
+}
+
+.vmark-readonly-prompt-body {
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  user-select: text;
+}

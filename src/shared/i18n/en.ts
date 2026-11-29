@@ -79,6 +79,28 @@ export const EN_MESSAGES: AmarkMessages = {
     expandTitle: 'Enrich with concrete details, sensory texture, or logical depth (customizable in Settings)',
     expandDefaultPrompt:
       'Naturally expand the selected passage in the surrounding voice and flow: add concrete details, sensory texture, or logical depth without fluff or AI clichés, and submit your revision via amark_edit (propose mode)',
+    reformatBtn: 'Reformat',
+    reformatTitle: 'Convert layout using the selected built-in preset (Active: {preset})',
+    reformatPresets: {
+      unicodePlain: {
+        name: 'Unicode Plain-Text Layout',
+        desc: 'Converts Markdown syntax into rich plain-text visual layout using standard Unicode symbols, dividers, and blank-line spacing.',
+        prompt:
+          'Without altering the core meaning or tone, convert the selected passage from Markdown into a rich "Unicode Plain-Text Layout": strip raw Markdown markers (#, **, *, >, -, backticks) and simulate visual hierarchy using clean standard Unicode characters (such as 「」/『』, ▍/▏ quote bars, ◆/▸/• bullets, ①②③ numerals, ───/═══ dividers, 【】/〖〗 section frames) and intentional blank lines; submit the result via amark_edit (propose mode)',
+      },
+      markdownRepair: {
+        name: 'Comprehensive Markdown Repair',
+        desc: 'Fixes broken Markdown without rewriting content: resolves CJK ** emphasis boundary shifts/leaks, broken or missing paragraph breaks, and excessive blank lines.',
+        prompt:
+          'Strictly preserving the author’s exact meaning and voice, perform a "Comprehensive Markdown Repair" on the selected passage: (1) fix broken, shifted, or leaking **...** bold/emphasis spans (trim inner spaces inside **, unescape unintended \\*\\*...\\*\\*, fix CommonMark CJK delimiter collisions between ** and quotes/brackets/colons/CJK chars by moving outer punctuation or adding boundary spacing, or using <strong>...</strong> on lead-in labels to prevent bleed — never bolding whole paragraphs by mistake); (2) repair layout anomalies such as accidental mid-sentence line wraps, missing paragraph breaks in dense walls of text, excessive consecutive blank lines, and missing heading/list spaces while keeping code blocks, links, and images intact; submit via amark_edit (propose mode)',
+      },
+      obsidianSyntax: {
+        name: 'Obsidian Syntax Conversion',
+        desc: 'Converts and normalizes any formatting in the selection into clean Obsidian Flavored Markdown (Callouts, wikilinks, task lists, math, highlights).',
+        prompt:
+          'Without changing the original meaning, convert and repair all formatting in the selected passage to standard "Obsidian Flavored Markdown": standardize ATX headings, GFM lists/task items (- [ ] / - [x]) and tables, convert callout/admonition blocks into Obsidian Callouts (> [!note] / > [!tip] / > [!warning]), normalize code fence language tags, math ($...$ / $$...$$), highlights (==...==), and footnotes ([^1]), preserve/repair [[wikilinks]] and ![[embeds]], and clean up incompatible raw HTML or broken emphasis markers; submit via amark_edit (propose mode)',
+      },
+    },
     askBtn: 'Ask AI',
     askTitle: 'Ask the Agent or give custom rewrite instructions for this selection',
     askPlaceholder: 'Type instructions & press Enter…',
@@ -181,6 +203,15 @@ export const EN_MESSAGES: AmarkMessages = {
     aiPresetSavedHint: 'Saved',
     aiPresetResetBtn: 'Reset Default',
     aiPresetPlaceholder: 'Enter the prompt instruction sent to the Agent…',
+    // Reformat immutable presets section
+    reformatCardTitle: '"Reformat" Built-in Preset Switcher',
+    reformatCardTag: 'Locked · Choose 1 of 3',
+    reformatCardDesc:
+      'Choose which immutable built-in prompt runs when clicking "Reformat" on selected text (read-only system presets; click any card to activate).',
+    reformatLockedBadge: 'Read-only',
+    reformatActiveBadge: 'Active',
+    reformatSwitchBadge: 'Activate',
+    reformatPromptPreviewLabel: 'Built-in locked prompt:',
     // Typography section
     typoCardTitle: 'Typography Optimization Templates',
     typoCardTag: 'Multilingual Core',

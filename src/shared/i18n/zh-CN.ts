@@ -75,6 +75,28 @@ export const ZH_CN_MESSAGES = {
     expandTitle: '顺着上下文脉络补充细节画面或推演层次（可在设置页调整预设提示词）',
     expandDefaultPrompt:
       '请顺着上下文的文风与脉络，对以下选中段落进行自然「扩写」：补充具象细节、动作画面、感官层次或逻辑推演，严禁注水堆砌形容词与 AI 套话，并通过 amark_edit（propose 审阅模式）提交修改建议',
+    reformatBtn: '转排版',
+    reformatTitle: '按设置页选定的转排版模式转换（当前：{preset}）',
+    reformatPresets: {
+      unicodePlain: {
+        name: 'unicode纯文本排版',
+        desc: '将 Markdown 格式转换为 Unicode 符号、标准字符与空行呼吸感组合的纯文本视觉排版。',
+        prompt:
+          '请在不删改原文核心信息与语气的前提下，将以下选中段落从 Markdown 格式转换为「unicode纯文本排版」：去除 #、**、*、>、-、``` 等裸露 Markdown 语法标记，改用精选 Unicode 标准符号与字符层级（如「」/『』、▍/▏引言线、◆/▸/• 列表符、①②③ 序号、───/═══ 分隔线、【】/〖〗小标题框）配合恰当的空行来模拟丰富的排版效果；完成后请调用 amark_edit（propose 审阅模式）提交转换结果',
+      },
+      markdownRepair: {
+        name: '综合markdown修复',
+        desc: '不改文意修复错乱 Markdown：重点根治中文 ** 强调因前后字符/标点空格关系导致的错位、失效与溢出，并修复错误分段、丢失分段与过多空行。',
+        prompt:
+          '请严格遵循「只修排版与标记、绝不改写作者原意与语气」原则，对以下选中段落执行「综合markdown修复」：（1）重点修复中文易出错的 **...** 强调符号——消除 ** 内部首尾多余空格，还原误转义的 \\*\\*...\\*\\*，修正因 ** 与前后中文标点（引号/括号/冒号）及汉字紧贴空格关系不当引发的强调失效、范围错位与跨句漏出（如将卡在 ** 边缘导致解析失效的「」/“”/（）移至外侧，或在 **标签：** 与紧贴后文之间补空格，必要时对易溢出的段首标签改用 <strong>...</strong> 精确锁界，严禁误把整段加粗）；（2）酌情修复其他异常排版状态——合并句中被硬回车打断的错误分段、为粘连成团的文字恢复丢失的合理分段、将异常过多的连续空行收敛为标准空行，并修复标题/列表缺失空格，保护代码块、链接与图片引用完好；完成后请调用 amark_edit（propose 审阅模式）提交修复结果',
+      },
+      obsidianSyntax: {
+        name: 'obsidian语法转换',
+        desc: '将圈选文字的任意杂乱格式统一转换并修复为 Obsidian 标准 Markdown（Callout、双链、任务列表、公式与高亮等）。',
+        prompt:
+          '请在不改变原文内容含义的前提下，将以下选中段落的任何格式按照「Obsidian 标准 Markdown（Obsidian Flavored Markdown）」规范进行转换修复：统一标准 ATX 标题、GFM 列表/任务列表（- [ ] / - [x]）与表格，将提示/引述块规范化为 Obsidian Callout 语法（> [!note] / > [!tip] / > [!warning] 等），规范代码块语言标记、行内/块级公式（$...$ / $$...$$）、高亮（==...==）与标准脚注（[^1]），保留并修复内部双链（[[...]]）与嵌入引用（![[...]]），清理不兼容的杂乱 HTML 或错位强调符号；完成后请调用 amark_edit（propose 审阅模式）提交转换结果',
+      },
+    },
     askBtn: '提问',
     askTitle: '针对选中内容向 Agent 提问或指定改写要求',
     askPlaceholder: '输入改写或提问要求，回车唤起…',
@@ -172,6 +194,15 @@ export const ZH_CN_MESSAGES = {
     aiPresetSavedHint: '已保存',
     aiPresetResetBtn: '恢复默认',
     aiPresetPlaceholder: '输入点击该按钮时发送给左侧 Agent 的提示词要求…',
+    // Reformat immutable presets section
+    reformatCardTitle: '划词「转排版」预置模式切换',
+    reformatCardTag: '内置锁定 · 3 选 1',
+    reformatCardDesc:
+      '选择划词悬浮条点击「转排版」按钮时执行的内置预置提示词（以下 3 套提示词为系统固化标准，不可编辑修改，点击即可切换生效）。',
+    reformatLockedBadge: '预置只读',
+    reformatActiveBadge: '当前生效',
+    reformatSwitchBadge: '点击启用',
+    reformatPromptPreviewLabel: '内置固化提示词预览：',
     // Typography section
     typoCardTitle: '写作排版优化模板',
     typoCardTag: '多语种内核',

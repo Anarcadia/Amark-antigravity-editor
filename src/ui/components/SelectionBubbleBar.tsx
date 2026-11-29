@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { MessageSquarePlus, Pin, Send, Sparkles, Wand2 } from 'lucide-react';
+import { LayoutList, MessageSquarePlus, Pin, Send, Sparkles, Wand2 } from 'lucide-react';
 import type { SelectionInfo } from '../../shared/protocol.js';
 import { useI18n } from '../i18n.js';
 
@@ -20,7 +20,8 @@ export const SelectionBubbleBar: React.FC<SelectionBubbleBarProps> = ({
   onPin,
   onAiAction,
 }) => {
-  const { m, effectiveDeAiPrompt, effectiveExpandPrompt } = useI18n();
+  const { m, fmt, effectiveDeAiPrompt, effectiveExpandPrompt, effectiveReformatPreset } =
+    useI18n();
   const [askOpen, setAskOpen] = useState(false);
   const [askInput, setAskInput] = useState('');
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -45,10 +46,14 @@ export const SelectionBubbleBar: React.FC<SelectionBubbleBarProps> = ({
     setAskInput('');
   };
 
-  const safeLeft = Math.max(10, Math.min(left, window.innerWidth - (askOpen ? 310 : 305)));
+  const bubbleWidth = askOpen ? 310 : 375;
+  const safeLeft = Math.max(8, Math.min(left, Math.max(8, window.innerWidth - bubbleWidth)));
 
   return (
-    <div className="vmark-floating-ai" style={{ top, left: safeLeft }}>
+    <div
+      className="vmark-floating-ai"
+      style={{ top, left: safeLeft, maxWidth: 'calc(100vw - 16px)', flexWrap: 'wrap' }}
+    >
       {!askOpen ? (
         <>
           <button
@@ -80,6 +85,16 @@ export const SelectionBubbleBar: React.FC<SelectionBubbleBarProps> = ({
           >
             <Sparkles size={12} />
             <span>{m.floatingAi.expandBtn}</span>
+          </button>
+          <button
+            type="button"
+            className="vmark-btn"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => onAiAction(effectiveReformatPreset.prompt, selection)}
+            title={fmt(m.floatingAi.reformatTitle, { preset: effectiveReformatPreset.name })}
+          >
+            <LayoutList size={12} />
+            <span>{m.floatingAi.reformatBtn}</span>
           </button>
           <button
             type="button"

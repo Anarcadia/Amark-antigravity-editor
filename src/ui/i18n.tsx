@@ -1,10 +1,12 @@
 import React, { createContext, useContext, useEffect, useMemo } from 'react';
-import type { LocaleId } from '../shared/protocol.js';
+import type { LocaleId, ReformatPresetId } from '../shared/protocol.js';
 import {
   formatMsg,
   getMessages,
+  getReformatPreset,
   resolveEffectiveLocale,
   type AmarkMessages,
+  type ReformatPresetEntry,
 } from '../shared/i18n/index.js';
 
 interface I18nContextValue {
@@ -14,6 +16,7 @@ interface I18nContextValue {
   fmt: typeof formatMsg;
   effectiveDeAiPrompt: string;
   effectiveExpandPrompt: string;
+  effectiveReformatPreset: ReformatPresetEntry;
 }
 
 const DEFAULT_MESSAGES = getMessages('zh-CN');
@@ -25,6 +28,7 @@ const DEFAULT_VALUE: I18nContextValue = {
   fmt: formatMsg,
   effectiveDeAiPrompt: DEFAULT_MESSAGES.floatingAi.deAiDefaultPrompt,
   effectiveExpandPrompt: DEFAULT_MESSAGES.floatingAi.expandDefaultPrompt,
+  effectiveReformatPreset: getReformatPreset('zh-CN', 'unicode-plain'),
 };
 
 const I18nContext = createContext<I18nContextValue>(DEFAULT_VALUE);
@@ -33,8 +37,15 @@ export const I18nProvider: React.FC<{
   locale?: LocaleId;
   deAiPrompt?: string;
   expandPrompt?: string;
+  reformatPresetId?: ReformatPresetId;
   children: React.ReactNode;
-}> = ({ locale = 'zh-CN', deAiPrompt = '', expandPrompt = '', children }) => {
+}> = ({
+  locale = 'zh-CN',
+  deAiPrompt = '',
+  expandPrompt = '',
+  reformatPresetId = 'unicode-plain',
+  children,
+}) => {
   const effective = resolveEffectiveLocale(locale);
 
   useEffect(() => {
@@ -52,8 +63,9 @@ export const I18nProvider: React.FC<{
       fmt: formatMsg,
       effectiveDeAiPrompt: deAiPrompt.trim() || msgs.floatingAi.deAiDefaultPrompt,
       effectiveExpandPrompt: expandPrompt.trim() || msgs.floatingAi.expandDefaultPrompt,
+      effectiveReformatPreset: getReformatPreset(effective, reformatPresetId),
     };
-  }, [effective, locale, deAiPrompt, expandPrompt]);
+  }, [effective, locale, deAiPrompt, expandPrompt, reformatPresetId]);
 
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;
 };

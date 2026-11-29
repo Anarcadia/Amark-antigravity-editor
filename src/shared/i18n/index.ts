@@ -1,8 +1,38 @@
-import type { LocaleId } from '../protocol.js';
+import type { LocaleId, ReformatPresetId } from '../protocol.js';
 import { ZH_CN_MESSAGES, type AmarkMessages } from './zh-CN.js';
 import { EN_MESSAGES } from './en.js';
 
 export type { AmarkMessages } from './zh-CN.js';
+
+export const REFORMAT_PRESET_IDS: ReadonlyArray<ReformatPresetId> = [
+  'unicode-plain',
+  'markdown-repair',
+  'obsidian-syntax',
+];
+
+export interface ReformatPresetEntry {
+  id: ReformatPresetId;
+  name: string;
+  desc: string;
+  prompt: string;
+}
+
+export function getReformatPresetList(locale?: LocaleId | string | null): ReadonlyArray<ReformatPresetEntry> {
+  const rp = getMessages(locale).floatingAi.reformatPresets;
+  return [
+    { id: 'unicode-plain', ...rp.unicodePlain },
+    { id: 'markdown-repair', ...rp.markdownRepair },
+    { id: 'obsidian-syntax', ...rp.obsidianSyntax },
+  ];
+}
+
+export function getReformatPreset(
+  locale?: LocaleId | string | null,
+  presetId?: ReformatPresetId | string | null
+): ReformatPresetEntry {
+  const list = getReformatPresetList(locale);
+  return list.find((item) => item.id === presetId) ?? list[0];
+}
 
 export interface LocaleOptionMeta {
   id: LocaleId;

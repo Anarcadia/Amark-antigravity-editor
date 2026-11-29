@@ -4,8 +4,11 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   LOCALE_OPTIONS,
+  REFORMAT_PRESET_IDS,
   formatMsg,
   getMessages,
+  getReformatPreset,
+  getReformatPresetList,
   resolveEffectiveLocale,
 } from '../src/shared/i18n/index.js';
 import { ZH_CN_MESSAGES } from '../src/shared/i18n/zh-CN.js';
@@ -122,6 +125,24 @@ describe('Multilingual i18n Pack (zh-CN / en + ja/ko Roadmap) & English Prose Ty
       const resetSnap = store2.updateSettings({ deAiPrompt: '', expandPrompt: '' }, 's1');
       expect(resetSnap.settings.deAiPrompt).toBe('');
       expect(resetSnap.settings.expandPrompt).toBe('');
+
+      // Verify 3 immutable built-in "转排版 (Reformat)" presets & persistence
+      expect(REFORMAT_PRESET_IDS).toEqual([
+        'unicode-plain',
+        'markdown-repair',
+        'obsidian-syntax',
+      ]);
+      const zhPresets = getReformatPresetList('zh-CN');
+      expect(zhPresets.map((p) => p.name)).toEqual([
+        'unicode纯文本排版',
+        '综合markdown修复',
+        'obsidian语法转换',
+      ]);
+      expect(getReformatPreset('zh-CN', 'markdown-repair').prompt).toContain('**...**');
+      expect(getReformatPreset('zh-CN', 'obsidian-syntax').prompt).toContain('Obsidian');
+
+      const rfSnap = store2.updateSettings({ reformatPresetId: 'markdown-repair' }, 's1');
+      expect(rfSnap.settings.reformatPresetId).toBe('markdown-repair');
     } finally {
       store2.closeWatchers();
     }

@@ -686,6 +686,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
         locale={activeSettings.locale}
         deAiPrompt={activeSettings.deAiPrompt}
         expandPrompt={activeSettings.expandPrompt}
+        reformatPresetId={activeSettings.reformatPresetId}
       >
         <div className="vmark-shell">
           <div className="vmark-loading">{m.app.connectingWorkspace}</div>
@@ -700,6 +701,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
         locale={activeSettings.locale}
         deAiPrompt={activeSettings.deAiPrompt}
         expandPrompt={activeSettings.expandPrompt}
+        reformatPresetId={activeSettings.reformatPresetId}
       >
         <div className="vmark-shell" data-font-size={activeSettings.editorFontSize}>
           {errorBanner && <div className="vmark-alert-warn">⚠️ {errorBanner}</div>}
@@ -725,6 +727,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
         locale={activeSettings.locale}
         deAiPrompt={activeSettings.deAiPrompt}
         expandPrompt={activeSettings.expandPrompt}
+        reformatPresetId={activeSettings.reformatPresetId}
       >
         <div className="vmark-shell" data-font-size={activeSettings.editorFontSize}>
           {errorBanner && <div className="vmark-alert-warn">⚠️ {errorBanner}</div>}
@@ -756,6 +759,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
       locale={activeSettings.locale}
       deAiPrompt={activeSettings.deAiPrompt}
       expandPrompt={activeSettings.expandPrompt}
+      reformatPresetId={activeSettings.reformatPresetId}
     >
       <div className="vmark-shell" data-font-size={activeSettings.editorFontSize}>
         <TopToolbar
