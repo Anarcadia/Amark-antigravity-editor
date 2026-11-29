@@ -83,6 +83,9 @@ describe('Multilingual i18n Pack (zh-CN / en + ja/ko Roadmap) & English Prose Ty
     expect(formatMsg(getMessages('en').header.updateAvailableTitle, { version: '0.4.0' })).toContain(
       'v0.4.0'
     );
+    // Scheme B deduplication guard: quickAiMessage must NOT embed `{quote}` in chat message
+    expect(ZH_CN_MESSAGES.app.quickAiMessage).not.toContain('{quote}');
+    expect(EN_MESSAGES.app.quickAiMessage).not.toContain('{quote}');
   });
 
   it('defaults to zh-CN and persists one-click locale switching while keeping typography template independent', () => {

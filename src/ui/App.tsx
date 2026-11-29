@@ -579,19 +579,30 @@ export const AppRoot: React.FC<AppRootProps> = ({
       const cur = snapshotRef.current;
       const msgDict = getMessages(cur?.settings?.locale);
       const docLabel = cur?.filePath ?? cur?.title ?? msgDict.app.currentDocFallback;
+      // Scheme B: user chat message carries ONLY the concise instruction + file/line pointer;
+      // the selected passage itself is injected ONCE via the background PreInvocation hook!
       const msg = formatMsg(msgDict.app.quickAiMessage, {
         prompt: promptPrefix,
         doc: docLabel,
         from: sel.fromLine,
         to: sel.toLine,
         rev: cur?.revision ?? 'rev-1',
-        quote: sel.text.replace(/\n/g, '\n> '),
       });
 
       if (caps.canMessage) {
-        void mcpApp
-          .sendMessage({ role: 'user', content: [{ type: 'text', text: msg }] })
-          .catch((err) => setErrorBanner(err instanceof Error ? err.message : String(err)));
+        void (async () => {
+          if (cur && cur.hasActiveDocument && cur.docId) {
+            transportRef.current?.scheduleSync({
+              docId: cur.docId,
+              content: localContentRef.current,
+              expectedRevision: cur.revision,
+              selection: sel,
+              nativeContextActive: caps.canContext,
+            });
+            await transportRef.current?.flushPendingSync();
+          }
+          await mcpApp.sendMessage({ role: 'user', content: [{ type: 'text', text: msg }] });
+        })().catch((err) => setErrorBanner(err instanceof Error ? err.message : String(err)));
         return;
       }
 
@@ -605,7 +616,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
       }
       void transportRef.current?.queueGlobalHandoff(promptPrefix, sel);
     },
-    [caps.canMessage, mcpApp]
+    [caps.canMessage, caps.canContext, mcpApp]
   );
 
   const handleBackToWorkspace = useCallback(() => {

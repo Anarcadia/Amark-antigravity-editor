@@ -114,7 +114,7 @@ export const ZH_CN_MESSAGES = {
     connectingWorkspace: '正在连接 Amark 工作区...',
     readHostFileError: '读取文件资源失败：{error}',
     currentDocFallback: '当前文档',
-    quickAiMessage: '{prompt}（文档：{doc}，第 {from}-{to} 行，版本：{rev}）：\n\n> {quote}',
+    quickAiMessage: '{prompt}（文档：{doc}，第 {from}-{to} 行，版本：{rev}）',
     pinnedContextBlock: '📌 Amark 引用 #{index} · {doc} (L{from}-L{to}, {rev})\n\n{text}',
     pinnedStripHead: '对话框引用 ({count})',
     pinnedStripTitle: '已作为固定引用塞入左侧对话框（发消息后自动清空）',

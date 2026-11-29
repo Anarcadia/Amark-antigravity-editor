@@ -118,7 +118,7 @@ export const EN_MESSAGES: AmarkMessages = {
     connectingWorkspace: 'Connecting to Amark workspace...',
     readHostFileError: 'Failed to read host file resource: {error}',
     currentDocFallback: 'Current Document',
-    quickAiMessage: '{prompt} (Document: {doc}, Lines {from}-{to}, Rev: {rev}):\n\n> {quote}',
+    quickAiMessage: '{prompt} (Document: {doc}, Lines {from}-{to}, Rev: {rev})',
     pinnedContextBlock: '📌 Amark Quote #{index} · {doc} (L{from}-L{to}, {rev})\n\n{text}',
     pinnedStripHead: 'Chat Quotes ({count})',
     pinnedStripTitle: 'Attached to the chat composer (auto-cleared after sending a message)',
