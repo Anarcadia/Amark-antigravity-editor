@@ -458,7 +458,14 @@ export const AppRoot: React.FC<AppRootProps> = ({
 
   const handleBodyChange = useCallback(
     (nextBody: string) => {
-      const nextContent = joinFrontmatter(fmSplit.frontmatter, nextBody, fmSplit.eol, fmSplit.bom);
+      const hadBlankAfterFm = fmSplit.frontmatter !== null && /^\r?\n/.test(fmSplit.body);
+      const paddedBody = hadBlankAfterFm && nextBody.length > 0 ? `\n${nextBody}` : nextBody;
+      const nextContent = joinFrontmatter(
+        fmSplit.frontmatter,
+        paddedBody,
+        fmSplit.eol,
+        fmSplit.bom
+      );
       handleFullContentUpdate(nextContent);
     },
     [fmSplit, handleFullContentUpdate]

@@ -20,7 +20,8 @@ All notable changes to **Amark** (`Amark-antigravity-editor`) are documented in 
   - Added strict line-level 3-way merge (`threeWayMerge.ts`) across AI review proposal acceptance, external disk modifications (`flushDocToDisk` pre-write hash check + 3-choice conflict resolution banner with automatic `.md` backup), and concurrent in-flight UI syncs (`revHistory`), plus `clientId` self-echo suppression and CJK IME composition protection.
 
 ### Known Limitations
-- Editing a document for the first time in `WYSIWYG` mode normalizes minor CommonMark stylistic variants (such as `*` bullet markers to `-`, `***` horizontal rules to `---`, or consecutive blank lines) while preserving prose, images, wiki links, tables, and single line breaks; use `Source` mode when strict byte-for-byte formatting preservation is required.
+- Editing a document for the first time in `WYSIWYG` mode normalizes minor CommonMark stylistic variants (such as `*` bullet markers to `-`, `***` horizontal rules to `---`, trailing two-space hard breaks to single line breaks, or consecutive blank lines) while preserving prose, images, wiki links, tables, and single line breaks; use `Source` mode when strict byte-for-byte formatting preservation is required.
+- Under extreme simultaneous typing on the exact same line while an external 3-way merge is occurring, the colliding line falls back to conflict protection to prevent silent file corruption.
 
 ## [0.3.0-beta.3] - 2026-11-29
 
