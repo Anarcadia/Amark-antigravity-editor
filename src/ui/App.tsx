@@ -960,7 +960,18 @@ export const AppRoot: React.FC<AppRootProps> = ({
           <FrontmatterBar frontmatter={fmSplit.frontmatter} onChange={handleFrontmatterChange} />
         )}
 
-        <div className="vmark-editor-stage">
+        <div
+          className="vmark-editor-stage"
+          data-typo-template={activeSettings.cjkTemplateId ?? 'vmark-default'}
+          lang={
+            activeSettings.cjkTemplateId === 'ja-standard' ||
+            activeSettings.cjkTemplateId === 'ja-novel'
+              ? 'ja'
+              : activeSettings.cjkTemplateId === 'english-prose'
+                ? 'en'
+                : undefined
+          }
+        >
           {mode === 'wysiwyg' ? (
             <WysiwygCanvas
               docId={snapshot.docId}

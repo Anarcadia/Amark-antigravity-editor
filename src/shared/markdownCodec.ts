@@ -98,8 +98,8 @@ function surgicalMarkdownEscape(text: string): string {
       .replace(/`/g, '\\`')
       // Escape `*` so literal asterisks in prose don't trigger accidental emphasis
       .replace(/\*/g, '\\*')
-      // Only escape `_` when NOT flanked on both sides by word chars (`snake_case` stays clean!)
-      .replace(/(?<![A-Za-z0-9\u4e00-\u9fff])_|_(?![A-Za-z0-9\u4e00-\u9fff])/gu, '\\_')
+      // Only escape `_` when NOT flanked on both sides by word/CJK/kana chars (`snake_case` & `テスト_1` stay clean!)
+      .replace(/(?<![A-Za-z0-9\u4e00-\u9fff\u3040-\u30ff])_|_(?![A-Za-z0-9\u4e00-\u9fff\u3040-\u30ff])/gu, '\\_')
       // Line-leading block syntax triggers
       .replace(/^(\s*)(#{1,6})(?=\s)/gm, '$1\\$2')
       .replace(/^(\s*)>/gm, '$1\\>')
@@ -232,6 +232,29 @@ function getTurndown(): TurndownService {
   td.addRule('strikethrough', {
     filter: ['del', 's'],
     replacement: (content) => `~~${content}~~`,
+  });
+
+  // Lossless Japanese `<ruby>` Furigana serialization (`<ruby>漢字<rt>かんじ</rt></ruby>`)
+  td.addRule('japaneseRuby', {
+    filter: 'ruby',
+    replacement: (_content, node) => {
+      const el = node as Element;
+      let inner = '';
+      for (const child of Array.from(el.childNodes)) {
+        if (child.nodeType === 3) {
+          inner += child.nodeValue ?? '';
+        } else if (child.nodeType === 1) {
+          const tag = (child as Element).tagName.toLowerCase();
+          const txt = child.textContent ?? '';
+          if (tag === 'rb' || tag === 'rt' || tag === 'rp') {
+            inner += `<${tag}>${txt}</${tag}>`;
+          } else {
+            inner += txt;
+          }
+        }
+      }
+      return inner ? `<ruby>${inner}</ruby>` : '';
+    },
   });
 
   td.addRule('tiptapTaskList', {
@@ -394,8 +417,8 @@ export function assessWysiwygCompatibility(
     }
     if (r.type === 'html_tag') {
       const snippet = lfBody.slice(r.start, r.end).trim();
-      // Allow standard inline formatting tags natively supported by TipTap StarterKit (`br`, `strong`, `b`, `em`, `i`, `s`, `del`, `code`)
-      if (!/^<\/?(?:br|strong|b|em|i|s|del|code)\s*\/?>$/i.test(snippet)) {
+      // Allow standard inline formatting & Furigana Ruby tags natively supported by TipTap (`br`, `strong`, `b`, `em`, `i`, `s`, `del`, `code`, `ruby`, `rb`, `rt`, `rp`)
+      if (!/^<\/?(?:br|strong|b|em|i|s|del|code|ruby|rb|rt|rp)\s*\/?>$/i.test(snippet)) {
         return { safe: false, reasonCode: 'rawHtml', reason: gr.rawHtml };
       }
     }
@@ -403,6 +426,11 @@ export function assessWysiwygCompatibility(
 
   // Check reference-style link definitions `^[id]: url` outside fenced code
   const nonCodeText = lfBody.replace(/```[\s\S]*?```|~~~[\s\S]*?~~~/g, '');
+  const rubyOpens = nonCodeText.match(/<ruby>/gi)?.length ?? 0;
+  const rubyCloses = nonCodeText.match(/<\/ruby>/gi)?.length ?? 0;
+  if (rubyOpens !== rubyCloses) {
+    return { safe: false, reasonCode: 'rawHtml', reason: gr.rawHtml };
+  }
   if (/^\s*\[[^\^\]\r\n]+\]:\s+\S+/m.test(nonCodeText)) {
     return { safe: false, reasonCode: 'refLink', reason: gr.refLink };
   }
@@ -415,7 +443,7 @@ export function assessWysiwygCompatibility(
   // Structural & content-skeleton roundtrip verification
   try {
     const stripSafeInlineHtml = (s: string): string =>
-      s.replace(/<\/?(?:br|strong|b|em|i|s|del|code)\s*\/?>/gi, '');
+      s.replace(/<\/?(?:br|strong|b|em|i|s|del|code|ruby|rb|rt|rp)\s*\/?>/gi, '');
     const roundtripped = htmlToMarkdownBody(markdownBodyToHtml(lfBody));
     const integrity = verifyIntegrity(
       stripSafeInlineHtml(lfBody),

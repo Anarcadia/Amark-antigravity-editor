@@ -253,7 +253,18 @@ export const EN_MESSAGES: AmarkMessages = {
         ruleNote:
           'Safety guarantee: strictly protects code blocks, inline code, URLs, and YAML frontmatter; never converts ASCII commas or periods into fullwidth CJK punctuation.',
       },
-      jaReserved: '🇯🇵 Japanese · JIS Kinsoku & Kana Spacing',
+      jaStandard: {
+        name: 'Japanese Standard · JTF / Web',
+        desc: 'Follows JTF Japanese Style Guide: reader comma 「、」, halfwidth katakana composition (ｶﾞ→ガ), 2-em dash 「――」(U+2015), even ellipsis 「……」 & 「」/『』 without hard spaces.',
+        ruleNote:
+          'Non-destructive kana engine: preserves fullwidth ideographic spaces (　), enclosed numerals (①), and unit symbols.',
+      },
+      jaNovel: {
+        name: 'Japanese Literary & Novel · JIS / Pixiv',
+        desc: 'Follows JIS X 4051, Bunko & Kakuyomu/Pixiv rules: inserts fullwidth space after 「！？　」, converts 3-dot nakaguro to 「……」 & de-indents opening dialogue brackets.',
+        ruleNote:
+          'Furigana ready: lossless WYSIWYG & formatter protection for <ruby>漢字<rt>かんじ</rt></ruby> and ｜漢字《かんじ》.',
+      },
       koReserved: '🇰🇷 Korean · Hangul Eojeol & Quote Rules',
     },
     // Practical options

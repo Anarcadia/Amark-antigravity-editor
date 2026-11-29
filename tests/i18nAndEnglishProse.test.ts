@@ -13,6 +13,7 @@ import {
 } from '../src/shared/i18n/index.js';
 import { ZH_CN_MESSAGES } from '../src/shared/i18n/zh-CN.js';
 import { EN_MESSAGES } from '../src/shared/i18n/en.js';
+import { JA_MESSAGES } from '../src/shared/i18n/ja.js';
 import { optimizeCjkTypography } from '../src/shared/cjkTransform.js';
 import {
   assessWysiwygCompatibility,
@@ -58,38 +59,54 @@ describe('Multilingual i18n Pack (zh-CN / en + ja/ko Roadmap) & English Prose Ty
     }
   });
 
-  it('maintains 100% key and {placeholder} parity between built-in zh-CN and en dictionaries', () => {
+  it('maintains 100% key and {placeholder} parity across built-in zh-CN, en, and ja dictionaries', () => {
     expect(LOCALE_OPTIONS.map((o) => o.id)).toEqual(['zh-CN', 'en', 'ja', 'ko']);
-    expect(LOCALE_OPTIONS.filter((o) => o.implemented).map((o) => o.id)).toEqual(['zh-CN', 'en']);
+    expect(LOCALE_OPTIONS.filter((o) => o.implemented).map((o) => o.id)).toEqual([
+      'zh-CN',
+      'en',
+      'ja',
+    ]);
     expect(resolveEffectiveLocale(undefined)).toBe('zh-CN');
     expect(resolveEffectiveLocale('en')).toBe('en');
-    expect(resolveEffectiveLocale('ja')).toBe('zh-CN');
+    expect(resolveEffectiveLocale('ja')).toBe('ja');
     expect(resolveEffectiveLocale('ko')).toBe('zh-CN');
 
     const zhLeaves = collectLeafEntries(ZH_CN_MESSAGES as unknown as Record<string, unknown>);
     const enLeaves = collectLeafEntries(EN_MESSAGES as unknown as Record<string, unknown>);
+    const jaLeaves = collectLeafEntries(JA_MESSAGES as unknown as Record<string, unknown>);
 
     expect(enLeaves.map((e) => e.key)).toEqual(zhLeaves.map((e) => e.key));
+    expect(jaLeaves.map((e) => e.key)).toEqual(zhLeaves.map((e) => e.key));
 
     for (let i = 0; i < zhLeaves.length; i++) {
       const zh = zhLeaves[i];
       const en = enLeaves[i];
+      const ja = jaLeaves[i];
       if (!zh.key.endsWith('.ruleNote')) {
         expect(zh.value.length, `zh-CN empty key: ${zh.key}`).toBeGreaterThan(0);
         expect(en.value.length, `en empty key: ${en.key}`).toBeGreaterThan(0);
+        expect(ja.value.length, `ja empty key: ${ja.key}`).toBeGreaterThan(0);
       }
       expect(
         extractPlaceholders(en.value),
-        `placeholder mismatch at ${zh.key}`
+        `en placeholder mismatch at ${zh.key}`
+      ).toEqual(extractPlaceholders(zh.value));
+      expect(
+        extractPlaceholders(ja.value),
+        `ja placeholder mismatch at ${zh.key}`
       ).toEqual(extractPlaceholders(zh.value));
     }
 
     expect(formatMsg(getMessages('en').header.updateAvailableTitle, { version: '0.4.0' })).toContain(
       'v0.4.0'
     );
+    expect(formatMsg(getMessages('ja').header.updateAvailableTitle, { version: '0.4.0' })).toContain(
+      'v0.4.0'
+    );
     // Scheme B deduplication guard: quickAiMessage must NOT embed `{quote}` in chat message
     expect(ZH_CN_MESSAGES.app.quickAiMessage).not.toContain('{quote}');
     expect(EN_MESSAGES.app.quickAiMessage).not.toContain('{quote}');
+    expect(JA_MESSAGES.app.quickAiMessage).not.toContain('{quote}');
   });
 
   it('defaults to zh-CN and persists one-click locale switching while keeping typography template independent', () => {

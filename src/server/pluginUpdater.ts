@@ -553,8 +553,8 @@ export class PluginUpdater {
     };
   }
 
-  private isEn(): boolean {
-    return resolveEffectiveLocale(this.getLocale?.()) === 'en';
+  private loc(): 'zh-CN' | 'en' | 'ja' {
+    return resolveEffectiveLocale(this.getLocale?.());
   }
 
   private emit(): void {
@@ -747,7 +747,8 @@ export class PluginUpdater {
           const installed = this.readInstalledDiskVersion();
           const hasNew = compareSemver(manifest.version, installed) > 0;
           if (force) {
-            if (this.isEn()) {
+            const l = this.loc();
+            if (l === 'en') {
               const srcLabel =
                 cand.id === 'cloudflare-r2'
                   ? 'Cloudflare R2'
@@ -757,6 +758,16 @@ export class PluginUpdater {
               this.statusMessage = hasNew
                 ? `New version v${manifest.version} found (via ${srcLabel})`
                 : `Already up to date (v${installed})`;
+            } else if (l === 'ja') {
+              const srcLabel =
+                cand.id === 'cloudflare-r2'
+                  ? 'Cloudflare R2 高速ミラー'
+                  : cand.id === 'github-release'
+                    ? 'GitHub Releases'
+                    : 'ローカル検証ソース';
+              this.statusMessage = hasNew
+                ? `新バージョン v${manifest.version} が見つかりました（取得元：${srcLabel}）`
+                : `最新バージョンです（v${installed}）`;
             } else {
               this.statusMessage = hasNew
                 ? `发现新版本 v${manifest.version}（来源：${cand.id === 'cloudflare-r2' ? 'Cloudflare R2 高速源' : cand.id === 'github-release' ? 'GitHub Releases' : '本地测试源'}）`
@@ -784,9 +795,13 @@ export class PluginUpdater {
     }
 
     if (force) {
-      this.errorMessage = this.isEn()
-        ? `Update check failed (both mirrors unreachable: ${lastErr || 'timeout'})`
-        : `检查更新失败（双源均暂不可达：${lastErr || '网络超时'}）`;
+      const l = this.loc();
+      this.errorMessage =
+        l === 'en'
+          ? `Update check failed (both mirrors unreachable: ${lastErr || 'timeout'})`
+          : l === 'ja'
+            ? `更新の確認に失敗しました（両ミラーへ接続できません：${lastErr || 'タイムアウト'}）`
+            : `检查更新失败（双源均暂不可达：${lastErr || '网络超时'}）`;
       this.statusMessage = null;
     }
     return false;
@@ -807,9 +822,13 @@ export class PluginUpdater {
     this.checking = true;
     this.errorMessage = null;
     if (force) {
-      this.statusMessage = this.isEn()
-        ? 'Checking R2 & GitHub mirrors for updates…'
-        : '正在连接双源镜像检查最新版本…';
+      const l = this.loc();
+      this.statusMessage =
+        l === 'en'
+          ? 'Checking R2 & GitHub mirrors for updates…'
+          : l === 'ja'
+            ? 'R2 と GitHub ミラーから最新バージョンを確認中…'
+            : '正在连接双源镜像检查最新版本…';
     }
     this.emit();
 
@@ -825,9 +844,13 @@ export class PluginUpdater {
   async installLatestUpdate(): Promise<PluginUpdateStatus> {
     if (this.updating || this.checking) return this.getStatus();
     if (!this.pluginRootDir) {
-      this.errorMessage = this.isEn()
-        ? 'Running from source repository; self-overwrite skipped (use one-click update inside installed plugin only)'
-        : '当前运行在源码开发目录，已自动跳过自覆盖（请仅在已安装插件目录下使用一键升级）';
+      const l = this.loc();
+      this.errorMessage =
+        l === 'en'
+          ? 'Running from source repository; self-overwrite skipped (use one-click update inside installed plugin only)'
+          : l === 'ja'
+            ? 'ソース開発ディレクトリで実行中のため自己上書きをスキップしました（インストール済みプラグインでのみ実行可能）'
+            : '当前运行在源码开发目录，已自动跳过自覆盖（请仅在已安装插件目录下使用一键升级）';
       this.emit();
       return this.getStatus();
     }
@@ -866,9 +889,13 @@ export class PluginUpdater {
         return this.getStatus();
       }
 
-      this.statusMessage = this.isEn()
-        ? `Downloading v${manifest.version} & verifying SHA-256…`
-        : `正在下载 v${manifest.version} 更新包并校验 SHA-256…`;
+      const l = this.loc();
+      this.statusMessage =
+        l === 'en'
+          ? `Downloading v${manifest.version} & verifying SHA-256…`
+          : l === 'ja'
+            ? `v${manifest.version} パッケージをダウンロードして SHA-256 を検証中…`
+            : `正在下载 v${manifest.version} 更新包并校验 SHA-256…`;
       this.emit();
 
       stageDir = path.join(this.stagingRoot, `v${manifest.version}-${Date.now()}`);
@@ -980,10 +1007,15 @@ export class PluginUpdater {
       this.invalidateDiskCache();
       this.activeMirrorId = usedMirror;
       const backendChanged = oldServerSha !== newServerSha || oldMcpCfgSha !== newMcpCfgSha;
-      if (this.isEn()) {
+      const doneLoc = this.loc();
+      if (doneLoc === 'en') {
         this.statusMessage = backendChanged
           ? `✅ Hot-updated to v${manifest.version}! UI & Hooks are ready; click Restart on the Plugins page (or next app launch) to activate the new backend.`
           : `✅ Hot-updated to v${manifest.version}! Close and reopen the Amark side pane to use the new version (no app restart needed).`;
+      } else if (doneLoc === 'ja') {
+        this.statusMessage = backendChanged
+          ? `✅ v${manifest.version} へのホットアップデートが完了しました！UI と Hook は即時反映済みです（バックエンド更新を含むため、プラグイン管理画面の Restart または次回起動で完全反映されます）。`
+          : `✅ v${manifest.version} へのホットアップデートが完了しました！右側の Amark ペインを一度閉じて開き直すと新バージョンが反映されます（アプリ再起動不要）。`;
       } else {
         this.statusMessage = backendChanged
           ? `✅ 已热升级至 v${manifest.version}！前端与 Hook 已即时就绪；本次含后端更新，在插件管理页点一次 Restart（或下次启动软件）即完整生效。`
@@ -1059,9 +1091,13 @@ export class PluginUpdater {
         }
       }
       this.invalidateDiskCache();
-      this.statusMessage = this.isEn()
-        ? `↩️ Rolled back to v${rbMeta.version} (reopen pane or click Restart on the Plugins page to restore previous process).`
-        : `↩️ 已回滚至上一版本 v${rbMeta.version}（重开面板或在插件页点 Restart 即可恢复旧版进程）。`;
+      const l = this.loc();
+      this.statusMessage =
+        l === 'en'
+          ? `↩️ Rolled back to v${rbMeta.version} (reopen pane or click Restart on the Plugins page to restore previous process).`
+          : l === 'ja'
+            ? `↩️ 前バージョン v${rbMeta.version} に復元しました（ペインを開き直すかプラグイン画面で Restart を押すと旧プロセスに戻ります）。`
+            : `↩️ 已回滚至上一版本 v${rbMeta.version}（重开面板或在插件页点 Restart 即可恢复旧版进程）。`;
       this.errorMessage = null;
       return this.getStatus();
     } catch (err) {

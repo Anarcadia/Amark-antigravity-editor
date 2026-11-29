@@ -1882,7 +1882,9 @@ export class DocumentStore {
       raw.cjkTemplateId === 'vmark-default' ||
       raw.cjkTemplateId === 'light-novel-corner' ||
       raw.cjkTemplateId === 'clean-no-space' ||
-      raw.cjkTemplateId === 'english-prose'
+      raw.cjkTemplateId === 'english-prose' ||
+      raw.cjkTemplateId === 'ja-standard' ||
+      raw.cjkTemplateId === 'ja-novel'
     ) {
       clean.cjkTemplateId = raw.cjkTemplateId;
     }
@@ -2202,9 +2204,11 @@ export class DocumentStore {
       const rawSummary = input.summary?.trim() || `AI ${input.action}`;
       const mergedSummary =
         stepCount > 1
-          ? (this.settings.locale === 'en'
-              ? `${rawSummary} (${stepCount} edits)`
-              : `${rawSummary}（共 ${stepCount} 处修改）`)
+          ? this.settings.locale === 'en'
+            ? `${rawSummary} (${stepCount} edits)`
+            : this.settings.locale === 'ja'
+              ? `${rawSummary}（計 ${stepCount} 箇所の更新）`
+              : `${rawSummary}（共 ${stepCount} 处修改）`
           : rawSummary;
 
       this.aiUndoBuffers.set(doc.docId, {
@@ -2314,22 +2318,28 @@ export class DocumentStore {
 
   private getUpdateSafetyBlockReason(): { ok: true } | { ok: false; reason: string } {
     this.flushAllDirtyToDisk();
-    const isEn = this.settings.locale === 'en';
+    const loc = this.settings.locale;
     for (const doc of this.docs.values()) {
       if (doc.diskConflict) {
         return {
           ok: false,
-          reason: isEn
-            ? `Document "${doc.title}" has an unresolved external disk conflict; please resolve it before updating.`
-            : `文档《${doc.title}》存在未决断的磁盘外部冲突，请先处理冲突后再升级插件`,
+          reason:
+            loc === 'en'
+              ? `Document "${doc.title}" has an unresolved external disk conflict; please resolve it before updating.`
+              : loc === 'ja'
+                ? `原稿「${doc.title}」に未解決の外部ファイル競合があります。競合を解決してから更新してください。`
+                : `文档《${doc.title}》存在未决断的磁盘外部冲突，请先处理冲突后再升级插件`,
         };
       }
       if (doc.pendingProposal) {
         return {
           ok: false,
-          reason: isEn
-            ? `Document "${doc.title}" has a pending AI edit proposal; please accept or reject it before updating.`
-            : `文档《${doc.title}》存在待审阅的 AI 修改建议，请先接受或忽略后再升级插件`,
+          reason:
+            loc === 'en'
+              ? `Document "${doc.title}" has a pending AI edit proposal; please accept or reject it before updating.`
+              : loc === 'ja'
+                ? `原稿「${doc.title}」に未確定の AI 改稿提案があります。採用または却下してから更新してください。`
+                : `文档《${doc.title}》存在待审阅的 AI 修改建议，请先接受或忽略后再升级插件`,
         };
       }
     }

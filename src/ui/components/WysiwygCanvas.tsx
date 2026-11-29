@@ -6,6 +6,7 @@ import TaskList from '@tiptap/extension-task-list';
 import TaskItem from '@tiptap/extension-task-item';
 import { CJKLetterSpacing } from '../extensions/cjkLetterSpacing/plugin.js';
 import { MarkdownImage } from '../extensions/markdownImage.js';
+import { JapaneseRuby } from '../extensions/japaneseRuby.js';
 import {
   computeMarkdownSelectionLines,
   htmlToMarkdownBody,
@@ -63,6 +64,7 @@ export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
     extensions: [
       StarterKit,
       MarkdownImage,
+      JapaneseRuby,
       Table.configure({ resizable: false }),
       TableRow,
       TableHeader,

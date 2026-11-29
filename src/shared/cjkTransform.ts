@@ -18,6 +18,10 @@ import {
   finalizeLightNovelSegment,
   stripHardEmdashSpacing,
 } from './lightNovelRules.js';
+import {
+  formatJapaneseProseSegment,
+  type JapaneseTypographyMode,
+} from './japaneseRules.js';
 import type { TypographyTemplateId } from './protocol.js';
 
 const CJK_RE = '[\u4e00-\u9fff\u3040-\u309f\u30a0-\u30ff\uac00-\ud7af]';
@@ -142,11 +146,36 @@ export const ENGLISH_PROSE_TEMPLATE: TypographyTemplate = {
   settings: ENGLISH_PROSE_SETTINGS,
 };
 
+export const JA_STANDARD_SETTINGS: CJKFormattingSettings = {
+  ...CLEAN_NO_SPACE_SETTINGS,
+  quoteStyle: 'corner',
+  cjkCornerQuotes: true,
+  cjkNestedQuotes: true,
+};
+
+export const JA_STANDARD_TEMPLATE: TypographyTemplate = {
+  id: 'ja-standard',
+  name: '日本語・標準組版（JTF / Web記事）',
+  description:
+    '遵循日本 JTF 标准：读点「、」归一、半角假名浊点合成、二倍破折号「――」(U+2015)、偶数省略号「……」、钩括弧「」/『』，不强插和欧硬空格',
+  settings: JA_STANDARD_SETTINGS,
+};
+
+export const JA_NOVEL_TEMPLATE: TypographyTemplate = {
+  id: 'ja-novel',
+  name: '日本語・小説／文芸組版（JIS / Pixiv）',
+  description:
+    '遵循 JIS X 4051 与商业文库/Pixiv/カクヨム规范：在日语标准组版基础上，自动补齐「！？　」后全角空、3连中黑转「……」、对话行首去缩进并保护振假名ルビ',
+  settings: JA_STANDARD_SETTINGS,
+};
+
 export const BUILTIN_TYPOGRAPHY_TEMPLATES: Record<TypographyTemplateId, TypographyTemplate> = {
   'vmark-default': VMARK_DEFAULT_TEMPLATE,
   'light-novel-corner': LIGHT_NOVEL_CORNER_TEMPLATE,
   'clean-no-space': CLEAN_NO_SPACE_TEMPLATE,
   'english-prose': ENGLISH_PROSE_TEMPLATE,
+  'ja-standard': JA_STANDARD_TEMPLATE,
+  'ja-novel': JA_NOVEL_TEMPLATE,
 };
 
 const STRUCTURAL_DELIMITERS = ['[^', '<!--', '```', '~~~', '$$', '[[', '`'] as const;
@@ -314,9 +343,19 @@ function runEnglishProsePipeline(markdown: string): string {
   return verifyIntegrity(markdown, formatted).ok ? formatted : markdown;
 }
 
+function runJapanesePipeline(markdown: string, mode: JapaneseTypographyMode): string {
+  const formatted = overFormattableSegments(markdown, (seg) =>
+    formatJapaneseProseSegment(seg, mode)
+  );
+  if (!hasIdenticalStructuralDelimiters(markdown, formatted)) {
+    return markdown;
+  }
+  return verifyIntegrity(markdown, formatted).ok ? formatted : markdown;
+}
+
 /**
  * Template-driven typography optimization entry point with structural integrity guard.
- * Supports `vmark-default`, `light-novel-corner`, `clean-no-space`, and `english-prose`.
+ * Supports `vmark-default`, `light-novel-corner`, `clean-no-space`, `english-prose`, `ja-standard`, and `ja-novel`.
  */
 export function optimizeCjkTypography(
   markdown: string,
@@ -329,6 +368,10 @@ export function optimizeCjkTypography(
       return runCleanNoSpacePipeline(markdown);
     case 'english-prose':
       return runEnglishProsePipeline(markdown);
+    case 'ja-standard':
+      return runJapanesePipeline(markdown, 'ja-standard');
+    case 'ja-novel':
+      return runJapanesePipeline(markdown, 'ja-novel');
     case 'vmark-default':
     default:
       return runVmarkDefaultPipeline(markdown);

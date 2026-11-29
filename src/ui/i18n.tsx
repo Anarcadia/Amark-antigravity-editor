@@ -10,7 +10,7 @@ import {
 } from '../shared/i18n/index.js';
 
 interface I18nContextValue {
-  locale: 'zh-CN' | 'en';
+  locale: 'zh-CN' | 'en' | 'ja';
   rawLocale: LocaleId;
   m: AmarkMessages;
   fmt: typeof formatMsg;
@@ -51,6 +51,7 @@ export const I18nProvider: React.FC<{
   useEffect(() => {
     if (typeof document !== 'undefined') {
       document.documentElement.lang = effective;
+      document.documentElement.dataset.locale = effective;
     }
   }, [effective]);
 

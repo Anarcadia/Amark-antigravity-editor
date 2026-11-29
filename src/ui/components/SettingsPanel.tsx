@@ -138,6 +138,18 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
       desc: s.templates.englishProse.desc,
       ruleNote: s.templates.englishProse.ruleNote,
     },
+    {
+      id: 'ja-standard',
+      name: s.templates.jaStandard.name,
+      desc: s.templates.jaStandard.desc,
+      ruleNote: s.templates.jaStandard.ruleNote,
+    },
+    {
+      id: 'ja-novel',
+      name: s.templates.jaNovel.name,
+      desc: s.templates.jaNovel.desc,
+      ruleNote: s.templates.jaNovel.ruleNote,
+    },
   ];
 
   const mirrorLabel =
@@ -212,6 +224,13 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                 onClick={() => onUpdateSettings({ locale: 'en' })}
               >
                 English
+              </button>
+              <button
+                type="button"
+                className={locale === 'ja' ? 'active' : ''}
+                onClick={() => onUpdateSettings({ locale: 'ja' })}
+              >
+                日本語
               </button>
             </div>
           </div>
@@ -580,10 +599,6 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
           </div>
 
           <div className="vmark-skin-grid" style={{ paddingTop: 2 }}>
-            <button type="button" className="vmark-skin-option is-reserved" disabled>
-              <span>{s.templates.jaReserved}</span>
-              <span className="vmark-skin-badge">{s.typoPlannedBadge}</span>
-            </button>
             <button type="button" className="vmark-skin-option is-reserved" disabled>
               <span>{s.templates.koReserved}</span>
               <span className="vmark-skin-badge">{s.typoPlannedBadge}</span>

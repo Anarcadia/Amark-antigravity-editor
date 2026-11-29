@@ -28,7 +28,9 @@ export type TypographyTemplateId =
   | 'vmark-default'
   | 'light-novel-corner'
   | 'clean-no-space'
-  | 'english-prose';
+  | 'english-prose'
+  | 'ja-standard'
+  | 'ja-novel';
 
 export type ReformatPresetId = 'unicode-plain' | 'markdown-repair' | 'obsidian-syntax';
 

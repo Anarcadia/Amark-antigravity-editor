@@ -1830,3 +1830,39 @@ body,
   gap: 5px;
   flex-shrink: 0;
 }
+
+/* Native Japanese Font Stack (Eliminates Han Unification Chinese Glyph Bleed / 中華フォント回避)
+   & JIS X 4051 Strict Kinsoku Shori (`line-break: strict`) + Furigana Ruby Rendering */
+:root[data-locale="ja"] {
+  --font-ui: "Google Sans Flex", -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Yu Gothic", "Meiryo", "Noto Sans JP", sans-serif;
+}
+
+:root[data-locale="ja"] .ProseMirror,
+.vmark-editor-stage[data-typo-template="ja-standard"] .ProseMirror,
+.vmark-editor-stage[data-typo-template="ja-novel"] .ProseMirror {
+  font-family: "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic", "Yu Gothic Medium", "Meiryo", "Noto Sans JP", var(--font-ui);
+  line-break: strict;
+  word-break: normal;
+  overflow-wrap: anywhere;
+  hanging-punctuation: allow-end;
+}
+
+:root[data-locale="ja"] .vmark-source-host .cm-content,
+.vmark-editor-stage[data-typo-template="ja-standard"] .vmark-source-host .cm-content,
+.vmark-editor-stage[data-typo-template="ja-novel"] .vmark-source-host .cm-content {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Hiragino Sans", "Yu Gothic UI", "Meiryo", monospace;
+  line-break: strict;
+}
+
+.ProseMirror ruby,
+.ProseMirror ruby.vmark-ja-ruby {
+  ruby-align: center;
+  ruby-position: over;
+}
+
+.ProseMirror ruby rt {
+  font-size: 0.56em;
+  line-height: 1.05;
+  color: var(--text-secondary);
+  user-select: none;
+}

@@ -1,6 +1,7 @@
 import type { LocaleId, ReformatPresetId } from '../protocol.js';
 import { ZH_CN_MESSAGES, type AmarkMessages } from './zh-CN.js';
 import { EN_MESSAGES } from './en.js';
+import { JA_MESSAGES } from './ja.js';
 
 export type { AmarkMessages } from './zh-CN.js';
 
@@ -44,18 +45,22 @@ export interface LocaleOptionMeta {
 export const LOCALE_OPTIONS: ReadonlyArray<LocaleOptionMeta> = [
   { id: 'zh-CN', nativeLabel: '简体中文', englishLabel: 'Chinese (Simplified)', implemented: true },
   { id: 'en', nativeLabel: 'English', englishLabel: 'English', implemented: true },
-  { id: 'ja', nativeLabel: '日本語', englishLabel: 'Japanese', implemented: false },
+  { id: 'ja', nativeLabel: '日本語', englishLabel: 'Japanese', implemented: true },
   { id: 'ko', nativeLabel: '한국어', englishLabel: 'Korean', implemented: false },
 ];
 
-export function resolveEffectiveLocale(locale?: LocaleId | string | null): 'zh-CN' | 'en' {
+export function resolveEffectiveLocale(locale?: LocaleId | string | null): 'zh-CN' | 'en' | 'ja' {
   if (locale === 'en') return 'en';
-  // Phase 1: default to 'zh-CN'; reserved 'ja' / 'ko' gracefully fall back to 'zh-CN' until Phase 2
+  if (locale === 'ja') return 'ja';
+  // Default to 'zh-CN'; reserved 'ko' gracefully falls back to 'zh-CN' until Phase 3
   return 'zh-CN';
 }
 
 export function getMessages(locale?: LocaleId | string | null): AmarkMessages {
-  return resolveEffectiveLocale(locale) === 'en' ? EN_MESSAGES : ZH_CN_MESSAGES;
+  const eff = resolveEffectiveLocale(locale);
+  if (eff === 'en') return EN_MESSAGES;
+  if (eff === 'ja') return JA_MESSAGES;
+  return ZH_CN_MESSAGES;
 }
 
 /**

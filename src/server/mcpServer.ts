@@ -664,7 +664,14 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
         themeMode: z.enum(['system', 'light', 'dark']).optional(),
         skinPreset: z.enum(['meadow-inkstone', 'forest-night']).optional(),
         cjkTemplateId: z
-          .enum(['vmark-default', 'light-novel-corner', 'clean-no-space', 'english-prose'])
+          .enum([
+            'vmark-default',
+            'light-novel-corner',
+            'clean-no-space',
+            'english-prose',
+            'ja-standard',
+            'ja-novel',
+          ])
           .optional(),
         cjkVisualSpacing: z.boolean().optional(),
         editorFontSize: z.enum(['sm', 'md', 'lg']).optional(),

@@ -161,7 +161,7 @@ export const ZH_CN_MESSAGES = {
     langActiveBadge: '当前使用',
     langSwitchBadge: '一键切换',
     langPlannedBadge: '路线预留',
-    langPlannedTip: '日语与韩语界面包已预留架构槽位，将在后续版本实装',
+    langPlannedTip: '韩语界面包已预留架构槽位，将在后续版本实装',
     // Skin section
     skinCardTitle: '外观模式与内置皮肤',
     followSystemBtnOn: '跟随系统夜间模式：已开启',
@@ -243,7 +243,18 @@ export const ZH_CN_MESSAGES = {
         ruleNote:
           '安全边界：严密保护代码块、行内代码、URL 链接与 YAML 元数据，绝不将英文半角逗号/句号误转为中文全角标点。',
       },
-      jaReserved: '🇯🇵 日语 · JIS 行头禁则与假名间距',
+      jaStandard: {
+        name: '日语标准组版 · JTF / Web 记事',
+        desc: '遵循日本 JTF 标准：读点「、」归一、半角假名浊点合成（ｶﾞ→ガ）、二倍破折号「――」(U+2015)、偶数省略号「……」、钩括弧「」/『』，不强插和欧硬空格。',
+        ruleNote:
+          '非破坏保障：采用专项半角假名映射，绝不使用全局 NFKC 误伤全角空格「　」、丸数字「①」与单位符号。',
+      },
+      jaNovel: {
+        name: '日语小说与文芸组版 · JIS / Pixiv',
+        desc: '遵循 JIS X 4051 与商业文库/カクヨム/Pixiv 规范：自动补齐「！？　」后全角空格、3连中黑转「……」、对话行首去缩进，无损保护振假名ルビ。',
+        ruleNote:
+          '文芸专享：原生支持 <ruby>漢字<rt>かんじ</rt></ruby> 与「｜漢字《かんじ》」振假名及日系颜文字无损往返。',
+      },
       koReserved: '🇰🇷 韩语 · Hangul 语节与引号规范',
     },
     // Practical options

@@ -58,25 +58,25 @@ function readJsonSafe<T>(filePath: string): T | null {
   }
 }
 
-function clipText(raw: string, limit = 1600, isEn = false): string {
+function clipText(raw: string, limit = 1600, loc: 'zh-CN' | 'en' | 'ja' = 'zh-CN'): string {
   if (raw.length <= limit) return raw;
   const half = Math.floor((limit - 100) / 2);
   const omitted = raw.length - half * 2;
-  return (
-    raw.slice(0, half) +
-    (isEn
+  const mid =
+    loc === 'en'
       ? `\n...[omitted ${omitted} chars; call amark_read if full passage is needed]...\n`
-      : `\n...[中间省略 ${omitted} 字，如需完整段落可调用 amark_read]...\n`) +
-    raw.slice(-half)
-  );
+      : loc === 'ja'
+        ? `\n...[中略 ${omitted} 文字・全文が必要な場合は amark_read を呼び出してください]...\n`
+        : `\n...[中间省略 ${omitted} 字，如需完整段落可调用 amark_read]...\n`;
+  return raw.slice(0, half) + mid + raw.slice(-half);
 }
 
 function buildHandoffPromptBlock(
   handoff: GlobalChatHandoff,
   resolvedWs: string,
-  isEn = false
+  loc: 'zh-CN' | 'en' | 'ja' = 'zh-CN'
 ): string {
-  if (isEn) {
+  if (loc === 'en') {
     const openCallHint = handoff.filePath
       ? `In the very first step of your reply, call amark_open(filePath=${JSON.stringify(handoff.filePath)}${
           resolvedWs ? `, workspaceDir=${JSON.stringify(resolvedWs)}` : ''
@@ -90,7 +90,25 @@ function buildHandoffPromptBlock(
       `Document: ${handoff.filePath || handoff.docTitle} (Lines ${handoff.fromLine}-${handoff.toLine}, Rev ${
         handoff.revision || 'rev-1'
       })\n` +
-      `Selected text:\n"""\n${clipText(String(handoff.selectedText || ''), 1600, true)}\n"""`
+      `Selected text:\n"""\n${clipText(String(handoff.selectedText || ''), 1600, 'en')}\n"""`
+    );
+  }
+
+  if (loc === 'ja') {
+    const openCallHint = handoff.filePath
+      ? `応答の最初のステップでただちに amark_open(filePath=${JSON.stringify(handoff.filePath)}${
+          resolvedWs ? `, workspaceDir=${JSON.stringify(resolvedWs)}` : ''
+        }) を呼び出して右サイドペインにこの原稿を自動で開き、その後で以下の選択箇所に対するユーザーの指示を実行してください（本文の書き換えは amark_edit を呼び出して右側の原稿へ直接適用してください）：`
+      : `Amark フル画面で開かれている原稿「${handoff.docTitle}」の以下の選択箇所に対してユーザーの指示を実行してください：`;
+
+    return (
+      `[Amark フル画面執筆連携タスク]\n` +
+      `${openCallHint}\n` +
+      `ユーザー指示：「${handoff.promptPrefix}」\n` +
+      `対象原稿：${handoff.filePath || handoff.docTitle}（${handoff.fromLine}〜${handoff.toLine} 行目、版 ${
+        handoff.revision || 'rev-1'
+      }）\n` +
+      `選択テキスト：\n"""\n${clipText(String(handoff.selectedText || ''), 1600, 'ja')}\n"""`
     );
   }
 
@@ -107,7 +125,7 @@ function buildHandoffPromptBlock(
     `文档：${handoff.filePath || handoff.docTitle}（第 ${handoff.fromLine}-${handoff.toLine} 行，版本 ${
       handoff.revision || 'rev-1'
     }）\n` +
-    `选区原文：\n"""\n${clipText(String(handoff.selectedText || ''), 1600, false)}\n"""`
+    `选区原文：\n"""\n${clipText(String(handoff.selectedText || ''), 1600, 'zh-CN')}\n"""`
   );
 }
 
@@ -193,7 +211,7 @@ export function runHookFromPayload(
     focus?.locale ??
     readJsonSafe<{ settings?: { locale?: LocaleId } }>(path.join(dataDir, 'state.json'))?.settings
       ?.locale;
-  const isEn = resolveEffectiveLocale(rawLocale) === 'en';
+  const effLocale = resolveEffectiveLocale(rawLocale);
 
   // Persist session -> workspaceRoot only when absent or changed (avoiding redundant per-step disk writes)
   if (cid && resolvedWs) {
@@ -249,16 +267,19 @@ export function runHookFromPayload(
       const linkMd = handoff.filePath
         ? `[${handoff.docTitle}](${toPortableFileUrl(handoff.filePath)})`
         : `**${handoff.docTitle}**`;
-      const userBanner = isEn
-        ? `✦ **Queued Writing Handoff** · ${linkMd} (Lines ${handoff.fromLine}–${handoff.toLine}): *"${handoff.promptPrefix}"* — Send any message (e.g. "go") to open the document in the right pane and run it, or click the file link above directly.`
-        : `✦ **已接力全屏写作指令** · ${linkMd}（第 ${handoff.fromLine}–${handoff.toLine} 行）：` +
-          `*「${handoff.promptPrefix}」* —— 直接发送任意消息（如输入“开始”）即刻自动展开右侧文档并执行，或直接左键点击上方文件名立即展开。`;
+      const userBanner =
+        effLocale === 'en'
+          ? `✦ **Queued Writing Handoff** · ${linkMd} (Lines ${handoff.fromLine}–${handoff.toLine}): *"${handoff.promptPrefix}"* — Send any message (e.g. "go") to open the document in the right pane and run it, or click the file link above directly.`
+          : effLocale === 'ja'
+            ? `✦ **執筆連携指示を引き継ぎました** · ${linkMd}（${handoff.fromLine}–${handoff.toLine} 行目）：*「${handoff.promptPrefix}」* —— そのまま任意のメッセージ（「開始」など）を送信すると右ペインで原稿を開いて実行します（上のファイル名をクリックして直接開くこともできます）。`
+            : `✦ **已接力全屏写作指令** · ${linkMd}（第 ${handoff.fromLine}–${handoff.toLine} 行）：` +
+              `*「${handoff.promptPrefix}」* —— 直接发送任意消息（如输入“开始”）即刻自动展开右侧文档并执行，或直接左键点击上方文件名立即展开。`;
 
       return {
         injectSteps: [
           {
             systemMessage: {
-              systemMessage: buildHandoffPromptBlock(handoff, resolvedWs, isEn),
+              systemMessage: buildHandoffPromptBlock(handoff, resolvedWs, effLocale),
               metadata: { user_markdown: userBanner },
             },
           },
@@ -306,9 +327,12 @@ export function runHookFromPayload(
             systemMessage: {
               systemMessage: '',
               metadata: {
-                user_markdown: isEn
-                  ? `📝 **Continue Full-Page Draft**: Recently opened ${linkMd} in Amark — click the filename to slide it open in the right side pane.`
-                  : `📝 **继续全屏文稿**：刚刚在 Amark 全屏打开了 ${linkMd} —— 单击文件名即可在右侧边栏滑出继续共写。`,
+                user_markdown:
+                  effLocale === 'en'
+                    ? `📝 **Continue Full-Page Draft**: Recently opened ${linkMd} in Amark — click the filename to slide it open in the right side pane.`
+                    : effLocale === 'ja'
+                      ? `📝 **フル画面の原稿を続けて編集**：直前に Amark で ${linkMd} を開いていました —— ファイル名をクリックすると右サイドペインに開いて共同執筆を続けられます。`
+                      : `📝 **继续全屏文稿**：刚刚在 Amark 全屏打开了 ${linkMd} —— 单击文件名即可在右侧边栏滑出继续共写。`,
               },
             },
           },
@@ -328,7 +352,7 @@ export function runHookFromPayload(
   if (resolvedWs) {
     const handoff = tryClaimGlobalHandoff(focusDir, sessionsDir, cid, resolvedWs);
     if (handoff) {
-      blocks.push(buildHandoffPromptBlock(handoff, resolvedWs, isEn));
+      blocks.push(buildHandoffPromptBlock(handoff, resolvedWs, effLocale));
     }
   }
 
@@ -342,15 +366,25 @@ export function runHookFromPayload(
     if (unconsumedPins.length > 0) {
       if (!focus.nativeContextActive) {
         const quoteLines = unconsumedPins.map((q) => {
-          const fallbackDoc = isEn ? 'Current Document' : '当前文档';
+          const fallbackDoc =
+            effLocale === 'en'
+              ? 'Current Document'
+              : effLocale === 'ja'
+                ? '現在の原稿'
+                : '当前文档';
           const loc = `${q.filePath || q.docTitle || fallbackDoc} (L${q.fromLine}-L${q.toLine})`;
-          const head = isEn ? `[Quote #${q.index} · ${loc}]` : `[引用 #${q.index} · ${loc}]`;
-          return `${head}\n"""\n${clipText(String(q.text || ''), 1200, isEn)}\n"""`;
+          const head =
+            effLocale === 'en'
+              ? `[Quote #${q.index} · ${loc}]`
+              : `[引用 #${q.index} · ${loc}]`;
+          return `${head}\n"""\n${clipText(String(q.text || ''), 1200, effLocale)}\n"""`;
         });
         blocks.push(
-          isEn
+          effLocale === 'en'
             ? `[Amark Pinned Quotes (${unconsumedPins.length} total)]\n${quoteLines.join('\n\n')}`
-            : `【Amark 本轮固定引用（共 ${unconsumedPins.length} 处）】\n${quoteLines.join('\n\n')}`
+            : effLocale === 'ja'
+              ? `【Amark 固定引用（計 ${unconsumedPins.length} 箇所）】\n${quoteLines.join('\n\n')}`
+              : `【Amark 本轮固定引用（共 ${unconsumedPins.length} 处）】\n${quoteLines.join('\n\n')}`
         );
       }
       const mergedIds = [...alreadyConsumedSet, ...unconsumedPins.map((q) => q.id)].slice(-60);
@@ -395,17 +429,25 @@ export function runHookFromPayload(
     const selHash = crypto.createHash('sha256').update(hashInput, 'utf8').digest('hex').slice(0, 20);
 
     if (selHash !== prevTrack.lastHash) {
-      const docLabel = focus.filePath || focus.title || (isEn ? 'Current Document' : '当前文档');
+      const docLabel =
+        focus.filePath ||
+        focus.title ||
+        (effLocale === 'en' ? 'Current Document' : effLocale === 'ja' ? '現在の原稿' : '当前文档');
       blocks.push(
-        isEn
+        effLocale === 'en'
           ? `[Amark Live Selection Monitor (The user is currently highlighting this passage in the right editor; if the user refers to "this passage / polish / rewrite" without specifying another location, apply to this live selection, superseding earlier live selections)]\n` +
               `Document: ${docLabel} (Lines ${sel.fromLine}-${sel.toLine}, Rev ${
                 focus.revision || 'rev-1'
-              })\n"""\n${clipText(selText, 1600, true)}\n"""`
-          : `[Amark 实时框选监控（用户鼠标此刻正在右侧编辑器实时高亮框选以下唯一段落；若用户提及“这段/这里/润色/重写”等而未另行指明位置，默认针对此实时框选内容，并覆盖更早的实时框选）]\n` +
-              `文档：${docLabel}（第 ${sel.fromLine}-${sel.toLine} 行，版本 ${
-                focus.revision || 'rev-1'
-              }）\n"""\n${clipText(selText, 1600, false)}\n"""`
+              })\n"""\n${clipText(selText, 1600, 'en')}\n"""`
+          : effLocale === 'ja'
+            ? `[Amark リアルタイム選択モニター（ユーザーは現在右エディタで以下の箇所を選択中です。「ここ／この箇所／書き直して」など場所を明示しない指示は、過去の選択よりこの最新選択箇所を優先対象としてください）]\n` +
+                `対象原稿：${docLabel}（${sel.fromLine}〜${sel.toLine} 行目、版 ${
+                  focus.revision || 'rev-1'
+                }）\n"""\n${clipText(selText, 1600, 'ja')}\n"""`
+            : `[Amark 实时框选监控（用户鼠标此刻正在右侧编辑器实时高亮框选以下唯一段落；若用户提及“这段/这里/润色/重写”等而未另行指明位置，默认针对此实时框选内容，并覆盖更早的实时框选）]\n` +
+                `文档：${docLabel}（第 ${sel.fromLine}-${sel.toLine} 行，版本 ${
+                  focus.revision || 'rev-1'
+                }）\n"""\n${clipText(selText, 1600, 'zh-CN')}\n"""`
       );
       atomicWriteFileSyncCrossPlatform(
         injectedTrackPath,
@@ -414,11 +456,16 @@ export function runHookFromPayload(
     } else if (isFirstStepOfTurn) {
       const nextCount = (prevTrack.sameCount || 0) + 1;
       if (nextCount >= 3) {
-        const docLabel = focus.title || focus.filePath || (isEn ? 'Current Document' : '当前文档');
+        const docLabel =
+          focus.title ||
+          focus.filePath ||
+          (effLocale === 'en' ? 'Current Document' : effLocale === 'ja' ? '現在の原稿' : '当前文档');
         blocks.push(
-          isEn
+          effLocale === 'en'
             ? `[Amark Live Selection Held: user still highlights ${docLabel} Lines ${sel.fromLine}-${sel.toLine}]`
-            : `[Amark 实时框选保持中：用户仍高亮框选 ${docLabel} 第 ${sel.fromLine}-${sel.toLine} 行]`
+            : effLocale === 'ja'
+              ? `[Amark 選択維持中：ユーザーは引き続き ${docLabel} の ${sel.fromLine}〜${sel.toLine} 行目を選択しています]`
+              : `[Amark 实时框选保持中：用户仍高亮框选 ${docLabel} 第 ${sel.fromLine}-${sel.toLine} 行]`
         );
         atomicWriteFileSyncCrossPlatform(
           injectedTrackPath,
@@ -433,9 +480,11 @@ export function runHookFromPayload(
     }
   } else if (prevTrack.lastHash && isFirstStepOfTurn) {
     blocks.push(
-      isEn
+      effLocale === 'en'
         ? '[Amark Live Selection Monitor] The user cleared the live text selection in the right editor (no active live selection).'
-        : '[Amark 实时框选监控] 用户已取消右侧编辑器中的实时文字框选（当前无实时框选段落）。'
+        : effLocale === 'ja'
+          ? '[Amark リアルタイム選択モニター] ユーザーが右エディタのテキスト選択を解除しました（現在選択中の箇所はありません）。'
+          : '[Amark 实时框选监控] 用户已取消右侧编辑器中的实时文字框选（当前无实时框选段落）。'
     );
     atomicWriteFileSyncCrossPlatform(
       injectedTrackPath,
