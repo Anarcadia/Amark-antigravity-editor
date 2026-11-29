@@ -26,6 +26,7 @@
     "build:ui": "vite build --config vite.ui.config.ts && node -e \"import('node:fs').then(fs=>{fs.rmSync('dist/ui/app.html',{force:true});fs.renameSync('dist/ui/index.html','dist/ui/app.html')})\"",
     "build:server": "node scripts/build-node.mjs",
     "release:pack": "pnpm run build && node scripts/pack-release.mjs && pnpm test",
+    "release:r2": "node scripts/publish-r2.mjs",
     "install:plugin": "node scripts/install-plugin.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",

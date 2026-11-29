@@ -58,6 +58,7 @@ async function main(): Promise<void> {
 
   const transport = new StdioServerTransport();
   await mcpServer.connect(transport);
+  store.startBackgroundUpdateCheck();
 
   let shuttingDown = false;
   const shutdown = async () => {

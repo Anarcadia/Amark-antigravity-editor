@@ -107,7 +107,7 @@ export class WsBridgeServer {
           return;
         }
 
-        this.handleClientMessage(ws, msg);
+        void this.handleClientMessage(ws, msg);
       });
 
       ws.on('close', () => {
@@ -130,7 +130,7 @@ export class WsBridgeServer {
     return this.clientSessions.get(ws) ?? this.store.markSessionActive(undefined);
   }
 
-  private handleClientMessage(ws: WebSocket, msg: WsClientMessage): void {
+  private async handleClientMessage(ws: WebSocket, msg: WsClientMessage): Promise<void> {
     const requestId = 'requestId' in msg ? msg.requestId : undefined;
     try {
       switch (msg.type) {
@@ -281,6 +281,12 @@ export class WsBridgeServer {
         case 'resolve_disk_conflict': {
           const sid = this.resolveMsgSession(ws, msg.sessionId);
           const snapshot = this.store.resolveDiskConflict(msg.docId, msg.resolution, sid);
+          this.send(ws, { type: 'state', snapshot });
+          break;
+        }
+        case 'plugin_update': {
+          const sid = this.resolveMsgSession(ws, msg.sessionId);
+          const snapshot = await this.store.runPluginUpdate(msg.action, msg.force ?? true, sid);
           this.send(ws, { type: 'state', snapshot });
           break;
         }

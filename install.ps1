@@ -22,11 +22,8 @@ if (-not (Test-Path $ReleaseDir)) {
   }
 }
 
-New-Item -ItemType Directory -Force -Path $TargetParent | Out-Null
-if (Test-Path $TargetDir) {
-  Remove-Item -Recurse -Force $TargetDir
-}
-Copy-Item -Recurse -Force $ReleaseDir $TargetDir
+New-Item -ItemType Directory -Force -Path $TargetDir | Out-Null
+Copy-Item -Path (Join-Path $ReleaseDir "*") -Destination $TargetDir -Recurse -Force
 
 Write-Host "✅ Installed Amark to $TargetDir"
 Write-Host "   Open Google Antigravity -> Side Pane (+) -> Amark to start editing."

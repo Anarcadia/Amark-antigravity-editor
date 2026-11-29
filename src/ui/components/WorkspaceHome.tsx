@@ -24,6 +24,8 @@ interface WorkspaceHomeProps {
   lastHostFile: HostFileDescriptor | null;
   transportKind: TransportKind;
   settingsOpen: boolean;
+  hasUpdate?: boolean;
+  latestVersion?: string | null;
   onToggleSettings: () => void;
   onBrowseDir: (dirPath?: string) => void;
   onOpenFile: (filePath: string) => void;
@@ -38,6 +40,8 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
   lastHostFile,
   transportKind,
   settingsOpen,
+  hasUpdate = false,
+  latestVersion = null,
   onToggleSettings,
   onBrowseDir,
   onOpenFile,
@@ -82,6 +86,8 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
         <HeaderRightCluster
           transportKind={transportKind}
           settingsOpen={settingsOpen}
+          hasUpdate={hasUpdate}
+          latestVersion={latestVersion}
           onToggleSettings={onToggleSettings}
         />
       </div>

@@ -5,6 +5,8 @@ import type { TransportKind } from '../../shared/protocol.js';
 interface HeaderRightClusterProps {
   transportKind: TransportKind;
   settingsOpen: boolean;
+  hasUpdate?: boolean;
+  latestVersion?: string | null;
   onToggleSettings: () => void;
 }
 
@@ -35,6 +37,8 @@ const SYNC_COPY: Record<
 export const HeaderRightCluster: React.FC<HeaderRightClusterProps> = ({
   transportKind,
   settingsOpen,
+  hasUpdate = false,
+  latestVersion = null,
   onToggleSettings,
 }) => {
   const [tipVisible, setTipVisible] = useState(false);
@@ -69,10 +73,17 @@ export const HeaderRightCluster: React.FC<HeaderRightClusterProps> = ({
         type="button"
         className={`vmark-settings-trigger ${settingsOpen ? 'is-active' : ''}`}
         onClick={onToggleSettings}
-        title={settingsOpen ? '关闭设置并返回' : '打开 Amark 设置'}
+        title={
+          settingsOpen
+            ? '关闭设置并返回'
+            : hasUpdate && latestVersion
+              ? `发现新版本 v${latestVersion} · 打开设置一键升级`
+              : '打开 Amark 设置'
+        }
       >
         <Settings size={13} />
         <span>设置</span>
+        {hasUpdate && <span className="vmark-update-dot" aria-label="发现新版本" />}
       </button>
 
       <div

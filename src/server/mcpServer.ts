@@ -738,5 +738,27 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
     }
   );
 
+  server.registerTool(
+    'amark_app_update',
+    {
+      title: 'App Plugin Self-Update',
+      description: 'Internal app-only tool to check, install, or roll back Amark plugin updates.',
+      inputSchema: {
+        sessionId: z.string().optional(),
+        action: z.enum(['check', 'install', 'rollback']),
+        force: z.boolean().optional(),
+      },
+      _meta: APP_ONLY_META,
+    },
+    async (args, extra) => {
+      const sid = store.markSessionActive(extractSessionId(extra, args.sessionId));
+      const snapshot = await store.runPluginUpdate(args.action, args.force ?? true, sid);
+      return {
+        content: [{ type: 'text', text: `update:${args.action}` }],
+        structuredContent: snapshot as unknown as Record<string, unknown>,
+      };
+    }
+  );
+
   return server;
 }

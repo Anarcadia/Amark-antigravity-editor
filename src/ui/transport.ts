@@ -605,6 +605,30 @@ export class AdaptiveEditorTransport {
     if (snap && snap.workspace) this.deliverSnapshot(snap as unknown as DocumentSnapshot);
   }
 
+  async runPluginUpdate(
+    action: 'check' | 'install' | 'rollback',
+    force = true
+  ): Promise<void> {
+    if (action !== 'check') {
+      await this.flushPendingSync();
+    }
+    if (
+      this.sendWs({
+        type: 'plugin_update',
+        sessionId: this.sessionId,
+        action,
+        force,
+      })
+    ) {
+      return;
+    }
+    const snap = await this.callAppTool<DocumentSnapshot & Record<string, unknown>>(
+      'amark_app_update',
+      { action, force }
+    );
+    if (snap && snap.workspace) this.deliverSnapshot(snap as unknown as DocumentSnapshot);
+  }
+
   destroy(): void {
     if (this.pendingSyncArgs && !this.destroyed) {
       void this.flushPendingSync();

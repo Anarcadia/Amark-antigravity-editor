@@ -21,6 +21,7 @@ import {
   pathComparisonKey,
 } from './fsPlatform.js';
 import { mergeThreeWay } from './threeWayMerge.js';
+import { PluginUpdater } from './pluginUpdater.js';
 import {
   DEFAULT_AMARK_SETTINGS,
   type AmarkSettings,
@@ -29,6 +30,7 @@ import {
   type DocumentSnapshot,
   type GlobalChatHandoff,
   type PinnedQuote,
+  type PluginUpdateStatus,
   type ReviewProposal,
   type SelectionInfo,
   type WorkspaceState,
@@ -41,6 +43,9 @@ export interface DocumentStoreOptions {
   workspaceDir?: string;
   initialFilePath?: string;
   autoSaveDelayMs?: number;
+  pluginRootDir?: string | null;
+  loopbackUpdateOrigin?: string;
+  runningVersion?: string;
 }
 
 interface InternalDoc {
@@ -222,6 +227,7 @@ export class DocumentStore {
   private settings: AmarkSettings = { ...DEFAULT_AMARK_SETTINGS };
   private pendingGlobalHandoff: GlobalChatHandoff | null = null;
   private sessionsWatcher?: fs.FSWatcher;
+  private readonly updater: PluginUpdater;
 
   constructor(options: DocumentStoreOptions) {
     this.dataDir = normalizeCanonicalPath(options.dataDir);
@@ -238,6 +244,19 @@ export class DocumentStore {
     fs.mkdirSync(this.draftsDir, { recursive: true });
     fs.mkdirSync(this.sessionsDir, { recursive: true });
     fs.mkdirSync(this.focusDir, { recursive: true });
+
+    this.updater = new PluginUpdater({
+      dataDir: this.dataDir,
+      pluginRootDir: options.pluginRootDir,
+      loopbackOrigin: options.loopbackUpdateOrigin,
+      runningVersion: options.runningVersion,
+      beforeMutateGate: () => this.getUpdateSafetyBlockReason(),
+      onStateChange: () => {
+        for (const sid of this.sessions.keys()) {
+          this.emitSessionChange(sid);
+        }
+      },
+    });
 
     this.pruneStaleIpcFiles();
     this.restoreFromDisk(options.initialFilePath);
@@ -457,6 +476,7 @@ export class DocumentStore {
 
   closeWatchers(): void {
     this.flushAllDirtyToDisk();
+    this.updater.stop();
     try {
       this.sessionsWatcher?.close();
     } catch {
@@ -852,6 +872,7 @@ export class DocumentStore {
         externalRecentFiles,
         workspace,
         settings: { ...this.settings },
+        updateStatus: this.updater.getStatus(),
       };
     }
 
@@ -885,6 +906,7 @@ export class DocumentStore {
       externalRecentFiles,
       workspace,
       settings: { ...this.settings },
+      updateStatus: this.updater.getStatus(),
     };
   }
 
@@ -2120,5 +2142,48 @@ export class DocumentStore {
     this.persistDocNow(doc);
     this.emitDocChange(doc.docId);
     return this.toSnapshot(session, doc);
+  }
+
+  startBackgroundUpdateCheck(delayMs = 4500): void {
+    this.updater.startQuietBackgroundCheck(delayMs);
+  }
+
+  getUpdateStatus(): PluginUpdateStatus {
+    return this.updater.getStatus();
+  }
+
+  private getUpdateSafetyBlockReason(): { ok: true } | { ok: false; reason: string } {
+    this.flushAllDirtyToDisk();
+    for (const doc of this.docs.values()) {
+      if (doc.diskConflict) {
+        return {
+          ok: false,
+          reason: `文档《${doc.title}》存在未决断的磁盘外部冲突，请先处理冲突后再升级插件`,
+        };
+      }
+      if (doc.pendingProposal) {
+        return {
+          ok: false,
+          reason: `文档《${doc.title}》存在待审阅的 AI 修改建议，请先接受或忽略后再升级插件`,
+        };
+      }
+    }
+    return { ok: true };
+  }
+
+  async runPluginUpdate(
+    action: 'check' | 'install' | 'rollback',
+    force = true,
+    sessionId?: string
+  ): Promise<DocumentSnapshot> {
+    const sid = this.markSessionActive(sessionId);
+    if (action === 'check') {
+      await this.updater.checkForUpdates(force);
+    } else if (action === 'install') {
+      await this.updater.installLatestUpdate();
+    } else if (action === 'rollback') {
+      await this.updater.rollbackToPrevious();
+    }
+    return this.getSnapshot(sid);
   }
 }

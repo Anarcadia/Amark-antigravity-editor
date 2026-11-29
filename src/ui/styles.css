@@ -1205,6 +1205,21 @@ body,
   color: #80C776;
 }
 
+.vmark-update-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #386B4B;
+  box-shadow: 0 0 0 2px rgba(56, 107, 75, 0.22);
+  flex-shrink: 0;
+  margin-left: 1px;
+}
+
+[data-theme="dark"] .vmark-update-dot {
+  background: #80C776;
+  box-shadow: 0 0 0 2px rgba(128, 199, 118, 0.28);
+}
+
 @keyframes vmark-spin {
   to {
     transform: rotate(360deg);
@@ -1634,4 +1649,79 @@ body,
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
+}
+
+.vmark-update-btn-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.vmark-update-callout {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(56, 107, 75, 0.08);
+  border: 1px solid rgba(56, 107, 75, 0.26);
+}
+
+[data-theme="dark"] .vmark-update-callout {
+  background: rgba(128, 199, 118, 0.1);
+  border-color: rgba(128, 199, 118, 0.28);
+}
+
+.vmark-update-callout-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.vmark-update-callout-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: #386B4B;
+}
+
+[data-theme="dark"] .vmark-update-callout-title {
+  color: #80C776;
+}
+
+.vmark-update-changelog {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.vmark-update-notice {
+  padding: 8px 10px;
+  border-radius: 6px;
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.vmark-update-notice.is-ok {
+  background: rgba(56, 107, 75, 0.09);
+  border: 1px solid rgba(56, 107, 75, 0.24);
+  color: var(--text-primary);
+}
+
+[data-theme="dark"] .vmark-update-notice.is-ok {
+  background: rgba(128, 199, 118, 0.11);
+  border-color: rgba(128, 199, 118, 0.28);
+}
+
+.vmark-update-notice.is-err {
+  background: rgba(217, 119, 6, 0.11);
+  border: 1px solid rgba(217, 119, 6, 0.34);
+  color: var(--text-primary);
 }

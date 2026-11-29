@@ -57,6 +57,25 @@ export interface DiskConflictInfo {
   message: string;
 }
 
+export interface PluginUpdateStatus {
+  runningVersion: string;
+  installedVersion: string;
+  latestVersion: string | null;
+  hasUpdate: boolean;
+  pendingActivation: boolean;
+  canRollback: boolean;
+  rollbackVersion: string | null;
+  checking: boolean;
+  updating: boolean;
+  mirrorId: 'cloudflare-r2' | 'github-release' | 'loopback-test' | null;
+  releasedAt: string | null;
+  changelog: string[];
+  lastCheckedAt: string | null;
+  statusMessage: string | null;
+  errorMessage: string | null;
+  fullReleaseUrl: string | null;
+}
+
 export interface DirectoryEntry {
   name: string;
   path: string;
@@ -117,6 +136,7 @@ export interface DocumentSnapshot {
   externalRecentFiles: string[];
   workspace: WorkspaceState;
   settings: AmarkSettings;
+  updateStatus?: PluginUpdateStatus;
 }
 
 export interface BootConfig {
@@ -208,6 +228,13 @@ export type WsClientMessage =
       sessionId?: string;
       docId: string;
       resolution: 'keep_local' | 'load_disk';
+    }
+  | {
+      type: 'plugin_update';
+      requestId?: string;
+      sessionId?: string;
+      action: 'check' | 'install' | 'rollback';
+      force?: boolean;
     }
   | { type: 'ping' };
 

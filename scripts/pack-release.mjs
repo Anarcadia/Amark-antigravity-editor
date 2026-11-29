@@ -87,19 +87,20 @@ const zipName = `${archiveBase}.zip`;
 const tarPath = path.join(releaseRoot, tarName);
 const zipPath = path.join(releaseRoot, zipName);
 
-execFileSync('tar', ['-czf', tarPath, '-C', releaseRoot, 'amark']);
+const cleanArchiveEnv = { ...process.env, COPYFILE_DISABLE: '1' };
+execFileSync('tar', ['-czf', tarPath, '-C', releaseRoot, 'amark'], { env: cleanArchiveEnv });
 
 function createZipCrossPlatform() {
   if (process.platform !== 'win32') {
     try {
-      execFileSync('zip', ['-qr', zipPath, 'amark'], { cwd: releaseRoot });
+      execFileSync('zip', ['-qrX', zipPath, 'amark'], { cwd: releaseRoot, env: cleanArchiveEnv });
       return;
     } catch {
       // Fall through to bsdtar
     }
   }
   try {
-    execFileSync('tar', ['-a', '-cf', zipPath, '-C', releaseRoot, 'amark']);
+    execFileSync('tar', ['-a', '-cf', zipPath, '-C', releaseRoot, 'amark'], { env: cleanArchiveEnv });
     return;
   } catch {
     execFileSync(
@@ -122,9 +123,81 @@ function sha256File(filePath) {
 
 const tarSha = sha256File(tarPath);
 const zipSha = sha256File(zipPath);
-const sums = `${tarSha}  ${tarName}\n${zipSha}  ${zipName}\n`;
+const tarBytes = fs.statSync(tarPath).size;
+const zipBytes = fs.statSync(zipPath).size;
+
+// 5. Generate dual-source `latest.json` update manifest (Cloudflare R2 primary + GitHub Releases fallback)
+const R2_BASE = 'https://img.chuanban.cc/plugins/amark';
+const GH_REPO = 'https://github.com/Anarcadia/Amark-antigravity-editor';
+
+function extractChangelogHighlights(ver) {
+  try {
+    const raw = fs.readFileSync(path.join(rootDir, 'CHANGELOG.md'), 'utf8');
+    const escaped = ver.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const secRe = new RegExp(`## \\[${escaped}\\][^\\n]*\\n([\\s\\S]*?)(?=\\n## \\[|$)`);
+    const m = secRe.exec(raw);
+    if (!m) return [];
+    const bullets = [];
+    for (const line of m[1].split('\n')) {
+      const topBullet = /^- \*\*(.+?)\*\*(?::\s*(.*))?$/.exec(line.trim());
+      if (topBullet) {
+        const title = topBullet[1].trim();
+        const rest = (topBullet[2] || '').trim();
+        bullets.push(rest ? `${title}：${rest}` : title);
+      }
+    }
+    return bullets.slice(0, 6);
+  } catch {
+    return [];
+  }
+}
+
+const latestManifest = {
+  schemaVersion: 1,
+  name: 'amark',
+  version,
+  releasedAt: new Date().toISOString(),
+  changelog: extractChangelogHighlights(version),
+  updateBundle: {
+    filename: tarName,
+    bytes: tarBytes,
+    sha256: tarSha,
+    mirrors: [
+      { id: 'cloudflare-r2', url: `${R2_BASE}/${tarName}` },
+      { id: 'github-release', url: `${GH_REPO}/releases/download/v${version}/${tarName}` },
+    ],
+  },
+  fullBundle: {
+    filename: zipName,
+    bytes: zipBytes,
+    sha256: zipSha,
+    mirrors: [
+      { id: 'cloudflare-r2', url: `${R2_BASE}/${zipName}` },
+      { id: 'github-release', url: `${GH_REPO}/releases/download/v${version}/${zipName}` },
+    ],
+  },
+  fullReleaseUrl: `${GH_REPO}/releases/tag/v${version}`,
+};
+
+const latestJsonPath = path.join(releaseRoot, 'latest.json');
+fs.writeFileSync(latestJsonPath, JSON.stringify(latestManifest, null, 2) + '\n', 'utf8');
+
+// Self-verify manifest integrity before finishing
+const parsedManifest = JSON.parse(fs.readFileSync(latestJsonPath, 'utf8'));
+if (
+  parsedManifest.updateBundle.sha256 !== tarSha ||
+  parsedManifest.updateBundle.bytes !== tarBytes ||
+  parsedManifest.fullBundle.sha256 !== zipSha ||
+  parsedManifest.fullBundle.bytes !== zipBytes
+) {
+  throw new Error('[release:pack] Self-verification of latest.json failed!');
+}
+
+const latestSha = sha256File(latestJsonPath);
+const sums = `${tarSha}  ${tarName}\n${zipSha}  ${zipName}\n${latestSha}  latest.json\n`;
 fs.writeFileSync(path.join(releaseRoot, 'SHA256SUMS.txt'), sums, 'utf8');
 
 console.log(`[release:pack] Built portable plugin at ${pluginDir}`);
-console.log(`[release:pack] ${tarName} (sha256: ${tarSha})`);
-console.log(`[release:pack] ${zipName} (sha256: ${zipSha})`);
+console.log(`[release:pack] ${tarName} (${tarBytes} bytes, sha256: ${tarSha})`);
+console.log(`[release:pack] ${zipName} (${zipBytes} bytes, sha256: ${zipSha})`);
+console.log(`[release:pack] latest.json (sha256: ${latestSha})`);

@@ -2,16 +2,21 @@ import React from 'react';
 import {
   ArrowLeft,
   Check,
+  Download,
   FileCode2,
+  Loader2,
   Monitor,
   Moon,
   Palette,
+  RefreshCw,
+  RotateCcw,
   Sliders,
   Sparkles,
   Sun,
 } from 'lucide-react';
 import type {
   AmarkSettings,
+  PluginUpdateStatus,
   TransportKind,
   TypographyTemplateId,
 } from '../../shared/protocol.js';
@@ -23,8 +28,10 @@ interface SettingsPanelProps {
   effectiveTheme: 'light' | 'dark';
   workspaceRoot: string;
   transportKind: TransportKind;
+  updateStatus?: PluginUpdateStatus | null;
   onClose: () => void;
   onUpdateSettings: (patch: Partial<AmarkSettings>) => void;
+  onPluginUpdate: (action: 'check' | 'install' | 'rollback') => void;
 }
 
 const FUTURE_SKINS = [
@@ -62,10 +69,26 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   effectiveTheme,
   workspaceRoot,
   transportKind,
+  updateStatus = null,
   onClose,
   onUpdateSettings,
+  onPluginUpdate,
 }) => {
   const isSystemFollow = (settings.themeMode ?? 'system') === 'system';
+  const mirrorLabel =
+    updateStatus?.mirrorId === 'cloudflare-r2'
+      ? 'Cloudflare R2 国内直连源'
+      : updateStatus?.mirrorId === 'github-release'
+        ? 'GitHub Releases 官方源'
+        : updateStatus?.mirrorId === 'loopback-test'
+          ? '本地回环测试源'
+          : 'R2 高速源 + GitHub 双源容灾';
+  const lastCheckShort = updateStatus?.lastCheckedAt
+    ? new Date(updateStatus.lastCheckedAt).toLocaleTimeString([], {
+        hour: '2-digit',
+        minute: '2-digit',
+      })
+    : null;
 
   return (
     <div className="vmark-settings-page">
@@ -81,6 +104,8 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
         <HeaderRightCluster
           transportKind={transportKind}
           settingsOpen={true}
+          hasUpdate={Boolean(updateStatus?.hasUpdate)}
+          latestVersion={updateStatus?.latestVersion}
           onToggleSettings={onClose}
         />
       </div>
@@ -339,6 +364,107 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
             <span>自动保存：停笔 450ms 实时落盘</span>
             <span title={workspaceRoot}>当前会话锁定工作区：{workspaceRoot}</span>
           </div>
+        </section>
+
+        {/* 4. Built-in Dual-Source One-Click Hot Updater (R2 + GitHub Releases) */}
+        <section className="vmark-settings-card">
+          <div className="vmark-settings-card-head">
+            <div className="vmark-settings-card-title">
+              <RefreshCw size={14} />
+              <span>版本与一键更新</span>
+            </div>
+            <span className="vmark-settings-tag is-green">R2 + GitHub 双源</span>
+          </div>
+
+          <div className="vmark-setting-row">
+            <div style={{ minWidth: 0 }}>
+              <div className="vmark-setting-label" style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <span>当前运行：v{updateStatus?.runningVersion ?? '0.3.0-beta.4'}</span>
+                {updateStatus?.pendingActivation && (
+                  <span className="vmark-skin-badge">
+                    磁盘已就绪 v{updateStatus.installedVersion}
+                  </span>
+                )}
+              </div>
+              <div className="vmark-setting-sub">
+                {mirrorLabel}
+                {lastCheckShort ? ` · 上次检查 ${lastCheckShort}` : ' · 后台 12h 静默巡检 + SHA-256 校验'}
+              </div>
+            </div>
+
+            <div className="vmark-update-btn-group">
+              <button
+                type="button"
+                className="vmark-btn"
+                disabled={Boolean(updateStatus?.checking || updateStatus?.updating)}
+                onClick={() => onPluginUpdate('check')}
+              >
+                <RefreshCw size={12} className={updateStatus?.checking ? 'vmark-spin' : ''} />
+                <span>{updateStatus?.checking ? '检查中…' : '检查更新'}</span>
+              </button>
+
+              {updateStatus?.canRollback && updateStatus.rollbackVersion && (
+                <button
+                  type="button"
+                  className="vmark-btn"
+                  disabled={Boolean(updateStatus.checking || updateStatus.updating)}
+                  onClick={() => onPluginUpdate('rollback')}
+                  title={`一键恢复升级前备份的 v${updateStatus.rollbackVersion}`}
+                >
+                  <RotateCcw size={12} />
+                  <span>回滚 v{updateStatus.rollbackVersion}</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {updateStatus?.hasUpdate && updateStatus.latestVersion && (
+            <div className="vmark-update-callout">
+              <div className="vmark-update-callout-head">
+                <div>
+                  <div className="vmark-update-callout-title">
+                    ✦ 发现新版本 v{updateStatus.latestVersion}
+                  </div>
+                  <div className="vmark-setting-sub">
+                    升级前自动刷盘并保护未决断改稿，支持 Windows / macOS 零锁冲突原位覆盖与一键回滚
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="vmark-btn vmark-btn-primary"
+                  disabled={Boolean(updateStatus.updating || updateStatus.checking)}
+                  onClick={() => onPluginUpdate('install')}
+                >
+                  {updateStatus.updating ? (
+                    <>
+                      <Loader2 size={12} className="vmark-spin" />
+                      <span>校验升级中…</span>
+                    </>
+                  ) : (
+                    <>
+                      <Download size={12} />
+                      <span>立即一键热升级</span>
+                    </>
+                  )}
+                </button>
+              </div>
+
+              {updateStatus.changelog.length > 0 && (
+                <ul className="vmark-update-changelog">
+                  {updateStatus.changelog.map((item, idx) => (
+                    <li key={idx}>{item}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+
+          {updateStatus?.statusMessage && (
+            <div className="vmark-update-notice is-ok">{updateStatus.statusMessage}</div>
+          )}
+          {updateStatus?.errorMessage && (
+            <div className="vmark-update-notice is-err">⚠️ {updateStatus.errorMessage}</div>
+          )}
         </section>
       </div>
     </div>

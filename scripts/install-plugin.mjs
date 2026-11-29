@@ -23,9 +23,15 @@ if (!fs.existsSync(releasePluginDir)) {
   }
 }
 
-fs.mkdirSync(path.dirname(targetDir), { recursive: true });
-fs.rmSync(targetDir, { recursive: true, force: true });
-fs.cpSync(releasePluginDir, targetDir, { recursive: true });
+fs.mkdirSync(targetDir, { recursive: true });
+try {
+  fs.rmSync(targetDir, { recursive: true, force: true });
+} catch {
+  // On Windows, if Antigravity holds `cwd` on `targetDir`, `rmSync` may throw EBUSY;
+  // fall through to in-place recursive `cpSync(..., { force: true })`.
+}
+fs.mkdirSync(targetDir, { recursive: true });
+fs.cpSync(releasePluginDir, targetDir, { recursive: true, force: true });
 
 console.log(`✅ Installed Amark (${process.platform}) to ${targetDir}`);
 console.log('   Open Google Antigravity -> Side Pane (+) -> Amark to start editing.');

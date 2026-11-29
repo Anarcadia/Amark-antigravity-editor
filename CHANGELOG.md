@@ -5,6 +5,9 @@ All notable changes to **Amark** (`Amark-antigravity-editor`) are documented in 
 ## [0.3.0-beta.4] - 2026-11-29
 
 ### Added
+- **Built-In Dual-Source One-Click Hot Updater (`R2 + GitHub Releases`)**:
+  - Added built-in **「版本与一键更新」** card in Settings and subtle green badge indicator on the `⚙ 设置` trigger, powered by dual-source `latest.json` mirroring (**Cloudflare R2** mainland China zero-proxy fast lane `https://img.chuanban.cc/plugins/amark/` + **GitHub Releases** fallback with pre-release API resolution).
+  - Enforces byte-length & `SHA-256` bundle verification, pure-Node `.tar.gz` unpacking (zero external CLI dependency), writer-safety gate (flushes dirty buffers & blocks when unresolved disk conflicts or pending AI proposals exist), Windows lock-free per-file atomic overwrite, automatic failure restore, and one-click rollback (`rollbackToPrevious`).
 - **Full macOS × Windows Dual-Platform Parity**:
   - Switched `mcp_config.json` to direct `"command": "node"` (`${PLUGIN_ROOT}/bin/server.mjs`, leveraging Antigravity's built-in Node runtime fallback) and `hooks.json` to `"node ./bin/hook.mjs ..."`, removing all `bash`/`mv`/`zip` POSIX shell dependencies.
   - Added cross-platform filesystem & URI layer (`fsPlatform.ts` & `displayPaths.ts`) supporting Windows drive canonicalization, case-insensitive & symlink-safe `isWithinRoot` checks, `file:///c%3A/` root URI decoding, NTFS `EPERM` atomic-write fallback, portable filename validation, original `CRLF`/`LF` preservation, and OS-aware shortcut labels (`⌥⇧F` / `Alt+Shift+F`).

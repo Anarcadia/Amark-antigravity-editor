@@ -23,6 +23,8 @@ interface TopToolbarProps {
   transportKind: TransportKind;
   canRollbackCjk: boolean;
   settingsOpen: boolean;
+  hasUpdate?: boolean;
+  latestVersion?: string | null;
   onToggleSettings: () => void;
   onModeChange: (mode: EditorMode) => void;
   onOptimizeCjk: () => void;
@@ -42,6 +44,8 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   transportKind,
   canRollbackCjk,
   settingsOpen,
+  hasUpdate = false,
+  latestVersion = null,
   onToggleSettings,
   onModeChange,
   onOptimizeCjk,
@@ -208,6 +212,8 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           <HeaderRightCluster
             transportKind={transportKind}
             settingsOpen={settingsOpen}
+            hasUpdate={hasUpdate}
+            latestVersion={latestVersion}
             onToggleSettings={onToggleSettings}
           />
         </div>

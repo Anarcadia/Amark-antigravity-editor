@@ -659,8 +659,10 @@ export const AppRoot: React.FC<AppRootProps> = ({
           effectiveTheme={effectiveTheme}
           workspaceRoot={snapshot.workspace.workspaceRoot}
           transportKind={transportKind}
+          updateStatus={snapshot.updateStatus ?? null}
           onClose={() => setSettingsOpen(false)}
           onUpdateSettings={handleUpdateSettings}
+          onPluginUpdate={(action) => void transportRef.current?.runPluginUpdate(action, true)}
         />
         {renderPinnedBar()}
       </div>
@@ -678,6 +680,8 @@ export const AppRoot: React.FC<AppRootProps> = ({
           lastHostFile={lastHostFile}
           transportKind={transportKind}
           settingsOpen={settingsOpen}
+          hasUpdate={Boolean(snapshot.updateStatus?.hasUpdate)}
+          latestVersion={snapshot.updateStatus?.latestVersion}
           onToggleSettings={() => setSettingsOpen((v) => !v)}
           onBrowseDir={(dirPath) => void transportRef.current?.browseDir(dirPath)}
           onOpenFile={(filePath) => void transportRef.current?.openFile(filePath)}
@@ -704,6 +708,8 @@ export const AppRoot: React.FC<AppRootProps> = ({
         transportKind={transportKind}
         canRollbackCjk={canRollbackCjk}
         settingsOpen={settingsOpen}
+        hasUpdate={Boolean(snapshot.updateStatus?.hasUpdate)}
+        latestVersion={snapshot.updateStatus?.latestVersion}
         onToggleSettings={() => setSettingsOpen((v) => !v)}
         onModeChange={handleModeSwitch}
         onOptimizeCjk={handleOptimizeCjk}
