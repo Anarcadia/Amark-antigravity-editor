@@ -260,6 +260,7 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
                 dirty: snapshot.dirty,
                 externalModified: snapshot.externalModified,
                 selection: snapshot.selection,
+                pinnedQuotes: snapshot.pinnedQuotes,
                 hasPendingProposal: Boolean(snapshot.pendingProposal),
                 workspaceRoot: snapshot.workspace.workspaceRoot,
                 content: snapshot.content,
@@ -385,6 +386,7 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
         content: z.string(),
         expectedRevision: z.string().optional(),
         selection: SELECTION_SCHEMA,
+        nativeContextActive: z.boolean().optional(),
       },
       _meta: APP_ONLY_META,
     },
@@ -396,6 +398,7 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
         content: args.content,
         expectedRevision: args.expectedRevision,
         selection: args.selection as SelectionInfo | null | undefined,
+        nativeContextActive: args.nativeContextActive,
       });
       return {
         content: [{ type: 'text', text: res.snapshot.revision }],
@@ -536,6 +539,49 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
       return {
         content: [{ type: 'text', text: `${args.decision}:${snapshot.revision}` }],
         structuredContent: snapshot as unknown as Record<string, unknown>,
+      };
+    }
+  );
+
+  server.registerTool(
+    'amark_app_pin',
+    {
+      title: 'App Pinned Quotes Manage',
+      description: 'Internal app-only tool to add, remove, or clear queued fixed quotes for the chat dialog.',
+      inputSchema: {
+        sessionId: z.string().optional(),
+        action: z.enum(['add', 'remove', 'clear']),
+        selection: SELECTION_SCHEMA,
+        pinId: z.string().optional(),
+        nativeContextActive: z.boolean().optional(),
+      },
+      _meta: APP_ONLY_META,
+    },
+    async (args, extra) => {
+      const sid = store.markSessionActive(extractSessionId(extra, args.sessionId));
+      let snapshot: DocumentSnapshot;
+      switch (args.action) {
+        case 'add':
+          snapshot = store.addPinnedQuote({
+            sessionId: sid,
+            selection: (args.selection as SelectionInfo | null | undefined) ?? undefined,
+            nativeContextActive: args.nativeContextActive,
+          });
+          break;
+        case 'remove':
+          snapshot = store.removePinnedQuote(
+            args.pinId ?? '',
+            sid,
+            args.nativeContextActive
+          );
+          break;
+        case 'clear':
+          snapshot = store.clearPinnedQuotes(sid, args.nativeContextActive);
+          break;
+      }
+      return {
+        content: [{ type: 'text', text: `pins:${snapshot.pinnedQuotes.length}` }],
+        structuredContent: buildCompactStructuredSnapshot(snapshot),
       };
     }
   );

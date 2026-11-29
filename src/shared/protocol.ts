@@ -8,6 +8,18 @@ export interface SelectionInfo {
   mode: EditorMode;
 }
 
+export interface PinnedQuote {
+  id: string;
+  index: number;
+  filePath: string | null;
+  docTitle: string;
+  text: string;
+  fromLine: number;
+  toLine: number;
+  revision: string;
+  createdAt: string;
+}
+
 export interface ReviewProposal {
   id: string;
   baseRevision: string;
@@ -47,6 +59,7 @@ export interface DocumentSnapshot {
   externalModified: boolean;
   updatedAt: string;
   selection: SelectionInfo | null;
+  pinnedQuotes: PinnedQuote[];
   pendingProposal: ReviewProposal | null;
   recentFiles: string[];
   workspace: WorkspaceState;
@@ -72,6 +85,27 @@ export type WsClientMessage =
       content: string;
       expectedRevision?: string;
       selection?: SelectionInfo | null;
+      nativeContextActive?: boolean;
+    }
+  | {
+      type: 'pin_add';
+      requestId?: string;
+      sessionId?: string;
+      selection?: SelectionInfo;
+      nativeContextActive?: boolean;
+    }
+  | {
+      type: 'pin_remove';
+      requestId?: string;
+      sessionId?: string;
+      pinId: string;
+      nativeContextActive?: boolean;
+    }
+  | {
+      type: 'pin_clear';
+      requestId?: string;
+      sessionId?: string;
+      nativeContextActive?: boolean;
     }
   | { type: 'save'; requestId?: string; sessionId?: string; docId: string; saveAsPath?: string }
   | { type: 'save_copy'; requestId?: string; sessionId?: string; docId?: string; targetPath: string }

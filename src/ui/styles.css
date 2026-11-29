@@ -610,18 +610,186 @@ body,
   border-radius: 2px;
 }
 
-/* Selection Pill Bar */
-.vmark-selection-strip {
+/* Fixed Dialog Quotes Strip & Glowing Live Selection Capsule */
+.vmark-pinned-strip {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 4px 12px;
+  padding: 5px 12px;
   font-size: 11px;
   background: var(--bg-secondary);
   border-top: 1px solid var(--border-secondary);
   color: var(--text-secondary);
   flex-shrink: 0;
+}
+
+.vmark-pinned-list {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.vmark-pinned-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin-right: 2px;
+}
+
+.vmark-pinned-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px 2px 8px;
+  border-radius: 999px;
+  background: rgba(217, 119, 6, 0.14);
+  border: 1px solid rgba(217, 119, 6, 0.34);
+  color: var(--text-primary);
+  font-size: 11px;
+  max-width: 240px;
+}
+
+.vmark-pinned-chip-jump {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.vmark-pinned-chip-del {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  padding: 1px;
+  border-radius: 50%;
+}
+
+.vmark-pinned-chip-del:hover {
+  background: rgba(0, 0, 0, 0.12);
+  color: var(--text-primary);
+}
+
+.vmark-live-glow-wrap {
+  padding: 6px 12px 8px;
+  background: var(--bg-primary);
+  border-top: 1px solid var(--border-secondary);
+  flex-shrink: 0;
+}
+
+@keyframes amark-live-glow {
+  0%, 100% {
+    box-shadow:
+      0 0 0 1px rgba(56, 189, 248, 0.55),
+      0 0 14px rgba(56, 189, 248, 0.28),
+      inset 0 0 10px rgba(56, 189, 248, 0.08);
+  }
+  50% {
+    box-shadow:
+      0 0 0 1.5px rgba(56, 189, 248, 0.9),
+      0 0 22px rgba(56, 189, 248, 0.48),
+      inset 0 0 14px rgba(56, 189, 248, 0.14);
+  }
+}
+
+@keyframes amark-orb-pulse {
+  0%, 100% {
+    transform: scale(0.92);
+    opacity: 0.8;
+  }
+  50% {
+    transform: scale(1.22);
+    opacity: 1;
+  }
+}
+
+.vmark-live-glow-pill {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 8px 5px 11px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, rgba(14, 165, 233, 0.13), rgba(56, 189, 248, 0.06));
+  color: var(--text-primary);
+  font-size: 11.5px;
+  animation: amark-live-glow 2.2s ease-in-out infinite;
+  min-width: 0;
+}
+
+.vmark-live-orb {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #38bdf8;
+  box-shadow: 0 0 8px #38bdf8, 0 0 14px rgba(56, 189, 248, 0.85);
+  animation: amark-orb-pulse 1.6s ease-in-out infinite;
+  flex-shrink: 0;
+}
+
+.vmark-live-tag {
+  font-weight: 650;
+  color: #0284c7;
+  letter-spacing: 0.02em;
+  flex-shrink: 0;
+}
+
+[data-theme="dark"] .vmark-live-tag {
+  color: #38bdf8;
+}
+
+.vmark-live-meta {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.vmark-live-preview {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.vmark-live-pin-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 21px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  background: rgba(56, 189, 248, 0.14);
+  color: var(--text-primary);
+  font-size: 11px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.15s ease;
+}
+
+.vmark-live-pin-btn:hover {
+  background: rgba(56, 189, 248, 0.28);
+}
+
+.vmark-btn-pin {
+  border-color: rgba(217, 119, 6, 0.45);
+  background: rgba(217, 119, 6, 0.12);
+  font-weight: 500;
+}
+
+.vmark-btn-pin:hover {
+  background: rgba(217, 119, 6, 0.24);
 }
 
 /* Main Editor Surface */

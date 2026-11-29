@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Pin, X } from 'lucide-react';
 import {
   applyDocumentTheme,
   applyHostStyleVariables,
@@ -46,6 +47,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
   const transportRef = useRef<AdaptiveEditorTransport | null>(null);
   const snapshotRef = useRef<DocumentSnapshot | null>(snapshot);
   snapshotRef.current = snapshot;
+  const lastSyncedPinKeyRef = useRef<string>('');
 
   const applyServerSnapshot = useCallback((next: DocumentSnapshot) => {
     setSnapshot(next);
@@ -171,6 +173,21 @@ export const AppRoot: React.FC<AppRootProps> = ({
     [fmSplit, handleFullContentUpdate]
   );
 
+  // Sync ONLY explicitly pinned quotes to the left chat dialog pills via updateModelContext
+  useEffect(() => {
+    if (!caps.canContext) return;
+    const pins = snapshot?.pinnedQuotes ?? [];
+    const pinKey = pins.map((q) => q.id).join(',');
+    if (pinKey === lastSyncedPinKeyRef.current) return;
+    lastSyncedPinKeyRef.current = pinKey;
+
+    const blocks = pins.map((q) => ({
+      type: 'text' as const,
+      text: `📌 Amark 引用 #${q.index} · ${q.filePath ?? q.docTitle} (L${q.fromLine}-L${q.toLine}, ${q.revision})\n\n${q.text}`,
+    }));
+    void mcpApp.updateModelContext({ content: blocks }).catch(() => undefined);
+  }, [snapshot?.pinnedQuotes, caps.canContext, mcpApp]);
+
   const handleSelectionChange = useCallback(
     (sel: SelectionInfo) => {
       setSelection(sel);
@@ -181,22 +198,31 @@ export const AppRoot: React.FC<AppRootProps> = ({
           content: localContent,
           expectedRevision: cur.revision,
           selection: sel,
+          nativeContextActive: caps.canContext,
         });
       }
-      if (caps.canContext) {
-        if (!sel.isEmpty && sel.text) {
-          const label = cur?.filePath ?? cur?.title ?? '当前文档';
-          const ctxText = `📄 Amark 选区 · ${label} (L${sel.fromLine}-L${sel.toLine}, ${cur?.revision ?? 'rev-1'})\n\n${sel.text}`;
-          void mcpApp
-            .updateModelContext({ content: [{ type: 'text', text: ctxText }] })
-            .catch(() => undefined);
-        } else {
-          void mcpApp.updateModelContext({ content: [] }).catch(() => undefined);
-        }
-      }
     },
-    [caps.canContext, localContent, mcpApp]
+    [caps.canContext, localContent]
   );
+
+  const handlePinSelection = useCallback(
+    (sel: SelectionInfo) => {
+      if (sel.isEmpty || !sel.text.trim()) return;
+      void transportRef.current?.addPin(sel, caps.canContext);
+    },
+    [caps.canContext]
+  );
+
+  const handleRemovePin = useCallback(
+    (pinId: string) => {
+      void transportRef.current?.removePin(pinId, caps.canContext);
+    },
+    [caps.canContext]
+  );
+
+  const handleClearPins = useCallback(() => {
+    void transportRef.current?.clearPins(caps.canContext);
+  }, [caps.canContext]);
 
   const handleQuickAiAction = useCallback(
     (promptPrefix: string, selectedText: string) => {
@@ -220,11 +246,63 @@ export const AppRoot: React.FC<AppRootProps> = ({
 
   const handleBackToWorkspace = useCallback(() => {
     setSelection(null);
-    if (caps.canContext) {
-      void mcpApp.updateModelContext({ content: [] }).catch(() => undefined);
-    }
     void transportRef.current?.closeToWorkspace();
-  }, [caps.canContext, mcpApp]);
+  }, []);
+
+  const pinnedQuotes = snapshot?.pinnedQuotes ?? [];
+  const hasLiveSelection = Boolean(selection && !selection.isEmpty && selection.text.trim());
+
+  const renderPinnedBar = () => {
+    if (pinnedQuotes.length === 0) return null;
+    return (
+      <div className="vmark-pinned-strip">
+        <div className="vmark-pinned-list">
+          <span className="vmark-pinned-head" title="已作为固定引用塞入左侧对话框（发消息后自动清空）">
+            <Pin size={11} />
+            <span>对话框引用 ({pinnedQuotes.length})</span>
+          </span>
+          {pinnedQuotes.map((q) => {
+            const snippet = q.text.replace(/\s+/g, ' ').slice(0, 14);
+            return (
+              <span
+                key={q.id}
+                className="vmark-pinned-chip"
+                title={`${q.docTitle} (L${q.fromLine}-L${q.toLine})\n${q.text}`}
+              >
+                <span
+                  className="vmark-pinned-chip-jump"
+                  onClick={() => {
+                    if (q.filePath && q.filePath !== snapshot?.filePath) {
+                      void transportRef.current?.openFile(q.filePath);
+                    }
+                  }}
+                >
+                  #{q.index} L{q.fromLine}-{q.toLine} “{snippet}
+                  {q.text.length > 14 ? '…' : ''}”
+                </span>
+                <button
+                  type="button"
+                  className="vmark-pinned-chip-del"
+                  onClick={() => handleRemovePin(q.id)}
+                  title="移除此条固定引用"
+                >
+                  <X size={10} />
+                </button>
+              </span>
+            );
+          })}
+        </div>
+        <button
+          type="button"
+          className="vmark-btn"
+          style={{ height: 20, fontSize: 11, flexShrink: 0 }}
+          onClick={handleClearPins}
+        >
+          清空引用
+        </button>
+      </div>
+    );
+  };
 
   if (!snapshot) {
     return (
@@ -248,6 +326,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
             void transportRef.current?.createFile(fileName, dirPath)
           }
         />
+        {renderPinnedBar()}
       </div>
     );
   }
@@ -296,6 +375,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
             canSendMessage={caps.canMessage}
             onBodyChange={handleBodyChange}
             onSelectionChange={handleSelectionChange}
+            onPinSelection={handlePinSelection}
             onQuickAiAction={handleQuickAiAction}
           />
         ) : (
@@ -304,26 +384,39 @@ export const AppRoot: React.FC<AppRootProps> = ({
             fullMarkdown={localContent}
             onFullChange={handleFullContentUpdate}
             onSelectionChange={handleSelectionChange}
+            onPinSelection={handlePinSelection}
           />
         )}
       </div>
 
-      {caps.canContext && selection && !selection.isEmpty && (
-        <div className="vmark-selection-strip">
-          <span>
-            📎 已注入选区胶囊（L{selection.fromLine}-L{selection.toLine} · {selection.text.length} 字）
-          </span>
-          <button
-            type="button"
-            className="vmark-btn"
-            style={{ height: 20, fontSize: 11 }}
-            onClick={() => {
-              setSelection(null);
-              void mcpApp.updateModelContext({ content: [] }).catch(() => undefined);
-            }}
+      {renderPinnedBar()}
+
+      {hasLiveSelection && selection && (
+        <div className="vmark-live-glow-wrap">
+          <div
+            className="vmark-live-glow-pill"
+            title="实时动态框选：不可固定，随光标实时变化；左侧发消息时后台自动注入给 Agent，松开选区即消失"
           >
-            清除胶囊
-          </button>
+            <span className="vmark-live-orb" />
+            <span className="vmark-live-tag">实时框选</span>
+            <span className="vmark-live-meta">
+              L{selection.fromLine}–L{selection.toLine} · {selection.text.trim().length} 字
+            </span>
+            <span className="vmark-live-preview">
+              “{selection.text.replace(/\s+/g, ' ').trim().slice(0, 28)}
+              {selection.text.trim().length > 28 ? '…' : ''}”
+            </span>
+            <button
+              type="button"
+              className="vmark-live-pin-btn"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => handlePinSelection(selection)}
+              title="将当前文字另存一条固定引用胶囊到左侧对话框"
+            >
+              <Pin size={10} />
+              <span>+ 固定引用</span>
+            </button>
+          </div>
         </div>
       )}
     </div>

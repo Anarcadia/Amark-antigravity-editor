@@ -31,6 +31,7 @@ export class AdaptiveEditorTransport {
     content: string;
     expectedRevision?: string;
     selection?: SelectionInfo | null;
+    nativeContextActive?: boolean;
   } | null = null;
   private syncDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -217,6 +218,7 @@ export class AdaptiveEditorTransport {
     content: string;
     expectedRevision?: string;
     selection?: SelectionInfo | null;
+    nativeContextActive?: boolean;
   }): void {
     if (!params.docId) return;
     this.pendingSyncArgs = { ...params, sessionId: this.sessionId };
@@ -245,6 +247,7 @@ export class AdaptiveEditorTransport {
         content: payload.content,
         expectedRevision: payload.expectedRevision,
         selection: payload.selection,
+        nativeContextActive: payload.nativeContextActive,
       })
     ) {
       this.pendingSyncArgs = null;
@@ -332,6 +335,60 @@ export class AdaptiveEditorTransport {
     const snap = await this.callAppTool<DocumentSnapshot & Record<string, unknown>>(
       'amark_app_review',
       { docId, decision }
+    );
+    if (snap && snap.workspace) this.cb.onSnapshot(snap as unknown as DocumentSnapshot);
+  }
+
+  async addPin(selection: SelectionInfo, nativeContextActive: boolean): Promise<void> {
+    await this.flushPendingSync();
+    if (
+      this.sendWs({
+        type: 'pin_add',
+        sessionId: this.sessionId,
+        selection,
+        nativeContextActive,
+      })
+    ) {
+      return;
+    }
+    const snap = await this.callAppTool<DocumentSnapshot & Record<string, unknown>>(
+      'amark_app_pin',
+      { action: 'add', selection, nativeContextActive }
+    );
+    if (snap && snap.workspace) this.cb.onSnapshot(snap as unknown as DocumentSnapshot);
+  }
+
+  async removePin(pinId: string, nativeContextActive: boolean): Promise<void> {
+    if (
+      this.sendWs({
+        type: 'pin_remove',
+        sessionId: this.sessionId,
+        pinId,
+        nativeContextActive,
+      })
+    ) {
+      return;
+    }
+    const snap = await this.callAppTool<DocumentSnapshot & Record<string, unknown>>(
+      'amark_app_pin',
+      { action: 'remove', pinId, nativeContextActive }
+    );
+    if (snap && snap.workspace) this.cb.onSnapshot(snap as unknown as DocumentSnapshot);
+  }
+
+  async clearPins(nativeContextActive: boolean): Promise<void> {
+    if (
+      this.sendWs({
+        type: 'pin_clear',
+        sessionId: this.sessionId,
+        nativeContextActive,
+      })
+    ) {
+      return;
+    }
+    const snap = await this.callAppTool<DocumentSnapshot & Record<string, unknown>>(
+      'amark_app_pin',
+      { action: 'clear', nativeContextActive }
     );
     if (snap && snap.workspace) this.cb.onSnapshot(snap as unknown as DocumentSnapshot);
   }

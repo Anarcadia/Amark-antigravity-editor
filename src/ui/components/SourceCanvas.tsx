@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { EditorState } from '@codemirror/state';
 import { EditorView, keymap, lineNumbers, highlightActiveLine, drawSelection } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
@@ -6,6 +6,7 @@ import { searchKeymap, highlightSelectionMatches } from '@codemirror/search';
 import { markdown } from '@codemirror/lang-markdown';
 import { languages } from '@codemirror/language-data';
 import { syntaxHighlighting, defaultHighlightStyle } from '@codemirror/language';
+import { Pin } from 'lucide-react';
 import type { SelectionInfo } from '../../shared/protocol.js';
 
 interface SourceCanvasProps {
@@ -13,6 +14,7 @@ interface SourceCanvasProps {
   fullMarkdown: string;
   onFullChange: (nextMarkdown: string) => void;
   onSelectionChange: (selection: SelectionInfo) => void;
+  onPinSelection: (selection: SelectionInfo) => void;
 }
 
 export const SourceCanvas: React.FC<SourceCanvasProps> = ({
@@ -20,12 +22,20 @@ export const SourceCanvas: React.FC<SourceCanvasProps> = ({
   fullMarkdown,
   onFullChange,
   onSelectionChange,
+  onPinSelection,
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const isApplyingExternal = useRef(false);
   const lastEmittedText = useRef(fullMarkdown);
   const lastDocId = useRef(docId);
+
+  const [bubblePos, setBubblePos] = useState<{
+    top: number;
+    left: number;
+    sel: SelectionInfo;
+  } | null>(null);
+  const [justPinned, setJustPinned] = useState(false);
 
   const onFullChangeRef = useRef(onFullChange);
   onFullChangeRef.current = onFullChange;
@@ -58,13 +68,31 @@ export const SourceCanvas: React.FC<SourceCanvasProps> = ({
             const selected = update.state.sliceDoc(main.from, main.to);
             const fromLine = update.state.doc.lineAt(main.from).number;
             const toLine = update.state.doc.lineAt(main.to).number;
-            onSelectionChangeRef.current({
-              text: selected,
-              isEmpty: main.empty || !selected.trim(),
+            const isEmpty = main.empty || !selected.trim();
+            const selInfo: SelectionInfo = {
+              text: selected.trim(),
+              isEmpty,
               fromLine,
               toLine,
               mode: 'source',
-            });
+            };
+            onSelectionChangeRef.current(selInfo);
+            setJustPinned(false);
+
+            if (!isEmpty) {
+              const coords = update.view.coordsAtPos(main.from);
+              if (coords) {
+                setBubblePos({
+                  top: Math.max(8, coords.top - 36),
+                  left: Math.max(12, Math.min(coords.left, window.innerWidth - 150)),
+                  sel: selInfo,
+                });
+              } else {
+                setBubblePos(null);
+              }
+            } else {
+              setBubblePos(null);
+            }
           }
         }),
       ],
@@ -99,5 +127,29 @@ export const SourceCanvas: React.FC<SourceCanvasProps> = ({
     }
   }, [docId, fullMarkdown]);
 
-  return <div ref={hostRef} className="vmark-source-host" />;
+  return (
+    <div style={{ position: 'relative', height: '100%', width: '100%' }}>
+      <div ref={hostRef} className="vmark-source-host" />
+      {bubblePos && (
+        <div
+          className="vmark-floating-ai"
+          style={{ top: bubblePos.top, left: bubblePos.left }}
+          onMouseDown={(e) => e.preventDefault()}
+        >
+          <button
+            type="button"
+            className="vmark-btn vmark-btn-pin"
+            onClick={() => {
+              onPinSelection(bubblePos.sel);
+              setJustPinned(true);
+            }}
+            title="作为固定引用胶囊加入左侧对话框（可累加多条）"
+          >
+            <Pin size={12} />
+            <span>{justPinned ? '已加入引用' : '+ 固定引用'}</span>
+          </button>
+        </div>
+      )}
+    </div>
+  );
 };

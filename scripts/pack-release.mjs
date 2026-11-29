@@ -72,13 +72,52 @@ const launcherPath = path.join(pluginDir, 'bin/amark-server');
 fs.writeFileSync(launcherPath, launcher, 'utf8');
 fs.chmodSync(launcherPath, 0o755);
 
-// 3. Write lightweight SessionStart / PreInvocation hook to bind conversationId -> workspaceRoot
+// 3. Write lightweight SessionStart / PreInvocation hook:
+//    - Binds conversationId -> workspaceRoot
+//    - On PreInvocation: silently injects current single liveSelection (with delta dedup)
+//      and consumes queued pinnedQuotes for the turn
 const hookJs = `import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
+
+function atomicWrite(target, data) {
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  const tmp = target + '.' + process.pid + '.' + Date.now() + '.tmp';
+  fs.writeFileSync(tmp, data, 'utf8');
+  fs.renameSync(tmp, target);
+}
+
+function readJsonSafe(filePath) {
+  try {
+    if (!fs.existsSync(filePath)) return null;
+    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function clipText(raw, limit = 1600) {
+  if (raw.length <= limit) return raw;
+  const half = Math.floor((limit - 100) / 2);
+  const omitted = raw.length - half * 2;
+  return (
+    raw.slice(0, half) +
+    '\\n...[中间省略 ' +
+    omitted +
+    ' 字，如需完整段落可调用 amark_read]...\\n' +
+    raw.slice(-half)
+  );
+}
+
+let out = {};
 
 try {
   const raw = fs.readFileSync(0, 'utf8');
   const payload = raw ? JSON.parse(raw) : {};
+  const eventArg = process.argv[2] || '';
+  const isPreInvocation =
+    eventArg === 'pre-invocation' || typeof payload.invocationNum === 'number';
+
   const dataDir = process.env.PLUGIN_DATA;
   const cid = typeof payload.conversationId === 'string' ? payload.conversationId.trim() : '';
   const ws =
@@ -87,24 +126,123 @@ try {
 
   if (dataDir && cid && ws && !ws.includes('/.gemini/')) {
     const sessionsDir = path.join(dataDir, 'sessions');
-    fs.mkdirSync(sessionsDir, { recursive: true });
     const record = JSON.stringify(
       { conversationId: cid, workspaceRoot: path.resolve(ws), updatedAt: new Date().toISOString() },
       null,
       2
     );
-    const tmp1 = path.join(sessionsDir, cid + '.' + process.pid + '.tmp');
-    fs.writeFileSync(tmp1, record, 'utf8');
-    fs.renameSync(tmp1, path.join(sessionsDir, cid + '.json'));
+    atomicWrite(path.join(sessionsDir, cid + '.json'), record);
+    atomicWrite(path.join(sessionsDir, '_latest.json'), record);
+  }
 
-    const tmp2 = path.join(sessionsDir, '_latest.' + process.pid + '.tmp');
-    fs.writeFileSync(tmp2, record, 'utf8');
-    fs.renameSync(tmp2, path.join(sessionsDir, '_latest.json'));
+  if (isPreInvocation && dataDir && cid) {
+    const focusDir = path.join(dataDir, 'focus');
+    const sessionsDir = path.join(dataDir, 'sessions');
+    const exactFocusPath = path.join(focusDir, cid + '.json');
+    let focus = readJsonSafe(exactFocusPath);
+
+    if (!focus) {
+      const latestFocus = readJsonSafe(path.join(focusDir, '_latest.json'));
+      if (latestFocus && latestFocus.sessionId === 'default') {
+        focus = latestFocus;
+      }
+    }
+
+    const blocks = [];
+
+    // 1) Fallback for queued fixed quotes if host surface lacked native updateModelContext,
+    //    and mark queued quotes consumed for this user turn so next message starts fresh.
+    if (focus && Array.isArray(focus.pinnedQuotes) && focus.pinnedQuotes.length > 0) {
+      if (!focus.nativeContextActive) {
+        const quoteLines = focus.pinnedQuotes.map((q) => {
+          const loc = (q.filePath || q.docTitle || '当前文档') + ' (L' + q.fromLine + '-L' + q.toLine + ')';
+          return '[引用 #' + q.index + ' · ' + loc + ']\\n"""\\n' + clipText(String(q.text || ''), 1200) + '\\n"""';
+        });
+        blocks.push('【Amark 本轮固定引用（共 ' + focus.pinnedQuotes.length + ' 处）】\\n' + quoteLines.join('\\n\\n'));
+      }
+      focus.pinnedQuotes = [];
+      if (fs.existsSync(exactFocusPath)) {
+        atomicWrite(exactFocusPath, JSON.stringify(focus, null, 2));
+      }
+      atomicWrite(
+        path.join(sessionsDir, cid + '.consumed.json'),
+        JSON.stringify({ conversationId: cid, consumedAt: new Date().toISOString() })
+      );
+    }
+
+    // 2) Silent real-time single liveSelection injection with delta digest gate
+    const injectedTrackPath = path.join(focusDir, cid + '.injected.json');
+    const prevTrack = readJsonSafe(injectedTrackPath) || { lastHash: null, sameCount: 0 };
+
+    const sel = focus && focus.hasActiveDocument ? focus.liveSelection : null;
+    const selText = sel && !sel.isEmpty && typeof sel.text === 'string' ? sel.text.trim() : '';
+
+    if (sel && selText) {
+      const hashInput = [
+        focus.filePath || focus.title || '',
+        sel.fromLine,
+        sel.toLine,
+        selText,
+      ].join('|');
+      const selHash = crypto.createHash('sha256').update(hashInput, 'utf8').digest('hex').slice(0, 20);
+
+      if (selHash !== prevTrack.lastHash) {
+        const docLabel = focus.filePath || focus.title || '当前文档';
+        blocks.push(
+          '[Amark 实时框选监控（用户鼠标此刻正在右侧编辑器实时高亮框选以下唯一段落；若用户提及“这段/这里/润色/重写”等而未另行指明位置，默认针对此实时框选内容，并覆盖更早的实时框选）]\\n' +
+            '文档：' +
+            docLabel +
+            '（第 ' +
+            sel.fromLine +
+            '-' +
+            sel.toLine +
+            ' 行，版本 ' +
+            (focus.revision || 'rev-1') +
+            '）\\n"""\\n' +
+            clipText(selText, 1600) +
+            '\\n"""'
+        );
+        atomicWrite(injectedTrackPath, JSON.stringify({ lastHash: selHash, sameCount: 0 }));
+      } else {
+        const nextCount = (prevTrack.sameCount || 0) + 1;
+        if (nextCount >= 3) {
+          const docLabel = focus.title || focus.filePath || '当前文档';
+          blocks.push(
+            '[Amark 实时框选保持中：用户仍高亮框选 ' +
+              docLabel +
+              ' 第 ' +
+              sel.fromLine +
+              '-' +
+              sel.toLine +
+              ' 行]'
+          );
+          atomicWrite(injectedTrackPath, JSON.stringify({ lastHash: selHash, sameCount: 0 }));
+        } else {
+          atomicWrite(injectedTrackPath, JSON.stringify({ lastHash: selHash, sameCount: nextCount }));
+        }
+      }
+    } else if (prevTrack.lastHash) {
+      blocks.push('[Amark 实时框选监控] 用户已取消右侧编辑器中的实时文字框选（当前无实时框选段落）。');
+      atomicWrite(injectedTrackPath, JSON.stringify({ lastHash: null, sameCount: 0 }));
+    }
+
+    if (blocks.length > 0) {
+      out = {
+        injectSteps: [
+          {
+            systemMessage: {
+              systemMessage: blocks.join('\\n\\n'),
+            },
+          },
+        ],
+      };
+    }
   }
 } catch {
   // Never fail or block host conversation lifecycle
+  out = {};
 }
-process.stdout.write('{}\\n');
+process.stdout.write(JSON.stringify(out) + '\\n');
 `;
 fs.writeFileSync(path.join(pluginDir, 'bin/hook.mjs'), hookJs, 'utf8');
 
@@ -118,7 +256,7 @@ if [ -z "$NODE_BIN" ]; then
   printf '{}\\n'
   exit 0
 fi
-"$NODE_BIN" "$SCRIPT_DIR/hook.mjs" 2>/dev/null || printf '{}\\n'
+"$NODE_BIN" "$SCRIPT_DIR/hook.mjs" "$@" 2>/dev/null || printf '{}\\n'
 `;
 const hookLauncherPath = path.join(pluginDir, 'bin/amark-hook');
 fs.writeFileSync(hookLauncherPath, hookLauncher, 'utf8');
@@ -130,14 +268,14 @@ const hooksJson = {
     SessionStart: [
       {
         type: 'command',
-        command: './bin/amark-hook',
+        command: './bin/amark-hook session-start',
         timeout: 5,
       },
     ],
     PreInvocation: [
       {
         type: 'command',
-        command: './bin/amark-hook',
+        command: './bin/amark-hook pre-invocation',
         timeout: 5,
       },
     ],

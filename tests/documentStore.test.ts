@@ -155,4 +155,78 @@ describe('DocumentStore v0.3.0-beta.2 session-locked workspace', () => {
     expect(fs.readFileSync(copied.filePath!, 'utf8')).toBe('Hello Amark!\n');
     store.closeWatchers();
   });
+
+  it('separates multiple fixed pinnedQuotes from single real-time liveSelection focus file', () => {
+    const root = makeTempDir();
+    const dataDir = path.join(root, 'data');
+    const docPath = path.join(root, 'novel.md');
+    fs.writeFileSync(docPath, '# 第一章\n\n雨夜推门。\n\n角色对白第一句。\n\n结尾实时框选句。\n', 'utf8');
+
+    const store = new DocumentStore({ dataDir, workspaceDir: root });
+    store.recordConversationWorkspace('conv-dual', root);
+    const opened = store.openFile(docPath, { sessionId: 'conv-dual' });
+
+    // Add 2 fixed quotes + verify duplicate protection
+    const afterPin1 = store.addPinnedQuote({
+      sessionId: 'conv-dual',
+      selection: { text: '雨夜推门。', isEmpty: false, fromLine: 3, toLine: 3, mode: 'wysiwyg' },
+      nativeContextActive: true,
+    });
+    expect(afterPin1.pinnedQuotes).toHaveLength(1);
+    expect(afterPin1.pinnedQuotes[0].index).toBe(1);
+
+    const afterDup = store.addPinnedQuote({
+      sessionId: 'conv-dual',
+      selection: { text: '雨夜推门。', isEmpty: false, fromLine: 3, toLine: 3, mode: 'wysiwyg' },
+      nativeContextActive: true,
+    });
+    expect(afterDup.pinnedQuotes).toHaveLength(1);
+
+    const afterPin2 = store.addPinnedQuote({
+      sessionId: 'conv-dual',
+      selection: { text: '角色对白第一句。', isEmpty: false, fromLine: 5, toLine: 5, mode: 'wysiwyg' },
+      nativeContextActive: true,
+    });
+    expect(afterPin2.pinnedQuotes).toHaveLength(2);
+    expect(afterPin2.pinnedQuotes[1].index).toBe(2);
+
+    // Real-time liveSelection updates independently without touching pinnedQuotes
+    store.syncFromUi({
+      sessionId: 'conv-dual',
+      docId: opened.docId,
+      content: opened.content,
+      expectedRevision: opened.revision,
+      selection: { text: '结尾实时框选句。', isEmpty: false, fromLine: 7, toLine: 7, mode: 'wysiwyg' },
+      nativeContextActive: true,
+    });
+
+    const focusFile = JSON.parse(
+      fs.readFileSync(path.join(dataDir, 'focus', 'conv-dual.json'), 'utf8')
+    );
+    expect(focusFile.pinnedQuotes).toHaveLength(2);
+    expect(focusFile.liveSelection.text).toBe('结尾实时框选句。');
+
+    // Deselecting clears liveSelection while keeping fixed pinnedQuotes intact
+    store.syncFromUi({
+      sessionId: 'conv-dual',
+      docId: opened.docId,
+      content: opened.content,
+      expectedRevision: opened.revision,
+      selection: { text: '', isEmpty: true, fromLine: 1, toLine: 1, mode: 'wysiwyg' },
+      nativeContextActive: true,
+    });
+    const focusAfterDeselect = JSON.parse(
+      fs.readFileSync(path.join(dataDir, 'focus', 'conv-dual.json'), 'utf8')
+    );
+    expect(focusAfterDeselect.liveSelection).toBeNull();
+    expect(focusAfterDeselect.pinnedQuotes).toHaveLength(2);
+
+    // Removing #1 re-indexes remaining quote to #1
+    const afterRemove = store.removePinnedQuote(afterPin1.pinnedQuotes[0].id, 'conv-dual', true);
+    expect(afterRemove.pinnedQuotes).toHaveLength(1);
+    expect(afterRemove.pinnedQuotes[0].index).toBe(1);
+    expect(afterRemove.pinnedQuotes[0].text).toBe('角色对白第一句。');
+
+    store.closeWatchers();
+  });
 });

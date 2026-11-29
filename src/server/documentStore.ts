@@ -10,6 +10,7 @@ import {
 import type {
   DirectoryEntry,
   DocumentSnapshot,
+  PinnedQuote,
   ReviewProposal,
   SelectionInfo,
   WorkspaceState,
@@ -44,6 +45,8 @@ interface SessionView {
   workspaceRoot: string;
   currentDir: string;
   activeDocId: string | null;
+  pinnedQuotes: PinnedQuote[];
+  nativeContextActive?: boolean;
 }
 
 interface PersistedState {
@@ -134,6 +137,7 @@ export class DocumentStore {
   private readonly dataDir: string;
   private readonly draftsDir: string;
   private readonly sessionsDir: string;
+  private readonly focusDir: string;
   private readonly statePath: string;
   private readonly explicitWorkspaceDir?: string;
   private readonly autoSaveDelayMs: number;
@@ -152,6 +156,7 @@ export class DocumentStore {
     this.dataDir = path.resolve(options.dataDir);
     this.draftsDir = path.join(this.dataDir, 'drafts');
     this.sessionsDir = path.join(this.dataDir, 'sessions');
+    this.focusDir = path.join(this.dataDir, 'focus');
     this.statePath = path.join(this.dataDir, 'state.json');
     this.explicitWorkspaceDir =
       options.workspaceDir && !isInternalPluginOrHiddenDir(options.workspaceDir)
@@ -161,6 +166,7 @@ export class DocumentStore {
 
     fs.mkdirSync(this.draftsDir, { recursive: true });
     fs.mkdirSync(this.sessionsDir, { recursive: true });
+    fs.mkdirSync(this.focusDir, { recursive: true });
 
     this.restoreFromDisk(options.initialFilePath);
     this.startWatchingHookSessions();
@@ -210,6 +216,18 @@ export class DocumentStore {
     try {
       this.sessionsWatcher = fs.watch(this.sessionsDir, (_event, filename) => {
         if (!filename || !filename.endsWith('.json') || filename.endsWith('.tmp')) return;
+        if (filename.endsWith('.consumed.json')) {
+          const sid = filename.slice(0, -'.consumed.json'.length);
+          const sess = this.sessions.get(sid);
+          if (sess && sess.pinnedQuotes.length > 0) {
+            sess.pinnedQuotes = [];
+            const activeDoc = sess.activeDocId ? (this.docs.get(sess.activeDocId) ?? null) : null;
+            this.writeSessionFocusFile(sess, activeDoc);
+            this.persistMeta();
+            this.emitSessionChange(sid);
+          }
+          return;
+        }
         const sid = filename === '_latest.json' ? null : filename.replace(/\.json$/, '');
         if (sid && this.sessions.has(sid)) {
           const fromHook = this.readHookWorkspaceForSession(sid);
@@ -295,6 +313,7 @@ export class DocumentStore {
         workspaceRoot: resolvedRoot,
         currentDir: resolvedRoot,
         activeDocId: null,
+        pinnedQuotes: [],
       });
       this.persistMeta();
       this.emitSessionChange(sessionId);
@@ -359,6 +378,7 @@ export class DocumentStore {
         workspaceRoot: root,
         currentDir: root,
         activeDocId: null,
+        pinnedQuotes: [],
       };
       this.sessions.set(id, session);
       return session;
@@ -481,6 +501,38 @@ export class DocumentStore {
     return out;
   }
 
+  private writeSessionFocusFile(session: SessionView, doc: InternalDoc | null): void {
+    try {
+      const liveSel =
+        doc?.selection && !doc.selection.isEmpty && doc.selection.text.trim()
+          ? doc.selection
+          : null;
+      const payload = {
+        sessionId: session.sessionId,
+        hasActiveDocument: Boolean(doc),
+        filePath: doc?.filePath ?? null,
+        title: doc?.title ?? path.basename(session.workspaceRoot),
+        revision: doc ? `rev-${doc.revisionNum}` : 'rev-0',
+        liveSelection: liveSel,
+        pinnedQuotes: session.pinnedQuotes ?? [],
+        nativeContextActive: Boolean(session.nativeContextActive),
+        updatedAt: new Date().toISOString(),
+      };
+      atomicWriteFileSync(
+        path.join(this.focusDir, `${session.sessionId}.json`),
+        JSON.stringify(payload, null, 2)
+      );
+      if (session.sessionId === this.lastSessionId) {
+        atomicWriteFileSync(
+          path.join(this.focusDir, '_latest.json'),
+          JSON.stringify(payload, null, 2)
+        );
+      }
+    } catch {
+      // Never block editing on focus snapshot I/O
+    }
+  }
+
   private toSnapshot(session: SessionView, doc: InternalDoc | null): DocumentSnapshot {
     const workspace = this.buildWorkspaceState(session);
     const recentFiles = this.computeRecentFilesForRoot(session.workspaceRoot);
@@ -500,6 +552,7 @@ export class DocumentStore {
         externalModified: false,
         updatedAt: new Date().toISOString(),
         selection: null,
+        pinnedQuotes: session.pinnedQuotes ?? [],
         pendingProposal: null,
         recentFiles,
         workspace,
@@ -520,6 +573,7 @@ export class DocumentStore {
       externalModified: doc.externalModified,
       updatedAt: doc.updatedAt,
       selection: doc.selection,
+      pinnedQuotes: session.pinnedQuotes ?? [],
       pendingProposal: doc.pendingProposal,
       recentFiles,
       workspace,
@@ -604,6 +658,8 @@ export class DocumentStore {
             workspaceRoot: path.resolve(s.workspaceRoot),
             currentDir: path.resolve(validDir),
             activeDocId: validDocId,
+            pinnedQuotes: Array.isArray(s.pinnedQuotes) ? s.pinnedQuotes : [],
+            nativeContextActive: s.nativeContextActive,
           });
         }
       }
@@ -687,6 +743,7 @@ export class DocumentStore {
       session.currentDir = session.workspaceRoot;
     }
     session.activeDocId = null;
+    this.writeSessionFocusFile(session, null);
     this.persistMeta();
     this.emitSessionChange(session.sessionId);
     return this.getSnapshot(session.sessionId);
@@ -710,11 +767,15 @@ export class DocumentStore {
     const existing = this.docs.get(docId);
     if (existing) {
       this.refreshExternalStatus(existing);
+      if (session.activeDocId !== docId) {
+        existing.selection = null;
+      }
       session.activeDocId = docId;
       if (isWithinRoot(path.dirname(resolved), session.workspaceRoot)) {
         session.currentDir = path.dirname(resolved);
       }
       this.pushRecent(resolved);
+      this.writeSessionFocusFile(session, existing);
       this.persistMeta();
       this.emitSessionChange(session.sessionId);
       return this.toSnapshot(session, existing);
@@ -751,6 +812,7 @@ export class DocumentStore {
       session.currentDir = path.dirname(resolved);
     }
     this.pushRecent(resolved);
+    this.writeSessionFocusFile(session, doc);
     this.persistDoc(doc);
     this.emitSessionChange(session.sessionId);
     return this.toSnapshot(session, doc);
@@ -868,16 +930,21 @@ export class DocumentStore {
     content: string;
     expectedRevision?: string;
     selection?: SelectionInfo | null;
+    nativeContextActive?: boolean;
   }): {
     accepted: boolean;
     conflict: boolean;
     snapshot: DocumentSnapshot;
   } {
     const session = this.ensureSession(params.sessionId);
+    if (params.nativeContextActive !== undefined) {
+      session.nativeContextActive = params.nativeContextActive;
+    }
     const doc =
       this.docs.get(params.docId) ??
       (session.activeDocId ? (this.docs.get(session.activeDocId) ?? null) : null);
     if (!doc) {
+      this.writeSessionFocusFile(session, null);
       return {
         accepted: false,
         conflict: false,
@@ -909,6 +976,8 @@ export class DocumentStore {
       doc.selection = params.selection;
     }
 
+    this.writeSessionFocusFile(session, doc);
+
     if (doc.dirty) {
       this.scheduleAutoSave(doc);
     }
@@ -921,6 +990,84 @@ export class DocumentStore {
       conflict: false,
       snapshot: this.toSnapshot(session, doc),
     };
+  }
+
+  addPinnedQuote(params: {
+    sessionId?: string;
+    selection?: SelectionInfo;
+    nativeContextActive?: boolean;
+  }): DocumentSnapshot {
+    const session = this.ensureSession(params.sessionId);
+    if (params.nativeContextActive !== undefined) {
+      session.nativeContextActive = params.nativeContextActive;
+    }
+    const doc = session.activeDocId ? (this.docs.get(session.activeDocId) ?? null) : null;
+    const sel = params.selection ?? doc?.selection ?? null;
+    if (!doc || !sel || sel.isEmpty || !sel.text.trim()) {
+      return this.toSnapshot(session, doc);
+    }
+
+    const cleanText = sel.text.trim();
+    const duplicate = session.pinnedQuotes.some(
+      (q) =>
+        q.filePath === doc.filePath &&
+        q.fromLine === sel.fromLine &&
+        q.toLine === sel.toLine &&
+        q.text === cleanText
+    );
+    if (duplicate) {
+      return this.toSnapshot(session, doc);
+    }
+
+    const nextIndex = session.pinnedQuotes.length + 1;
+    const quote: PinnedQuote = {
+      id: `pin_${Date.now().toString(36)}_${nextIndex}`,
+      index: nextIndex,
+      filePath: doc.filePath,
+      docTitle: doc.title,
+      text: cleanText,
+      fromLine: sel.fromLine,
+      toLine: sel.toLine,
+      revision: `rev-${doc.revisionNum}`,
+      createdAt: new Date().toISOString(),
+    };
+    session.pinnedQuotes = [...session.pinnedQuotes, quote];
+    this.writeSessionFocusFile(session, doc);
+    this.persistMeta();
+    this.emitSessionChange(session.sessionId);
+    return this.toSnapshot(session, doc);
+  }
+
+  removePinnedQuote(
+    pinId: string,
+    sessionId?: string,
+    nativeContextActive?: boolean
+  ): DocumentSnapshot {
+    const session = this.ensureSession(sessionId);
+    if (nativeContextActive !== undefined) {
+      session.nativeContextActive = nativeContextActive;
+    }
+    session.pinnedQuotes = session.pinnedQuotes
+      .filter((q) => q.id !== pinId)
+      .map((q, idx) => ({ ...q, index: idx + 1 }));
+    const doc = session.activeDocId ? (this.docs.get(session.activeDocId) ?? null) : null;
+    this.writeSessionFocusFile(session, doc);
+    this.persistMeta();
+    this.emitSessionChange(session.sessionId);
+    return this.toSnapshot(session, doc);
+  }
+
+  clearPinnedQuotes(sessionId?: string, nativeContextActive?: boolean): DocumentSnapshot {
+    const session = this.ensureSession(sessionId);
+    if (nativeContextActive !== undefined) {
+      session.nativeContextActive = nativeContextActive;
+    }
+    session.pinnedQuotes = [];
+    const doc = session.activeDocId ? (this.docs.get(session.activeDocId) ?? null) : null;
+    this.writeSessionFocusFile(session, doc);
+    this.persistMeta();
+    this.emitSessionChange(session.sessionId);
+    return this.toSnapshot(session, doc);
   }
 
   saveDocument(docId?: string, saveAsPath?: string, sessionId?: string): DocumentSnapshot {

@@ -141,6 +141,7 @@ export class WsBridgeServer {
             content: msg.content,
             expectedRevision: msg.expectedRevision,
             selection: msg.selection,
+            nativeContextActive: msg.nativeContextActive,
           });
           this.send(ws, {
             type: 'sync_ack',
@@ -150,6 +151,32 @@ export class WsBridgeServer {
             conflict: res.conflict,
             snapshot: res.conflict ? res.snapshot : undefined,
           });
+          break;
+        }
+        case 'pin_add': {
+          const sid = this.resolveMsgSession(ws, msg.sessionId);
+          const snapshot = this.store.addPinnedQuote({
+            sessionId: sid,
+            selection: msg.selection,
+            nativeContextActive: msg.nativeContextActive,
+          });
+          this.send(ws, { type: 'state', snapshot });
+          break;
+        }
+        case 'pin_remove': {
+          const sid = this.resolveMsgSession(ws, msg.sessionId);
+          const snapshot = this.store.removePinnedQuote(
+            msg.pinId,
+            sid,
+            msg.nativeContextActive
+          );
+          this.send(ws, { type: 'state', snapshot });
+          break;
+        }
+        case 'pin_clear': {
+          const sid = this.resolveMsgSession(ws, msg.sessionId);
+          const snapshot = this.store.clearPinnedQuotes(sid, msg.nativeContextActive);
+          this.send(ws, { type: 'state', snapshot });
           break;
         }
         case 'save': {
