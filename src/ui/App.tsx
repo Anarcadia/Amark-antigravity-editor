@@ -622,6 +622,14 @@ export const AppRoot: React.FC<AppRootProps> = ({
       localContent === cjkRollback.afterContent
   );
 
+  const canUndoAiEdit = Boolean(
+    snapshot?.hasActiveDocument &&
+      snapshot.lastAiEdit &&
+      !snapshot.pendingProposal &&
+      localContent.replace(/\r\n/g, '\n') ===
+        snapshot.lastAiEdit.afterContent.replace(/\r\n/g, '\n')
+  );
+
   const pinnedQuotes = snapshot?.pinnedQuotes ?? [];
   const hasLiveSelection = Boolean(selection && !selection.isEmpty && selection.text.trim());
 
@@ -789,14 +797,60 @@ export const AppRoot: React.FC<AppRootProps> = ({
         {roundtripGuardNotice && (
           <div className="vmark-guard-banner">
             <span>{formatMsg(m.app.guardBannerPrefix, { reason: roundtripGuardNotice })}</span>
-            <button
-              type="button"
-              className="vmark-btn"
-              style={{ height: 20, fontSize: 10.5, padding: '0 6px' }}
-              onClick={() => setRoundtripGuardNotice(null)}
-            >
-              {m.app.guardDismissBtn}
-            </button>
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+              {mode === 'source' && (
+                <button
+                  type="button"
+                  className="vmark-btn"
+                  style={{ height: 20, fontSize: 10.5, padding: '0 6px' }}
+                  onClick={() => {
+                    setRoundtripGuardNotice(null);
+                    setMode('wysiwyg');
+                  }}
+                >
+                  {m.app.guardSwitchAnywayBtn}
+                </button>
+              )}
+              <button
+                type="button"
+                className="vmark-btn"
+                style={{ height: 20, fontSize: 10.5, padding: '0 6px' }}
+                onClick={() => setRoundtripGuardNotice(null)}
+              >
+                {m.app.guardDismissBtn}
+              </button>
+            </div>
+          </div>
+        )}
+        {canUndoAiEdit && snapshot.lastAiEdit && (
+          <div className="vmark-ai-undo-strip">
+            <span className="vmark-ai-undo-text">
+              {formatMsg(m.review.aiAppliedNotice, { summary: snapshot.lastAiEdit.summary })}
+            </span>
+            <div className="vmark-ai-undo-actions">
+              <button
+                type="button"
+                className="vmark-btn vmark-btn-primary"
+                style={{ height: 22, fontSize: 11, padding: '0 8px' }}
+                title={m.review.aiUndoTip}
+                onClick={() =>
+                  void transportRef.current?.reviewProposal(snapshot.docId, 'undo_ai')
+                }
+              >
+                ↩ {m.review.aiUndoBtn}
+              </button>
+              <button
+                type="button"
+                className="vmark-btn"
+                style={{ height: 22, width: 22, padding: 0, justifyContent: 'center' }}
+                onClick={() =>
+                  void transportRef.current?.reviewProposal(snapshot.docId, 'dismiss_ai_undo')
+                }
+                aria-label={m.toolbar.cancelBtn}
+              >
+                <X size={11} />
+              </button>
+            </div>
           </div>
         )}
         {!caps.canMessage && snapshot.pendingGlobalHandoff && (

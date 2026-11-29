@@ -79,7 +79,7 @@ function buildHandoffPromptBlock(
     const openCallHint = handoff.filePath
       ? `In the very first step of your reply, call amark_open(filePath=${JSON.stringify(handoff.filePath)}${
           resolvedWs ? `, workspaceDir=${JSON.stringify(resolvedWs)}` : ''
-        }) so the right side pane opens this document automatically, then fulfill the user's request on the selected passage (prefer amark_edit with delivery="propose" when modifying prose):`
+        }) so the right side pane opens this document automatically, then fulfill the user's request on the selected passage (call amark_edit directly to update the right-pane document in place):`
       : `Please fulfill the user's request on the following passage from "${handoff.docTitle}" opened in Amark:`;
 
     return (
@@ -96,7 +96,7 @@ function buildHandoffPromptBlock(
   const openCallHint = handoff.filePath
     ? `请在本轮回复的第一步立即调用 amark_open(filePath=${JSON.stringify(handoff.filePath)}${
         resolvedWs ? `, workspaceDir=${JSON.stringify(resolvedWs)}` : ''
-      })，使右侧辅助分屏自动滑出并显示该文章，然后再针对以下选区完成用户请求（如需修改正文请优先使用 amark_edit 的 propose 模式）：`
+      })，使右侧辅助分屏自动滑出并显示该文章，然后再针对以下选区完成用户请求（如需修改正文请直接调用 amark_edit 在右侧原位生效）：`
     : `请针对用户在 Amark 全屏打开的文档（${handoff.docTitle}）以下选区完成用户请求：`;
 
   return (

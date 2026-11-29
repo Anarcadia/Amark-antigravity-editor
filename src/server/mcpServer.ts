@@ -319,13 +319,13 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
     }
   );
 
-  // 3. Model tool: amark_edit
+  // 3. Model tool: amark_edit (pure backend tool — NO `_meta.ui` so it NEVER embeds a second editor iframe inside the left chat stream!)
   server.registerTool(
     'amark_edit',
     {
-      title: 'Edit Amark Document (Propose or Apply)',
+      title: 'Edit Amark Document',
       description:
-        'Edit the active Amark document with optimistic revision locking. Defaults to delivery="propose" so changes appear as an inline diff review banner in the side pane.',
+        'Directly edit the active Amark document in the right side pane with optimistic revision locking and automatic 1-click undo safety. Defaults to delivery="apply" so edits appear immediately in the right editor.',
       inputSchema: {
         action: z
           .enum([
@@ -348,14 +348,11 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
         search: z.string().optional().describe('Exact substring to locate for replace_match'),
         replace: z.string().optional().describe('Replacement string for replace_match'),
         delivery: z
-          .enum(['propose', 'apply'])
+          .enum(['apply', 'propose'])
           .optional()
-          .default('propose')
-          .describe('propose = show inline diff review banner; apply = update buffer & save disk immediately'),
-        summary: z.string().optional().describe('Short human-readable summary shown on diff review banner'),
-      },
-      _meta: {
-        ui: { resourceUri: APP_URI },
+          .default('apply')
+          .describe('apply (default) = update right-pane canvas immediately with 1-click undo; propose = stage diff proposal'),
+        summary: z.string().optional().describe('Short human-readable summary of the edit'),
       },
     },
     async (args, extra) => {
@@ -579,7 +576,14 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
       inputSchema: {
         sessionId: z.string().optional(),
         docId: z.string(),
-        decision: z.enum(['accept', 'reject', 'keep_local', 'load_disk']),
+        decision: z.enum([
+          'accept',
+          'reject',
+          'undo_ai',
+          'dismiss_ai_undo',
+          'keep_local',
+          'load_disk',
+        ]),
       },
       _meta: APP_ONLY_META,
     },

@@ -61,6 +61,13 @@ describe('Amark MCP + WS v0.3.0-beta.1 integration', () => {
     await new Promise((r) => setTimeout(r, 40));
 
     // 1. Read UI resource and verify MIME + dynamic CSP + injected __AMARK_BOOT__
+    const toolsList = await client.listTools();
+    const editTool = toolsList.tools.find((t) => t.name === 'amark_edit') as
+      | { _meta?: { ui?: unknown } }
+      | undefined;
+    // CRITICAL: amark_edit must NEVER carry `_meta.ui` so it never embeds a duplicate editor iframe inside the left chat stream!
+    expect(editTool?._meta?.ui).toBeUndefined();
+
     const resList = await client.listResources();
     expect(resList.resources.some((r) => r.uri === APP_URI)).toBe(true);
 

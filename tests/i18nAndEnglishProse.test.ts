@@ -230,4 +230,66 @@ describe('Multilingual i18n Pack (zh-CN / en + ja/ko Roadmap) & English Prose Ty
     expect(output).toContain('const raw = "don\'t touch -- or ... inside code";');
     expect(output.trimEnd().endsWith('---')).toBe(true);
   });
+
+  it('keeps WYSIWYG unlocked on Unicode plain-text layouts with bare www/https URLs & <strong> tags, and supports direct AI apply + 1-click undo + auto-clear on typing', () => {
+    const unicodeDoc = [
+      '【深度阅读为何如此重要？】',
+      '════════════════════════════',
+      '▍ 原发布于 www.nationalaffairs.com · Adam Garfinkle',
+      '',
+      '◆ 回望 1948 年，<strong>第一步：</strong> 后续正文 https://example.com 正常渲染。',
+      '',
+    ].join('\n');
+
+    const guardCheck = assessWysiwygCompatibility(unicodeDoc, 'zh-CN');
+    expect(guardCheck).toEqual({ safe: true });
+
+    const dataDir = mkTemp('amark-ai-undo-');
+    const wsDir = mkTemp('amark-ai-undo-ws-');
+    const filePath = path.join(wsDir, 'note.md');
+    fs.writeFileSync(filePath, '# 原始标题\n\n第一段原稿。\n', 'utf8');
+
+    const store = new DocumentStore({ dataDir, workspaceDir: wsDir });
+    try {
+      const opened = store.openFile(filePath, { sessionId: 's-undo' });
+      // Default applyAgentEdit (omitting delivery) applies directly and records lastAiEdit
+      const editRes = store.applyAgentEdit({
+        sessionId: 's-undo',
+        action: 'replace_match',
+        search: '# 原始标题',
+        replace: '【原始标题】\n════════════',
+        summary: '转排版：Unicode 标题',
+      });
+      expect(editRes.ok).toBe(true);
+      if (!editRes.ok) return;
+      expect(editRes.mode).toBe('applied');
+      expect(editRes.snapshot.content).toContain('【原始标题】');
+      expect(editRes.snapshot.lastAiEdit?.summary).toBe('转排版：Unicode 标题');
+
+      // One-click undo (`undo_ai`) restores exact pre-AI content and clears lastAiEdit
+      const undone = store.resolveProposal(opened.docId, 'undo_ai', 's-undo');
+      expect(undone.content).toBe('# 原始标题\n\n第一段原稿。\n');
+      expect(undone.lastAiEdit).toBeNull();
+
+      // Apply another AI edit, then simulate user typing -> lastAiEdit auto-vanishes!
+      const editRes2 = store.applyAgentEdit({
+        sessionId: 's-undo',
+        action: 'replace_match',
+        search: '第一段原稿。',
+        replace: '第一段 AI 改稿。',
+        summary: '去AI味改写',
+      });
+      expect(editRes2.ok && editRes2.snapshot.lastAiEdit).toBeTruthy();
+
+      const afterUserTyping = store.syncFromUi({
+        sessionId: 's-undo',
+        docId: opened.docId,
+        content: '# 原始标题\n\n第一段 AI 改稿。用户继续手写补充一句。\n',
+        expectedRevision: editRes2.ok ? editRes2.snapshot.revision : undefined,
+      });
+      expect(afterUserTyping.snapshot.lastAiEdit).toBeNull();
+    } finally {
+      store.closeWatchers();
+    }
+  });
 });

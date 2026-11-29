@@ -183,6 +183,26 @@ function getTurndown(): TurndownService {
     replacement: (_content, node) => (isInsideTableCell(node) ? '<br>' : '\n'),
   });
 
+  // Preserve GFM bare autolinks (`www.example.com`, `https://...`, `user@example.com`) as bare text
+  // instead of expanding `www.foo.com` into `[www.foo.com](http://www.foo.com)` on WYSIWYG roundtrip!
+  td.addRule('cleanBareAutolink', {
+    filter: (node) => {
+      if (node.nodeName !== 'A') return false;
+      const el = node as Element;
+      if (el.getAttribute('title')) return false;
+      const href = (el.getAttribute('href') ?? '').trim().replace(/\/$/, '');
+      const rawText = (el.textContent ?? '').trim().replace(/\/$/, '');
+      if (!href || !rawText) return false;
+      return (
+        href === rawText ||
+        href === `http://${rawText}` ||
+        href === `https://${rawText}` ||
+        href === `mailto:${rawText}`
+      );
+    },
+    replacement: (_content, node) => (node.textContent ?? '').trim(),
+  });
+
   // Lossless Markdown image serialization (`![alt](src "title")`)
   td.addRule('markdownImage', {
     filter: 'img',
@@ -365,7 +385,8 @@ export function assessWysiwygCompatibility(
     }
     if (r.type === 'html_tag') {
       const snippet = lfBody.slice(r.start, r.end).trim();
-      if (!/^<br\s*\/?>$/i.test(snippet)) {
+      // Allow standard inline formatting tags natively supported by TipTap StarterKit (`br`, `strong`, `b`, `em`, `i`, `s`, `del`, `code`)
+      if (!/^<\/?(?:br|strong|b|em|i|s|del|code)\s*\/?>$/i.test(snippet)) {
         return { safe: false, reasonCode: 'rawHtml', reason: gr.rawHtml };
       }
     }
@@ -377,23 +398,22 @@ export function assessWysiwygCompatibility(
     return { safe: false, reasonCode: 'refLink', reason: gr.refLink };
   }
 
-  // Structural, content-skeleton & word-boundary roundtrip verification
+  // Check multi-paragraph indented blocks inside list items outside fenced code
+  if (/^[ \t]*(?:[-*+]|\d+\.)\s+.+\n\n[ \t]{2,}(?![-*+\s]|\d+\.\s)\S/m.test(nonCodeText)) {
+    return { safe: false, reasonCode: 'indentedList', reason: gr.indentedList };
+  }
+
+  // Structural & content-skeleton roundtrip verification
   try {
+    const stripSafeInlineHtml = (s: string): string =>
+      s.replace(/<\/?(?:br|strong|b|em|i|s|del|code)\s*\/?>/gi, '');
     const roundtripped = htmlToMarkdownBody(markdownBodyToHtml(lfBody));
-    const integrity = verifyIntegrity(lfBody, roundtripped);
+    const integrity = verifyIntegrity(
+      stripSafeInlineHtml(lfBody),
+      stripSafeInlineHtml(roundtripped)
+    );
     if (!integrity.ok) {
       return { safe: false, reasonCode: 'complexStructure', reason: gr.complexStructure };
-    }
-    const toWordTokens = (s: string): string =>
-      s
-        .normalize('NFKC')
-        .replace(/[\p{P}\p{S}]+/gu, ' ')
-        .trim()
-        .split(/\s+/)
-        .filter(Boolean)
-        .join(' ');
-    if (toWordTokens(lfBody) !== toWordTokens(roundtripped)) {
-      return { safe: false, reasonCode: 'indentedList', reason: gr.indentedList };
     }
   } catch {
     return { safe: false, reasonCode: 'parseError', reason: gr.parseError };

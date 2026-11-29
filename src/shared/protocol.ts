@@ -70,6 +70,15 @@ export interface ReviewProposal {
   createdAt: string;
 }
 
+export interface LastAiEditInfo {
+  id: string;
+  summary: string;
+  beforeContent: string;
+  afterContent: string;
+  afterRevision: string;
+  createdAt: string;
+}
+
 export interface DiskConflictInfo {
   detectedAt: string;
   diskHash: string;
@@ -150,6 +159,7 @@ export interface DocumentSnapshot {
   selection: SelectionInfo | null;
   pinnedQuotes: PinnedQuote[];
   pendingProposal: ReviewProposal | null;
+  lastAiEdit?: LastAiEditInfo | null;
   pendingGlobalHandoff?: GlobalChatHandoff | null;
   recentFiles: string[];
   externalRecentFiles: string[];
@@ -240,7 +250,13 @@ export type WsClientMessage =
       initialContent?: string;
     }
   | { type: 'close_to_workspace'; requestId?: string; sessionId?: string }
-  | { type: 'review'; requestId?: string; sessionId?: string; docId: string; decision: 'accept' | 'reject' }
+  | {
+      type: 'review';
+      requestId?: string;
+      sessionId?: string;
+      docId: string;
+      decision: 'accept' | 'reject' | 'undo_ai' | 'dismiss_ai_undo';
+    }
   | {
       type: 'resolve_disk_conflict';
       requestId?: string;

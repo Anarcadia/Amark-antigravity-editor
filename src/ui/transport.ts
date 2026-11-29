@@ -467,7 +467,10 @@ export class AdaptiveEditorTransport {
     if (snap && snap.workspace) this.deliverSnapshot(snap as unknown as DocumentSnapshot);
   }
 
-  async reviewProposal(docId: string, decision: 'accept' | 'reject'): Promise<void> {
+  async reviewProposal(
+    docId: string,
+    decision: 'accept' | 'reject' | 'undo_ai' | 'dismiss_ai_undo'
+  ): Promise<void> {
     await this.flushPendingSync();
     if (this.sendWs({ type: 'review', sessionId: this.sessionId, docId, decision })) return;
     const snap = await this.callAppTool<DocumentSnapshot & Record<string, unknown>>(

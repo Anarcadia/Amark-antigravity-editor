@@ -29,6 +29,7 @@ import {
   type DiskConflictInfo,
   type DocumentSnapshot,
   type GlobalChatHandoff,
+  type LastAiEditInfo,
   type PinnedQuote,
   type PluginUpdateStatus,
   type ReviewProposal,
@@ -68,6 +69,7 @@ interface InternalDoc {
   updatedAt: string;
   selection: SelectionInfo | null;
   pendingProposal: ReviewProposal | null;
+  lastAiEdit?: LastAiEditInfo | null;
 }
 
 interface SessionView {
@@ -868,6 +870,7 @@ export class DocumentStore {
         selection: null,
         pinnedQuotes: session.pinnedQuotes ?? [],
         pendingProposal: null,
+        lastAiEdit: null,
         pendingGlobalHandoff: activeHandoff,
         recentFiles,
         externalRecentFiles,
@@ -902,6 +905,7 @@ export class DocumentStore {
       selection: session.liveSelection ?? doc.selection ?? null,
       pinnedQuotes: session.pinnedQuotes ?? [],
       pendingProposal: doc.pendingProposal,
+      lastAiEdit: doc.lastAiEdit ?? null,
       pendingGlobalHandoff: activeHandoff,
       recentFiles,
       externalRecentFiles,
@@ -1686,6 +1690,7 @@ export class DocumentStore {
           if (merged.ok) {
             doc.content = applyEol(merged.merged, doc.eol ?? '\n');
             doc.revisionNum += 1;
+            doc.lastAiEdit = null;
             this.recordRevisionBase(doc);
             doc.dirty = sha256(doc.content) !== doc.lastSavedHash;
             doc.updatedAt = new Date().toISOString();
@@ -1720,6 +1725,7 @@ export class DocumentStore {
       this.recordRevisionBase(doc);
       doc.content = applyEol(incomingLf, doc.eol ?? '\n');
       doc.revisionNum += 1;
+      doc.lastAiEdit = null;
       this.recordRevisionBase(doc);
       doc.dirty = sha256(doc.content) !== doc.lastSavedHash;
       doc.updatedAt = new Date().toISOString();
@@ -2070,11 +2076,12 @@ export class DocumentStore {
 
     const nextContent = applyEol(nextLf, doc.eol ?? '\n');
 
-    // Safety: if user has unsaved typing (`doc.dirty`) without `expectedRevision` OR active `diskConflict`, force `propose` review card
+    // Direct in-place edit by default (`apply`) with 1-click undo (`lastAiEdit`);
+    // fall back to `propose` only when explicitly requested or when an external disk conflict is active.
     const delivery =
-      input.delivery === 'apply' && ((doc.dirty && !input.expectedRevision) || Boolean(doc.diskConflict))
+      Boolean(doc.diskConflict)
         ? 'propose'
-        : (input.delivery ?? 'propose');
+        : (input.delivery ?? 'apply');
 
     if (delivery === 'propose') {
       doc.pendingProposal = {
@@ -2090,23 +2097,63 @@ export class DocumentStore {
       return { ok: true, snapshot: this.toSnapshot(session, doc), mode: 'proposed' };
     }
 
+    const prevContent = doc.content;
     this.recordRevisionBase(doc);
     doc.content = nextContent;
     doc.revisionNum += 1;
     this.recordRevisionBase(doc);
     doc.pendingProposal = null;
+    if (nextContent !== prevContent) {
+      doc.lastAiEdit = {
+        id: `ai_undo_${Date.now()}`,
+        summary: input.summary?.trim() || `AI ${input.action}`,
+        beforeContent: prevContent,
+        afterContent: nextContent,
+        afterRevision: `rev-${doc.revisionNum}`,
+        createdAt: new Date().toISOString(),
+      };
+    }
     doc.dirty = true;
     this.flushDocToDisk(doc.docId);
     return { ok: true, snapshot: this.toSnapshot(session, doc), mode: 'applied' };
   }
 
-  resolveProposal(docId: string, decision: 'accept' | 'reject', sessionId?: string): DocumentSnapshot {
+  resolveProposal(
+    docId: string,
+    decision: 'accept' | 'reject' | 'undo_ai' | 'dismiss_ai_undo',
+    sessionId?: string
+  ): DocumentSnapshot {
     const session = this.ensureSession(sessionId);
     // Strict docId lookup: never apply a proposal onto an unintended document
     const doc = this.docs.get(docId);
     if (!doc) {
       throw new Error('待审阅文档已不存在或已切换，请刷新视图');
     }
+
+    if (decision === 'undo_ai') {
+      if (!doc.lastAiEdit) {
+        return this.toSnapshot(session, doc);
+      }
+      this.recordRevisionBase(doc);
+      doc.content = applyEol(doc.lastAiEdit.beforeContent, doc.eol ?? '\n');
+      doc.revisionNum += 1;
+      doc.lastAiEdit = null;
+      this.recordRevisionBase(doc);
+      doc.dirty = true;
+      this.flushDocToDisk(doc.docId);
+      return this.toSnapshot(session, doc);
+    }
+
+    if (decision === 'dismiss_ai_undo') {
+      if (!doc.lastAiEdit) {
+        return this.toSnapshot(session, doc);
+      }
+      doc.lastAiEdit = null;
+      this.persistDocNow(doc);
+      this.emitDocChange(doc.docId);
+      return this.toSnapshot(session, doc);
+    }
+
     if (!doc.pendingProposal) {
       return this.toSnapshot(session, doc);
     }
