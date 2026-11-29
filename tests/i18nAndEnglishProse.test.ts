@@ -92,21 +92,36 @@ describe('Multilingual i18n Pack (zh-CN / en + ja/ko Roadmap) & English Prose Ty
       expect(initSnap.settings.locale).toBe('zh-CN');
       expect(initSnap.settings.cjkTemplateId).toBe('vmark-default');
 
-      // User selects Light Novel corner-quote template, then switches UI language to English
-      store1.updateSettings({ cjkTemplateId: 'light-novel-corner' }, 's1');
+      // User selects Light Novel corner-quote template, customizes De-AI & Expand prompts, then switches UI language to English
+      store1.updateSettings(
+        {
+          cjkTemplateId: 'light-novel-corner',
+          deAiPrompt: '用鲁迅白描冷峻笔法去AI味并走 propose 审阅',
+          expandPrompt: '补充环境光影与人物微动作细节',
+        },
+        's1'
+      );
       const enSnap = store1.updateSettings({ locale: 'en' }, 's1');
       expect(enSnap.settings.locale).toBe('en');
       expect(enSnap.settings.cjkTemplateId).toBe('light-novel-corner');
+      expect(enSnap.settings.deAiPrompt).toBe('用鲁迅白描冷峻笔法去AI味并走 propose 审阅');
+      expect(enSnap.settings.expandPrompt).toBe('补充环境光影与人物微动作细节');
     } finally {
       store1.closeWatchers();
     }
 
-    // Re-instantiate store from disk to verify persistence across sessions
+    // Re-instantiate store from disk to verify persistence across sessions, then test reset to default ('')
     const store2 = new DocumentStore({ dataDir, workspaceDir: wsDir });
     try {
       const restored = store2.getSnapshot('s1');
       expect(restored.settings.locale).toBe('en');
       expect(restored.settings.cjkTemplateId).toBe('light-novel-corner');
+      expect(restored.settings.deAiPrompt).toBe('用鲁迅白描冷峻笔法去AI味并走 propose 审阅');
+      expect(restored.settings.expandPrompt).toBe('补充环境光影与人物微动作细节');
+
+      const resetSnap = store2.updateSettings({ deAiPrompt: '', expandPrompt: '' }, 's1');
+      expect(resetSnap.settings.deAiPrompt).toBe('');
+      expect(resetSnap.settings.expandPrompt).toBe('');
     } finally {
       store2.closeWatchers();
     }

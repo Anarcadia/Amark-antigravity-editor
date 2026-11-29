@@ -71,10 +71,14 @@ export const EN_MESSAGES: AmarkMessages = {
     pinButton: '+ Pin Quote',
     pinnedDone: 'Pinned',
     pinTitle: 'Pin as a persistent quote chip in the chat composer (supports multiple)',
-    polishBtn: 'Polish',
-    polishPrompt: 'Please polish and refine the phrasing of this passage',
-    tightenBtn: 'Tighten',
-    tightenPrompt: 'Please make this passage more concise while keeping its core meaning',
+    deAiBtn: 'De-AI',
+    deAiTitle: 'Strip AI-isms, robotic symmetry, and hollow filler (customizable in Settings)',
+    deAiDefaultPrompt:
+      'Rewrite the selected passage to remove AI-isms: strip formulaic transitions, hollow filler, and robotic symmetry; match the surrounding voice and cadence with natural, grounded human prose, and submit your revision via amark_edit (propose mode)',
+    expandBtn: 'Expand',
+    expandTitle: 'Enrich with concrete details, sensory texture, or logical depth (customizable in Settings)',
+    expandDefaultPrompt:
+      'Naturally expand the selected passage in the surrounding voice and flow: add concrete details, sensory texture, or logical depth without fluff or AI clichés, and submit your revision via amark_edit (propose mode)',
     askBtn: 'Ask AI',
     askTitle: 'Ask the Agent or give custom rewrite instructions for this selection',
     askPlaceholder: 'Type instructions & press Enter…',
@@ -164,6 +168,19 @@ export const EN_MESSAGES: AmarkMessages = {
     futureSkinTip: 'Additional built-in skins coming in future updates',
     skinFooterHint:
       'Standalone dual-skin system works out of the box without host theme coupling; more built-in skins are on the roadmap.',
+    // AI Prompt Presets section
+    aiPresetsCardTitle: 'Quick AI Selection Prompt Presets',
+    aiPresetsCardTag: 'Customizable',
+    aiPresetsCardDesc:
+      'Customize the prompt instructions sent when clicking "1. De-AI" or "2. Expand" in the floating selection bar. Resetting restores the built-in template.',
+    aiPreset1Label: 'Preset 1 · De-AI',
+    aiPreset2Label: 'Preset 2 · Expand',
+    aiPresetCustomBadge: 'Custom Active',
+    aiPresetDefaultBadge: 'Built-in Default',
+    aiPresetSaveBtn: 'Save Preset',
+    aiPresetSavedHint: 'Saved',
+    aiPresetResetBtn: 'Reset Default',
+    aiPresetPlaceholder: 'Enter the prompt instruction sent to the Agent…',
     // Typography section
     typoCardTitle: 'Typography Optimization Templates',
     typoCardTag: 'Multilingual Core',

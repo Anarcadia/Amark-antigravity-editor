@@ -682,7 +682,11 @@ export const AppRoot: React.FC<AppRootProps> = ({
 
   if (!snapshot) {
     return (
-      <I18nProvider locale={activeSettings.locale}>
+      <I18nProvider
+        locale={activeSettings.locale}
+        deAiPrompt={activeSettings.deAiPrompt}
+        expandPrompt={activeSettings.expandPrompt}
+      >
         <div className="vmark-shell">
           <div className="vmark-loading">{m.app.connectingWorkspace}</div>
         </div>
@@ -692,7 +696,11 @@ export const AppRoot: React.FC<AppRootProps> = ({
 
   if (settingsOpen) {
     return (
-      <I18nProvider locale={activeSettings.locale}>
+      <I18nProvider
+        locale={activeSettings.locale}
+        deAiPrompt={activeSettings.deAiPrompt}
+        expandPrompt={activeSettings.expandPrompt}
+      >
         <div className="vmark-shell" data-font-size={activeSettings.editorFontSize}>
           {errorBanner && <div className="vmark-alert-warn">⚠️ {errorBanner}</div>}
           <SettingsPanel
@@ -713,7 +721,11 @@ export const AppRoot: React.FC<AppRootProps> = ({
 
   if (!snapshot.hasActiveDocument) {
     return (
-      <I18nProvider locale={activeSettings.locale}>
+      <I18nProvider
+        locale={activeSettings.locale}
+        deAiPrompt={activeSettings.deAiPrompt}
+        expandPrompt={activeSettings.expandPrompt}
+      >
         <div className="vmark-shell" data-font-size={activeSettings.editorFontSize}>
           {errorBanner && <div className="vmark-alert-warn">⚠️ {errorBanner}</div>}
           <WorkspaceHome
@@ -740,7 +752,11 @@ export const AppRoot: React.FC<AppRootProps> = ({
   }
 
   return (
-    <I18nProvider locale={activeSettings.locale}>
+    <I18nProvider
+      locale={activeSettings.locale}
+      deAiPrompt={activeSettings.deAiPrompt}
+      expandPrompt={activeSettings.expandPrompt}
+    >
       <div className="vmark-shell" data-font-size={activeSettings.editorFontSize}>
         <TopToolbar
           title={snapshot.title}

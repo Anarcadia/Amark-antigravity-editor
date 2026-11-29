@@ -12,21 +12,29 @@ interface I18nContextValue {
   rawLocale: LocaleId;
   m: AmarkMessages;
   fmt: typeof formatMsg;
+  effectiveDeAiPrompt: string;
+  effectiveExpandPrompt: string;
 }
+
+const DEFAULT_MESSAGES = getMessages('zh-CN');
 
 const DEFAULT_VALUE: I18nContextValue = {
   locale: 'zh-CN',
   rawLocale: 'zh-CN',
-  m: getMessages('zh-CN'),
+  m: DEFAULT_MESSAGES,
   fmt: formatMsg,
+  effectiveDeAiPrompt: DEFAULT_MESSAGES.floatingAi.deAiDefaultPrompt,
+  effectiveExpandPrompt: DEFAULT_MESSAGES.floatingAi.expandDefaultPrompt,
 };
 
 const I18nContext = createContext<I18nContextValue>(DEFAULT_VALUE);
 
 export const I18nProvider: React.FC<{
   locale?: LocaleId;
+  deAiPrompt?: string;
+  expandPrompt?: string;
   children: React.ReactNode;
-}> = ({ locale = 'zh-CN', children }) => {
+}> = ({ locale = 'zh-CN', deAiPrompt = '', expandPrompt = '', children }) => {
   const effective = resolveEffectiveLocale(locale);
 
   useEffect(() => {
@@ -35,15 +43,17 @@ export const I18nProvider: React.FC<{
     }
   }, [effective]);
 
-  const value = useMemo<I18nContextValue>(
-    () => ({
+  const value = useMemo<I18nContextValue>(() => {
+    const msgs = getMessages(effective);
+    return {
       locale: effective,
       rawLocale: locale,
-      m: getMessages(effective),
+      m: msgs,
       fmt: formatMsg,
-    }),
-    [effective, locale]
-  );
+      effectiveDeAiPrompt: deAiPrompt.trim() || msgs.floatingAi.deAiDefaultPrompt,
+      effectiveExpandPrompt: expandPrompt.trim() || msgs.floatingAi.expandDefaultPrompt,
+    };
+  }, [effective, locale, deAiPrompt, expandPrompt]);
 
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;
 };

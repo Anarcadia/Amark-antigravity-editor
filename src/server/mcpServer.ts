@@ -663,6 +663,8 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
         cjkVisualSpacing: z.boolean().optional(),
         editorFontSize: z.enum(['sm', 'md', 'lg']).optional(),
         defaultMode: z.enum(['wysiwyg', 'source']).optional(),
+        deAiPrompt: z.string().max(4000).optional(),
+        expandPrompt: z.string().max(4000).optional(),
       },
       _meta: APP_ONLY_META,
     },
@@ -676,6 +678,8 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
       if (args.cjkVisualSpacing !== undefined) patch.cjkVisualSpacing = args.cjkVisualSpacing;
       if (args.editorFontSize !== undefined) patch.editorFontSize = args.editorFontSize;
       if (args.defaultMode !== undefined) patch.defaultMode = args.defaultMode;
+      if (args.deAiPrompt !== undefined) patch.deAiPrompt = args.deAiPrompt;
+      if (args.expandPrompt !== undefined) patch.expandPrompt = args.expandPrompt;
       const snapshot = store.updateSettings(patch, sid);
       return {
         content: [{ type: 'text', text: 'settings:updated' }],

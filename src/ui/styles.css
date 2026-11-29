@@ -1725,3 +1725,52 @@ body,
   border: 1px solid rgba(217, 119, 6, 0.34);
   color: var(--text-primary);
 }
+
+.vmark-preset-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.vmark-preset-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 10px;
+  border-radius: 8px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-secondary);
+}
+
+.vmark-preset-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.vmark-preset-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 58px;
+  resize: vertical;
+  padding: 7px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border-secondary);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 11.5px;
+  line-height: 1.5;
+  outline: none;
+  transition: border-color 120ms ease;
+}
+
+.vmark-preset-textarea:focus {
+  border-color: #386B4B;
+}
+
+[data-theme="dark"] .vmark-preset-textarea:focus {
+  border-color: #80C776;
+}

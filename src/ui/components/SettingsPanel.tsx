@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   Check,
@@ -14,6 +14,7 @@ import {
   Sliders,
   Sparkles,
   Sun,
+  Wand2,
 } from 'lucide-react';
 import type {
   AmarkSettings,
@@ -50,6 +51,52 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   const { locale, m, fmt } = useI18n();
   const s = m.settings;
   const isSystemFollow = (settings.themeMode ?? 'system') === 'system';
+
+  const hasCustomDeAi = Boolean((settings.deAiPrompt ?? '').trim());
+  const hasCustomExpand = Boolean((settings.expandPrompt ?? '').trim());
+
+  const [deAiDraft, setDeAiDraft] = useState<string>(
+    (settings.deAiPrompt ?? '').trim() || m.floatingAi.deAiDefaultPrompt
+  );
+  const [expandDraft, setExpandDraft] = useState<string>(
+    (settings.expandPrompt ?? '').trim() || m.floatingAi.expandDefaultPrompt
+  );
+
+  useEffect(() => {
+    setDeAiDraft((settings.deAiPrompt ?? '').trim() || m.floatingAi.deAiDefaultPrompt);
+  }, [settings.deAiPrompt, m.floatingAi.deAiDefaultPrompt]);
+
+  useEffect(() => {
+    setExpandDraft((settings.expandPrompt ?? '').trim() || m.floatingAi.expandDefaultPrompt);
+  }, [settings.expandPrompt, m.floatingAi.expandDefaultPrompt]);
+
+  const commitDeAiPreset = (raw: string) => {
+    const trimmed = raw.trim();
+    const nextVal = !trimmed || trimmed === m.floatingAi.deAiDefaultPrompt ? '' : trimmed;
+    if (nextVal !== (settings.deAiPrompt ?? '')) {
+      onUpdateSettings({ deAiPrompt: nextVal });
+    }
+    if (!nextVal) {
+      setDeAiDraft(m.floatingAi.deAiDefaultPrompt);
+    }
+  };
+
+  const commitExpandPreset = (raw: string) => {
+    const trimmed = raw.trim();
+    const nextVal = !trimmed || trimmed === m.floatingAi.expandDefaultPrompt ? '' : trimmed;
+    if (nextVal !== (settings.expandPrompt ?? '')) {
+      onUpdateSettings({ expandPrompt: nextVal });
+    }
+    if (!nextVal) {
+      setExpandDraft(m.floatingAi.expandDefaultPrompt);
+    }
+  };
+
+  const deAiDirty =
+    deAiDraft.trim() !== ((settings.deAiPrompt ?? '').trim() || m.floatingAi.deAiDefaultPrompt);
+  const expandDirty =
+    expandDraft.trim() !==
+    ((settings.expandPrompt ?? '').trim() || m.floatingAi.expandDefaultPrompt);
 
   const futureSkins = [
     { id: 'morandi', label: s.futureSkinMorandi, badge: s.futureSkinBadge },
@@ -309,7 +356,117 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
           </div>
         </section>
 
-        {/* 2. Multilingual Typography Templates (Independent of UI Locale) */}
+        {/* 2. Quick AI Selection Prompt Presets (1. De-AI · 2. Expand) */}
+        <section className="vmark-settings-card">
+          <div className="vmark-settings-card-head">
+            <div className="vmark-settings-card-title">
+              <Wand2 size={14} />
+              <span>{s.aiPresetsCardTitle}</span>
+            </div>
+            <span className="vmark-settings-tag is-green">{s.aiPresetsCardTag}</span>
+          </div>
+          <p className="vmark-settings-desc">{s.aiPresetsCardDesc}</p>
+
+          <div className="vmark-preset-list">
+            {/* Preset 1: De-AI */}
+            <div className="vmark-preset-box">
+              <div className="vmark-preset-head">
+                <div className="vmark-tpl-title-row">
+                  <Wand2 size={12} />
+                  <span className="vmark-tpl-name">{s.aiPreset1Label}</span>
+                  <span className="vmark-skin-badge">
+                    {hasCustomDeAi ? s.aiPresetCustomBadge : s.aiPresetDefaultBadge}
+                  </span>
+                </div>
+                <div className="vmark-update-btn-group">
+                  {deAiDirty && (
+                    <button
+                      type="button"
+                      className="vmark-btn vmark-btn-primary"
+                      style={{ height: 22, fontSize: 11, padding: '0 8px' }}
+                      onClick={() => commitDeAiPreset(deAiDraft)}
+                    >
+                      <Check size={11} />
+                      <span>{s.aiPresetSaveBtn}</span>
+                    </button>
+                  )}
+                  {hasCustomDeAi && (
+                    <button
+                      type="button"
+                      className="vmark-btn"
+                      style={{ height: 22, fontSize: 11, padding: '0 8px' }}
+                      onClick={() => {
+                        setDeAiDraft(m.floatingAi.deAiDefaultPrompt);
+                        onUpdateSettings({ deAiPrompt: '' });
+                      }}
+                    >
+                      <RotateCcw size={11} />
+                      <span>{s.aiPresetResetBtn}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+              <textarea
+                className="vmark-preset-textarea"
+                rows={3}
+                placeholder={s.aiPresetPlaceholder}
+                value={deAiDraft}
+                onChange={(e) => setDeAiDraft(e.target.value)}
+                onBlur={() => commitDeAiPreset(deAiDraft)}
+              />
+            </div>
+
+            {/* Preset 2: Expand */}
+            <div className="vmark-preset-box">
+              <div className="vmark-preset-head">
+                <div className="vmark-tpl-title-row">
+                  <Sparkles size={12} />
+                  <span className="vmark-tpl-name">{s.aiPreset2Label}</span>
+                  <span className="vmark-skin-badge">
+                    {hasCustomExpand ? s.aiPresetCustomBadge : s.aiPresetDefaultBadge}
+                  </span>
+                </div>
+                <div className="vmark-update-btn-group">
+                  {expandDirty && (
+                    <button
+                      type="button"
+                      className="vmark-btn vmark-btn-primary"
+                      style={{ height: 22, fontSize: 11, padding: '0 8px' }}
+                      onClick={() => commitExpandPreset(expandDraft)}
+                    >
+                      <Check size={11} />
+                      <span>{s.aiPresetSaveBtn}</span>
+                    </button>
+                  )}
+                  {hasCustomExpand && (
+                    <button
+                      type="button"
+                      className="vmark-btn"
+                      style={{ height: 22, fontSize: 11, padding: '0 8px' }}
+                      onClick={() => {
+                        setExpandDraft(m.floatingAi.expandDefaultPrompt);
+                        onUpdateSettings({ expandPrompt: '' });
+                      }}
+                    >
+                      <RotateCcw size={11} />
+                      <span>{s.aiPresetResetBtn}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+              <textarea
+                className="vmark-preset-textarea"
+                rows={3}
+                placeholder={s.aiPresetPlaceholder}
+                value={expandDraft}
+                onChange={(e) => setExpandDraft(e.target.value)}
+                onBlur={() => commitExpandPreset(expandDraft)}
+              />
+            </div>
+          </div>
+        </section>
+
+        {/* 3. Multilingual Typography Templates (Independent of UI Locale) */}
         <section className="vmark-settings-card">
           <div className="vmark-settings-card-head">
             <div className="vmark-settings-card-title">

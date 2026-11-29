@@ -67,10 +67,14 @@ export const ZH_CN_MESSAGES = {
     pinButton: '+ 固定引用',
     pinnedDone: '已加入引用',
     pinTitle: '作为固定引用胶囊加入对话框（可累加多条）',
-    polishBtn: '润色',
-    polishPrompt: '请帮我润色并优化这段文字的表达',
-    tightenBtn: '精简',
-    tightenPrompt: '请帮我精简这段文字，保留核心意思',
+    deAiBtn: '去AI味',
+    deAiTitle: '抹除翻译腔与 AI 套话，还原真人自然语感（可在设置页调整预设提示词）',
+    deAiDefaultPrompt:
+      '请对以下选中段落进行「去AI味」改写：删去生硬连接词、工整排比、空洞套话与翻译腔，贴合上下文原有的叙事语气与呼吸节奏，用自然、克制、有真人语感的文字重写，并通过 amark_edit（propose 审阅模式）提交修改建议',
+    expandBtn: '扩写',
+    expandTitle: '顺着上下文脉络补充细节画面或推演层次（可在设置页调整预设提示词）',
+    expandDefaultPrompt:
+      '请顺着上下文的文风与脉络，对以下选中段落进行自然「扩写」：补充具象细节、动作画面、感官层次或逻辑推演，严禁注水堆砌形容词与 AI 套话，并通过 amark_edit（propose 审阅模式）提交修改建议',
     askBtn: '提问',
     askTitle: '针对选中内容向 Agent 提问或指定改写要求',
     askPlaceholder: '输入改写或提问要求，回车唤起…',
@@ -155,6 +159,19 @@ export const ZH_CN_MESSAGES = {
     futureSkinTip: '更多内置皮肤将在后续版本开放',
     skinFooterHint:
       '默认独立使用内置双皮肤，不依赖外部宿主主题；更多内置皮肤与「Amark × 船板主题深度联动专版」已列入后续路线。',
+    // AI Prompt Presets section
+    aiPresetsCardTitle: '划词 AI 快捷预设模板',
+    aiPresetsCardTag: '可自定义',
+    aiPresetsCardDesc:
+      '定制正文中划选文字后浮现的「1. 去AI味」与「2. 扩写」快捷按钮提示词；留空或点击恢复默认时自动使用当前语言内置模板。',
+    aiPreset1Label: '预设 1 · 去AI味（De-AI）',
+    aiPreset2Label: '预设 2 · 扩写（Expand）',
+    aiPresetCustomBadge: '自定义生效中',
+    aiPresetDefaultBadge: '内置默认模板',
+    aiPresetSaveBtn: '保存修改',
+    aiPresetSavedHint: '已保存',
+    aiPresetResetBtn: '恢复默认',
+    aiPresetPlaceholder: '输入点击该按钮时发送给左侧 Agent 的提示词要求…',
     // Typography section
     typoCardTitle: '写作排版优化模板',
     typoCardTag: '多语种内核',

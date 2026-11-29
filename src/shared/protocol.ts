@@ -38,6 +38,10 @@ export interface AmarkSettings {
   cjkVisualSpacing: boolean;
   editorFontSize: 'sm' | 'md' | 'lg';
   defaultMode: EditorMode;
+  /** Custom user override for preset #1 (De-AI); empty string uses built-in locale default */
+  deAiPrompt?: string;
+  /** Custom user override for preset #2 (Expand); empty string uses built-in locale default */
+  expandPrompt?: string;
 }
 
 export const DEFAULT_AMARK_SETTINGS: AmarkSettings = {
@@ -48,6 +52,8 @@ export const DEFAULT_AMARK_SETTINGS: AmarkSettings = {
   cjkVisualSpacing: true,
   editorFontSize: 'md',
   defaultMode: 'wysiwyg',
+  deAiPrompt: '',
+  expandPrompt: '',
 };
 
 export interface ReviewProposal {

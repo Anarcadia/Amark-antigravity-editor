@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { MessageSquarePlus, Pin, Scissors, Send, Sparkles } from 'lucide-react';
+import { MessageSquarePlus, Pin, Send, Sparkles, Wand2 } from 'lucide-react';
 import type { SelectionInfo } from '../../shared/protocol.js';
 import { useI18n } from '../i18n.js';
 
@@ -20,7 +20,7 @@ export const SelectionBubbleBar: React.FC<SelectionBubbleBarProps> = ({
   onPin,
   onAiAction,
 }) => {
-  const { m } = useI18n();
+  const { m, effectiveDeAiPrompt, effectiveExpandPrompt } = useI18n();
   const [askOpen, setAskOpen] = useState(false);
   const [askInput, setAskInput] = useState('');
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -45,7 +45,7 @@ export const SelectionBubbleBar: React.FC<SelectionBubbleBarProps> = ({
     setAskInput('');
   };
 
-  const safeLeft = Math.max(10, Math.min(left, window.innerWidth - (askOpen ? 310 : 295)));
+  const safeLeft = Math.max(10, Math.min(left, window.innerWidth - (askOpen ? 310 : 305)));
 
   return (
     <div className="vmark-floating-ai" style={{ top, left: safeLeft }}>
@@ -65,19 +65,21 @@ export const SelectionBubbleBar: React.FC<SelectionBubbleBarProps> = ({
             type="button"
             className="vmark-btn"
             onMouseDown={(e) => e.preventDefault()}
-            onClick={() => onAiAction(m.floatingAi.polishPrompt, selection)}
+            onClick={() => onAiAction(effectiveDeAiPrompt, selection)}
+            title={m.floatingAi.deAiTitle}
           >
-            <Sparkles size={12} />
-            <span>{m.floatingAi.polishBtn}</span>
+            <Wand2 size={12} />
+            <span>{m.floatingAi.deAiBtn}</span>
           </button>
           <button
             type="button"
             className="vmark-btn"
             onMouseDown={(e) => e.preventDefault()}
-            onClick={() => onAiAction(m.floatingAi.tightenPrompt, selection)}
+            onClick={() => onAiAction(effectiveExpandPrompt, selection)}
+            title={m.floatingAi.expandTitle}
           >
-            <Scissors size={12} />
-            <span>{m.floatingAi.tightenBtn}</span>
+            <Sparkles size={12} />
+            <span>{m.floatingAi.expandBtn}</span>
           </button>
           <button
             type="button"
