@@ -718,7 +718,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               >
                 <span>
                   {fmt(s.runningVerLabel, {
-                    version: updateStatus?.runningVersion ?? '0.3.0-beta.4',
+                    version: updateStatus?.runningVersion ?? '0.3.0-beta.5',
                   })}
                 </span>
                 {updateStatus?.pendingActivation && (

@@ -2,6 +2,26 @@
 
 All notable changes to **Amark** (`Amark-antigravity-editor`) are documented in this file.
 
+## [0.3.0-beta.5] - 2026-11-29
+
+### Added
+- **Multilingual UI (`简体中文` / `English`, `ja`/`ko` Reserved) & English Prose Typography (`english-prose`)**:
+  - Built-in one-click interface language switch in Settings (`简体中文` default, `English` live, `日本語` & `한국어` reserved) localized across all UI components, Roundtrip Guard notices, updater statuses, and `SessionStart`/`PreInvocation` hook blocks while keeping typography template selection strictly independent.
+  - Added built-in **`English Prose · Smart Quotes`** (`english-prose`) typography template supporting curly double/single quotes, intra-word contractions & possessives, `'90s` decade abbreviations, `'n'` (`rock ’n’ roll`), em-dashes, and ellipses while shielding code, math, GFM table separator rows, reference link definitions, CLI `--flags`, and bare URLs.
+- **Customizable Quick-AI Presets (`去AI味` · `扩写`) & 3 Locked Built-In `转排版` Presets**:
+  - Replaced legacy `润色/精简` bubble actions with customizable **`1. 去AI味`** and **`2. 扩写`** prompt templates editable in Settings (`AI 预设提示词模板`).
+  - Added **`转排版`** (`Reformat`) bubble action backed by 3 locked built-in presets switchable in Settings: **`unicode纯文本排版`**, **`综合markdown修复`** (fixing broken CJK bold `**` emphasis boundaries, paragraph splits, and excessive blank lines), and **`obsidian语法转换`**.
+- **Direct Right-Pane AI Edit + Auto-Vanishing 1-Click Undo & Context Deduplication**:
+  - Removed `_meta.ui` from `amark_edit` so AI edits never spawn a permanent duplicate full-featured iframe inside the left chat stream or cross-lock the side pane.
+  - Switched `amark_edit` default `delivery` to direct right-pane `apply`, displaying a lightweight single-line **`✨ AI 已完成改稿 · ↩ 一键切回原稿`** bar (coalescing multi-step AI edits within the same turn) that automatically vanishes as soon as the user resumes typing.
+  - Eliminated duplicate prose context injection on selection bubble actions (**Scheme B**): prompt instructions carry zero duplicate blockquote text, relying on end-to-end `sync_ack` + `forceSelectionInject` `PreInvocation` hook injection.
+
+### Fixed
+- **Adversarial Audit Hardening (Codec, Sync, & Hot Updater)**:
+  - Fixed `cleanBareAutolink` preserving `[example.com](https://example.com)` and `[**https://a.com**](https://a.com)` while keeping bare `www.`/`https://` and inline `<strong>` unlocked in WYSIWYG mode.
+  - Hardened `PluginUpdater` with synchronous re-entrancy locking, streaming byte timeouts & caps (512 KB manifest / 25 MB archive / 64 MB gunzip ceiling), NTFS reserved filename checks, user-file cleanup protection, and `max-age=3600` R2 archive caching.
+  - Prevented narrow-pane `onBlur` layout shifts from swallowing first clicks on Settings preset `Save` / `Reset` buttons and added runtime `sanitizeSettingsPatch()` validation.
+
 ## [0.3.0-beta.4] - 2026-11-29
 
 ### Added
