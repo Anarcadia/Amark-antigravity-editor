@@ -1,73 +1,73 @@
 # Amark (`Amark-antigravity-editor`)
 
-**Amark** is a local-first, side-pane collaborative Markdown editor **MCP App** (`SEP-1865`) built specifically for **Google Antigravity**.
-
-Chat with your Agent on the left while editing real workspace `.md` files side-by-side on the right — featuring WYSIWYG + Source dual modes, automatic host workspace alignment, instant selection context pills, optimistic revision locking, inline AI diff review, and VMark's battle-tested CJK typography engine.
+> **Amark 是专为 Google Antigravity 打造的 AI 协同写作 Markdown 编辑器——Antigravity 原生界面生于代码开发，而 Amark 为深度长文创作、小说连载与商业文案而生，把右侧边栏变成一张左屏与 Agent 推敲构思、右屏沉浸落笔成文的专用写作台。**
 
 ---
 
-## ✨ Highlights
+## ✨ 为什么选择 Amark（而不是在侧边栏随便放个文本框）？
 
-- **Workspace-First & True Auto-Save**: Automatically aligns with your active Antigravity workspace via MCP `roots/list`. Browse folders, open or create `.md` files in place, and write freely — edits stream to the local server in `80ms`, auto-save atomically to disk in `450ms`, and flush synchronously the instant a side pane closes (immune to Antigravity's zero-teardown `iframe` lifecycle).
-- **Zero-Tool-Call Selection Pills (`updateModelContext`)**: Highlight any passage in the right pane and a native context pill immediately appears above your Antigravity chat input — no copy-pasting and no wasted `read_selection` tool calls.
-- **WYSIWYG + CodeMirror 6 Source Mode**: Switch seamlessly between Tiptap v3 rich-text editing (GFM tables, task lists, floating quick-AI actions) and CodeMirror 6 raw Markdown editing, with a collapsible **YAML Frontmatter guard drawer** that never mangles metadata or comments.
-- **Inline AI Diff Review + Revision Guard**: Agent edits via `amark_edit` check `expected_revision` to prevent overwriting concurrent human keystrokes and render a semantic inline diff banner (**Accept & Save** / **Reject**) before touching your prose.
-- **VMark CJK Typography Engine**: Ships with VMark's full protected-region CJK formatter (`⌥⇧F` / `Alt+Shift+F` or `⋯ -> CJK 全文排版`) and optical CJK letter-spacing ProseMirror decorations.
-- **Adaptive Dual Transport**: Uses an authenticated `127.0.0.1` loopback WebSocket (`⚡ Live WS`) for sub-100ms full-duplex sync, automatically falling back to `@modelcontextprotocol/ext-apps` native `app.callServerTool` (`🔗 Native RPC`) if restricted.
+1. **像“作者与文学责编”一样批注改稿，而不是粗暴覆盖原文**
+   随便放进侧边栏的同步文本框，一旦你在打字的同时让 AI 改稿，AI 写回文件就会冲掉你刚敲的半句话、打断输入法甚至弄丢光标。Amark 引入了文字创作者最熟悉的 **类 Word 审阅与批注逻辑**：你可以在文稿任意句子旁划词写下批注（例如*“这段情绪太满，改得克制一点”*），让 Agent 像专业编辑一样逐处给出修订建议；所有 AI 改动都以清晰的审阅卡片呈现，由你决定“接受”或“忽略”，永远不抢你的笔头。
+
+2. **省掉反复“复制、粘贴、指路”，不断开写作心流**
+   写几千上万字的小说或深度长文时，最伤语感的就是在编辑器和聊天框之间来回复制粘贴，或者费口舌告诉 AI“去改第几段第几行”。在 Amark 里，右手鼠标在文稿中轻轻一划选，左侧 Antigravity 对话输入框上方就会自动浮现这段文字的引用胶囊，直接敲一句想法就能让 Agent 接着润色或扩写，让注意力始终留在文字本身。
+
+3. **专为中文阅读美感与本地纯文本资产打磨**
+   代码编辑器冷硬拥挤，而普通网页富文本编辑器一保存又常把原有的 Markdown 空行、表格和头部元数据（Frontmatter）洗得面目全非。Amark 内置了成熟的中文排版引擎与视觉呼吸字距——阅读和打字时拥有纸书般的舒适字距与标点美感，落盘自动保存时又严格保持本地 `.md` 纯文本文件的干净原貌，无缝融入你的本地写作库。
 
 ---
 
-## 🚀 Quick Install
+## 🚀 快速安装（Quick Install）
 
-### Option A: Install from Prebuilt Release Archive (No Build Needed)
+### 方式一：直接使用预构建发行包（免编译）
 
-Requires **Node.js >= 20** installed on macOS or Linux.
+环境要求：macOS 或 Linux 已安装 **Node.js >= 20**。
 
-1. Download `Amark-antigravity-editor-v0.3.0-beta.1.tar.gz` (or `.zip`) from Releases.
-2. Extract the `amark/` folder directly into Antigravity's plugins directory:
+1. 从 Releases 下载 `Amark-antigravity-editor-v0.3.0-beta.2.tar.gz`（或 `.zip`）。
+2. 解压至 Antigravity 插件目录：
    ```bash
    mkdir -p ~/.gemini/config/plugins
-   tar -xzf Amark-antigravity-editor-v0.3.0-beta.1.tar.gz -C ~/.gemini/config/plugins/
+   tar -xzf Amark-antigravity-editor-v0.3.0-beta.2.tar.gz -C ~/.gemini/config/plugins/
    ```
-3. In Google Antigravity, click **`+`** in the right auxiliary pane and select **Amark** (or ask the Agent to call `amark_open`).
+3. 在 Google Antigravity 右侧辅助分屏点击 **`+`** 选择 **Amark** 即可开始写作（自动锁定在当前会话所属工作区根目录）。
 
-### Option B: Build & Install from Source
+### 方式二：从源码构建安装
 
-Requires **Node.js >= 20** and **pnpm >= 10**.
+环境要求：**Node.js >= 20** 与 **pnpm >= 10**。
 
 ```bash
-git clone https://github.com/<your-org>/Amark-antigravity-editor.git
+git clone https://github.com/Anarcadia/Amark-antigravity-editor.git
 cd Amark-antigravity-editor
 ./install.sh
 ```
 
 ---
 
-## 🛠️ MCP Surface
+## 🛠️ MCP 接口一览
 
-| Tool / Resource | Visibility | Purpose |
+| 资源 / 工具 | 可见范围 | 说明 |
 | :--- | :--- | :--- |
-| `ui://amark/app.html` | UI Resource | Self-contained `< 3 MB` single-file MCP App (`text/html;profile=mcp-app`) |
-| `amark_open` | Model + `aux_pane` / `global` | Open Amark workspace home (`{}`) or a specific `filePath` / `workspaceDir` |
-| `amark_read` | Model | Read current buffer, `revision` token, active selection, and review status |
-| `amark_edit` | Model | Propose or apply edits (`write`, `replace_selection`, `replace_match`, `cjk_format`, `cjk_spacing`, `cjk_punctuation`) with `expected_revision` locking |
-| `amark_app_*` | App-only (`["app"]`) | Internal UI state sync, directory browsing, file creation, copy-save, and diff review resolution |
+| `ui://amark/app.html` | UI Resource | 自包含单文件编辑器前端（`< 3 MB`，`text/html;profile=mcp-app`） |
+| `amark_open` | Model + `aux_pane` / `global` | 打开当前会话绑定的工作区目录页（`{}`）或打开指定 `filePath` |
+| `amark_read` | Model | 读取当前活跃文档正文、版本号、选区与待审阅状态 |
+| `amark_edit` | Model | 提交审阅建议或应用修改（`write`、`replace_selection`、`replace_match`、`cjk_format`、`cjk_spacing`、`cjk_punctuation`） |
+| `amark_app_*` | App-only (`["app"]`) | 前端专属实时同步、工作区内子目录浏览、新建文档、副本另存与审阅决断接口 |
 
 ---
 
-## 🧪 Development
+## 🧪 本地开发与打包
 
 ```bash
 pnpm install
-pnpm run build         # Typecheck + build single-file UI (dist/ui/app.html) & server (dist/server/index.mjs)
-pnpm test              # Run Vitest unit + InMemory MCP & live WebSocket integration suite
-pnpm run release:pack  # Build & package portable release/amark + .tar.gz / .zip + SHA256SUMS.txt
+pnpm run build         # 类型检查 + 构建单文件 UI (dist/ui/app.html) 与服务端 (dist/server/index.mjs)
+pnpm test              # 运行全套单元与 MCP/WebSocket 集成测试
+pnpm run release:pack  # 生成自包含插件包 release/amark 及 .tar.gz / .zip / SHA256SUMS.txt
 ```
 
 ---
 
-## 📄 License & Acknowledgements
+## 📄 开源许可与致谢（License & Acknowledgements）
 
-Released under the [ISC License](LICENSE).
+本项目基于 [ISC License](LICENSE) 开源发布。
 
-Amark's CJK typography engine (`cjkFormatter`), optical `CJKLetterSpacing` ProseMirror extension, and collaborative revision-token concepts are adapted from [**VMark**](https://github.com/xiaolai/vmark) by Xiaolai Li (ISC License). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for full details.
+Amark 内置的中文排版引擎（`cjkFormatter`）、光学字距装饰扩展（`CJKLetterSpacing`）及人机协同版本保护理念改编自 Xiaolai Li 开源的 [**VMark**](https://github.com/xiaolai/vmark)（ISC License）。详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
