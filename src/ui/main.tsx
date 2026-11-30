@@ -1,8 +1,9 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { App, applyDocumentTheme } from '@modelcontextprotocol/ext-apps';
-import type { BootConfig, DocumentSnapshot, HostFileDescriptor } from '../shared/protocol.js';
+import type { BootConfig } from '../shared/protocol.js';
 import { AMARK_VERSION } from '../shared/version.js';
+import { createBootstrapBridge, type HostAppEventTarget } from './bootstrapBridge.js';
 import { AppRoot } from './App.js';
 import './styles.css';
 
@@ -12,53 +13,23 @@ declare global {
   }
 }
 
-function extractHostFile(obj: unknown): HostFileDescriptor | null {
-  if (!obj || typeof obj !== 'object') return null;
-  const rec = obj as Record<string, unknown>;
-  const candidate = (rec.file ?? rec.hostFile) as Record<string, unknown> | undefined;
-  if (
-    candidate &&
-    typeof candidate.resourceUri === 'string' &&
-    candidate.resourceUri.trim() &&
-    typeof candidate.name === 'string'
-  ) {
-    return {
-      name: candidate.name,
-      resourceUri: candidate.resourceUri.trim(),
-    };
-  }
-  return null;
-}
-
 async function bootstrap(): Promise<void> {
   const mcpApp = new App({ name: 'Amark', version: AMARK_VERSION }, {});
+  const bootstrapBridge = createBootstrapBridge();
 
-  let initialSnapshot: DocumentSnapshot | null = null;
-  let initialHostFile: HostFileDescriptor | null = null;
+  // Attach shared reactive bridge BEFORE connect() so one-shot `tool-input` / `tool-result`
+  // notifications are captured regardless of whether they arrive before or after React mounts `useEffect`.
+  bootstrapBridge.attach(mcpApp as unknown as HostAppEventTarget);
 
-  // Register handlers BEFORE connect() so initial tool input/result notifications are never missed.
-  mcpApp.ontoolinput = (params) => {
-    const hf = extractHostFile(params.arguments);
-    if (hf) {
-      initialHostFile = hf;
-    }
-  };
+  try {
+    await mcpApp.connect();
+  } catch {
+    // Allow standalone preview outside MCP host during local browser debugging
+  }
 
-  mcpApp.ontoolresult = (result) => {
-    const sc = result.structuredContent as
-      | (DocumentSnapshot & { deferredContent?: boolean; hostFile?: HostFileDescriptor | null })
-      | undefined;
-    const hf = extractHostFile(sc);
-    if (hf) {
-      initialHostFile = hf;
-    }
-    if (sc && sc.workspace && !sc.deferredContent && !hf) {
-      initialSnapshot = sc;
-    }
-  };
-
+  const bootState = bootstrapBridge.getState();
   const resolveBootTheme = (): 'light' | 'dark' => {
-    const mode = initialSnapshot?.settings?.themeMode ?? 'system';
+    const mode = bootState.latestToolSnapshot?.settings?.themeMode ?? 'system';
     if (mode === 'dark') return 'dark';
     if (mode === 'light') return 'light';
     if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches) {
@@ -66,12 +37,6 @@ async function bootstrap(): Promise<void> {
     }
     return 'light';
   };
-
-  try {
-    await mcpApp.connect();
-  } catch {
-    // Allow standalone preview outside MCP host during local browser debugging
-  }
 
   const bootTheme = resolveBootTheme();
   applyDocumentTheme(bootTheme);
@@ -86,8 +51,9 @@ async function bootstrap(): Promise<void> {
       <AppRoot
         mcpApp={mcpApp}
         bootConfig={window.__AMARK_BOOT__ ?? {}}
-        initialSnapshot={initialSnapshot}
-        initialHostFile={initialHostFile}
+        bootstrapBridge={bootstrapBridge}
+        initialSnapshot={bootState.latestToolSnapshot}
+        initialHostFile={bootState.pendingHostFile?.file ?? null}
       />
     </React.StrictMode>
   );

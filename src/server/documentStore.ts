@@ -150,7 +150,51 @@ const IGNORED_DIRS = new Set([
   'venv',
   'target',
   'release',
+  'plugin_data',
+  'antigravity',
+  'antigravity-cli',
+  'antigravity-ide',
+  '.system_generated',
+  'browser_sandbox',
 ]);
+
+/**
+ * Well-known workspace dot-directories storing human-authored Markdown skills, rules, workflows, and templates.
+ * Dot-files (`.env`, `.gitignore`, etc.) and `.git` remain strictly excluded.
+ */
+const ALLOWED_DOT_DOC_DIRS = new Set([
+  '.agents',
+  '.claude',
+  '.gemini',
+  '.codex',
+  '.cursor',
+  '.windsurf',
+  '.github',
+]);
+
+function isAllowedTraversableDirName(name: string): boolean {
+  if (IGNORED_DIRS.has(name)) return false;
+  if (!name.startsWith('.')) return true;
+  return ALLOWED_DOT_DOC_DIRS.has(name.toLowerCase());
+}
+
+function resolveDirentKind(
+  fullPath: string,
+  ent: fs.Dirent
+): 'directory' | 'file' | 'other' {
+  if (ent.isDirectory()) return 'directory';
+  if (ent.isFile()) return 'file';
+  if (ent.isSymbolicLink()) {
+    try {
+      const st = fs.statSync(fullPath);
+      if (st.isDirectory()) return 'directory';
+      if (st.isFile()) return 'file';
+    } catch {
+      return 'other';
+    }
+  }
+  return 'other';
+}
 
 const HANDOFF_TTL_MS = 20 * 60 * 1000;
 const DIR_CACHE_TTL_MS = 1500;
@@ -757,7 +801,7 @@ export class DocumentStore {
     this.dirCache.delete(pathComparisonKey(dirPath));
   }
 
-  private listDirectoryEntries(dirPath: string): DirectoryEntry[] {
+  private listDirectoryEntries(dirPath: string, workspaceRoot?: string): DirectoryEntry[] {
     if (!dirPath || !fs.existsSync(dirPath)) return [];
     const cacheKey = pathComparisonKey(dirPath);
     const cached = this.dirCache.get(cacheKey);
@@ -771,11 +815,15 @@ export class DocumentStore {
       const files: DirectoryEntry[] = [];
 
       for (const ent of dirents) {
-        if (ent.name.startsWith('.') || IGNORED_DIRS.has(ent.name)) continue;
+        if (IGNORED_DIRS.has(ent.name)) continue;
         const full = path.join(dirPath, ent.name);
-        if (ent.isDirectory()) {
+        const kind = resolveDirentKind(full, ent);
+        if (kind === 'directory') {
+          if (!isAllowedTraversableDirName(ent.name)) continue;
+          if (workspaceRoot && !isWithinRoot(full, workspaceRoot)) continue;
           dirs.push({ name: ent.name, path: full, kind: 'directory' });
-        } else if (ent.isFile() && EDITABLE_EXT_RE.test(ent.name)) {
+        } else if (kind === 'file' && !ent.name.startsWith('.') && EDITABLE_EXT_RE.test(ent.name)) {
+          if (workspaceRoot && !isWithinRoot(full, workspaceRoot)) continue;
           try {
             const st = fs.statSync(full);
             files.push({
@@ -830,7 +878,7 @@ export class DocumentStore {
       currentDir: dir,
       relativeDir,
       parentDir,
-      entries: this.listDirectoryEntries(dir),
+      entries: this.listDirectoryEntries(dir, root),
     };
   }
 
@@ -1411,17 +1459,30 @@ export class DocumentStore {
       }
     }
 
+    if (!workspaceRoot || !fs.existsSync(workspaceRoot)) return null;
+
     let visitedDirs = 0;
+    const seenRealDirs = new Set<string>();
     const queue: Array<{ dir: string; depth: number }> = [{ dir: workspaceRoot, depth: 0 }];
-    while (queue.length > 0 && visitedDirs < 250) {
+    while (queue.length > 0 && visitedDirs < 800) {
       const item = queue.shift()!;
+      let realKey = pathComparisonKey(item.dir);
+      try {
+        realKey = pathComparisonKey(fs.realpathSync(item.dir));
+      } catch {
+        // ignore
+      }
+      if (seenRealDirs.has(realKey)) continue;
+      seenRealDirs.add(realKey);
       visitedDirs += 1;
+
       try {
         const entries = fs.readdirSync(item.dir, { withFileTypes: true });
         for (const ent of entries) {
-          if (ent.name.startsWith('.') || IGNORED_DIRS.has(ent.name)) continue;
+          if (IGNORED_DIRS.has(ent.name)) continue;
           const full = path.join(item.dir, ent.name);
-          if (ent.isFile() && ent.name === fileName) {
+          const kind = resolveDirentKind(full, ent);
+          if (kind === 'file' && !ent.name.startsWith('.') && ent.name === fileName) {
             try {
               if (sha256(fs.readFileSync(full, 'utf8')) === contentHash) {
                 return normalizeCanonicalPath(full);
@@ -1429,7 +1490,7 @@ export class DocumentStore {
             } catch {
               // ignore
             }
-          } else if (ent.isDirectory() && item.depth < 2) {
+          } else if (kind === 'directory' && item.depth < 6 && isAllowedTraversableDirName(ent.name)) {
             queue.push({ dir: full, depth: item.depth + 1 });
           }
         }
@@ -1450,12 +1511,26 @@ export class DocumentStore {
     const session = this.ensureSession(params.sessionId);
     const contentHash = sha256(params.content);
     const artifactDir = this.resolveSessionArtifactDir(session.sessionId);
-    const matchedLocal =
+    const globalSkillDirs = [
+      path.join(os.homedir(), '.agents', 'skills'),
+      path.join(os.homedir(), '.gemini', 'config', 'skills'),
+      path.join(os.homedir(), '.gemini', 'config', 'plugins'),
+    ];
+    let matchedLocal =
       this.findMatchingWorkspaceFile(session.workspaceRoot, params.name, contentHash) ??
       (artifactDir ? this.findMatchingWorkspaceFile(artifactDir, params.name, contentHash) : null);
+    if (!matchedLocal) {
+      for (const gd of globalSkillDirs) {
+        matchedLocal = this.findMatchingWorkspaceFile(gd, params.name, contentHash);
+        if (matchedLocal) break;
+      }
+    }
 
     if (matchedLocal) {
-      const snap = this.openFile(matchedLocal, { sessionId: session.sessionId });
+      const snap = this.openFile(matchedLocal, {
+        sessionId: session.sessionId,
+        allowOutsideWorkspace: true,
+      });
       const localDoc = this.docs.get(snap.docId);
       if (localDoc) {
         localDoc.hostResourceUri = params.resourceUri;

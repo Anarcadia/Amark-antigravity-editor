@@ -24,6 +24,7 @@ import {
   type SnapshotDeliveryMeta,
   type SyncAckInfo,
 } from './transport.js';
+import type { BootstrapBridge, BootstrapBridgeState } from './bootstrapBridge.js';
 import { TopToolbar } from './components/TopToolbar.js';
 import { WorkspaceHome } from './components/WorkspaceHome.js';
 import { SettingsPanel } from './components/SettingsPanel.js';
@@ -44,6 +45,7 @@ function decodeBase64Utf8(b64: string): string {
 interface AppRootProps {
   mcpApp: App;
   bootConfig: BootConfig;
+  bootstrapBridge?: BootstrapBridge;
   initialSnapshot?: DocumentSnapshot | null;
   initialHostFile?: HostFileDescriptor | null;
 }
@@ -51,6 +53,7 @@ interface AppRootProps {
 export const AppRoot: React.FC<AppRootProps> = ({
   mcpApp,
   bootConfig,
+  bootstrapBridge,
   initialSnapshot = null,
   initialHostFile = null,
 }) => {
@@ -126,6 +129,9 @@ export const AppRoot: React.FC<AppRootProps> = ({
   const lastSyncedPinKeyRef = useRef<string>('');
   const pendingHostWriteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingHostWritePayloadRef = useRef<{ uri: string; text: string } | null>(null);
+  const isMountingHostFileRef = useRef<boolean>(false);
+  const lastHandledHostLaunchKeyRef = useRef<string>('');
+  const lastHandledToolSnapSeqRef = useRef<number>(0);
 
   const flushHostResourceWrite = useCallback(async () => {
     if (pendingHostWriteTimerRef.current) {
@@ -170,11 +176,16 @@ export const AppRoot: React.FC<AppRootProps> = ({
   );
 
   const openHostFileDescriptor = useCallback(
-    async (hf: HostFileDescriptor) => {
+    async (hf: HostFileDescriptor, targetSessionId?: string | null) => {
+      isMountingHostFileRef.current = true;
       await flushHostResourceWrite();
       setLastHostFile(hf);
       setSettingsOpen(false);
       try {
+        await transportRef.current?.waitUntilStarted();
+        if (targetSessionId) {
+          transportRef.current?.bindSession(targetSessionId, { suppressFetch: true });
+        }
         const res = await mcpApp.readServerResource({ uri: hf.resourceUri });
         const item = res.contents?.[0] as { text?: string; blob?: string } | undefined;
         let decoded = '';
@@ -183,7 +194,13 @@ export const AppRoot: React.FC<AppRootProps> = ({
         } else if (typeof item?.blob === 'string') {
           decoded = decodeBase64Utf8(item.blob);
         }
-        await transportRef.current?.mountHostFile(hf.resourceUri, hf.name, decoded);
+        await transportRef.current?.mountHostFile(
+          hf.resourceUri,
+          hf.name,
+          decoded,
+          targetSessionId ?? undefined
+        );
+        setErrorBanner(null);
       } catch (err) {
         const msg = getMessages(snapshotRef.current?.settings?.locale);
         setErrorBanner(
@@ -191,6 +208,8 @@ export const AppRoot: React.FC<AppRootProps> = ({
             error: err instanceof Error ? err.message : String(err),
           })
         );
+      } finally {
+        isMountingHostFileRef.current = false;
       }
     },
     [flushHostResourceWrite, mcpApp]
@@ -204,6 +223,15 @@ export const AppRoot: React.FC<AppRootProps> = ({
       }
 
       const prevSnap = snapshotRef.current;
+      const hasUnmountedHostFile =
+        isMountingHostFileRef.current || Boolean(bootstrapBridge?.getState().pendingHostFile);
+
+      // Guard: never let a late empty workspace snapshot (`hasActiveDocument: false`) overwrite
+      // an already-mounted active document while a host file launch is still pending/in-flight!
+      if (!next.hasActiveDocument && hasUnmountedHostFile && prevSnap?.hasActiveDocument) {
+        return;
+      }
+
       const isSameDoc = Boolean(
         prevSnap && next.hasActiveDocument && prevSnap.docId === next.docId
       );
@@ -237,9 +265,12 @@ export const AppRoot: React.FC<AppRootProps> = ({
         localContentRef.current = next.content;
         setLocalContent(next.content);
       }
-      setErrorBanner(null);
+      // Only clear error banners when an active document snapshot succeeds (never wipe readHostFileError on empty state!)
+      if (next.hasActiveDocument) {
+        setErrorBanner(null);
+      }
     },
-    []
+    [bootstrapBridge]
   );
 
   const handleSyncAck = useCallback((ack: SyncAckInfo) => {
@@ -318,69 +349,123 @@ export const AppRoot: React.FC<AppRootProps> = ({
     syncHostContext();
 
     const onCtxChanged = () => syncHostContext();
-    const onToolInput = (params: { arguments?: Record<string, unknown> }) => {
-      const f = params.arguments?.file as { name?: string; resourceUri?: string } | undefined;
-      if (f && typeof f.resourceUri === 'string' && typeof f.name === 'string') {
-        void openHostFileDescriptor({ name: f.name, resourceUri: f.resourceUri });
+    mcpApp.addEventListener('hostcontextchanged', onCtxChanged);
+
+    const initialBridgeState = bootstrapBridge?.getState();
+    const startSessionId =
+      initialBridgeState?.latestSessionId ?? initialSnapshot?.sessionId ?? undefined;
+    const hasBootHostFile = Boolean(initialBridgeState?.pendingHostFile || initialHostFile);
+
+    const transport = new AdaptiveEditorTransport(mcpApp, bootConfig, startSessionId, {
+      onSnapshot: applyServerSnapshot,
+      onSyncAck: handleSyncAck,
+      onTransportKind: setTransportKind,
+      onError: setErrorBanner,
+    });
+    transportRef.current = transport;
+
+    let deferredHostMountTimer: ReturnType<typeof setTimeout> | null = null;
+    const clearDeferredTimer = () => {
+      if (deferredHostMountTimer) {
+        clearTimeout(deferredHostMountTimer);
+        deferredHostMountTimer = null;
       }
     };
-    const onToolResult = (result: { structuredContent?: Record<string, unknown> }) => {
-      const sc = result.structuredContent as
-        | (DocumentSnapshot & { deferredContent?: boolean; hostFile?: HostFileDescriptor | null })
-        | undefined;
-      if (sc?.sessionId) {
-        transportRef.current?.bindSession(sc.sessionId);
+
+    const processBridgeState = (bState: BootstrapBridgeState) => {
+      if (bState.latestSessionId) {
+        transport.bindSession(bState.latestSessionId, {
+          suppressFetch: Boolean(bState.pendingHostFile),
+        });
       }
-      if (sc?.hostFile?.resourceUri) {
-        void openHostFileDescriptor(sc.hostFile);
+
+      if (bState.pendingHostFile) {
+        const pending = bState.pendingHostFile;
+        const effectiveSid = pending.sessionId ?? bState.latestSessionId;
+
+        // If `toolinput` arrived first without `sessionId`, wait briefly (50ms) for `toolresult`
+        // to supply the authoritative conversation `sessionId` before mounting!
+        if (!effectiveSid) {
+          clearDeferredTimer();
+          deferredHostMountTimer = setTimeout(() => {
+            deferredHostMountTimer = null;
+            const latest = bootstrapBridge?.getState();
+            if (!latest?.pendingHostFile || latest.pendingHostFile.seq !== pending.seq) return;
+            const fallbackSid = latest.pendingHostFile.sessionId ?? latest.latestSessionId;
+            const key = `${pending.seq}:${fallbackSid ?? ''}`;
+            if (lastHandledHostLaunchKeyRef.current === key) return;
+            lastHandledHostLaunchKeyRef.current = key;
+            bootstrapBridge?.consumePendingHostFile(pending.seq);
+            void openHostFileDescriptor(pending.file, fallbackSid);
+          }, 50);
+          return;
+        }
+
+        clearDeferredTimer();
+        const key = `${pending.seq}:${effectiveSid}`;
+        if (lastHandledHostLaunchKeyRef.current === key) {
+          return;
+        }
+        lastHandledHostLaunchKeyRef.current = key;
+
+        // Seed workspace/settings shell from `latestToolSnapshot` if we don't have one yet
+        if (
+          !snapshotRef.current &&
+          bState.latestToolSnapshot &&
+          bState.latestToolSnapshot.workspace &&
+          !bState.latestToolSnapshot.deferredContent
+        ) {
+          applyServerSnapshot(bState.latestToolSnapshot);
+          lastHandledToolSnapSeqRef.current = bState.toolSnapshotSeq;
+        }
+
+        bootstrapBridge?.consumePendingHostFile(pending.seq);
+        void openHostFileDescriptor(pending.file, effectiveSid);
         return;
       }
-      if (sc && sc.workspace) {
+
+      if (
+        bState.latestToolSnapshot &&
+        bState.toolSnapshotSeq > lastHandledToolSnapSeqRef.current
+      ) {
+        lastHandledToolSnapSeqRef.current = bState.toolSnapshotSeq;
+        bootstrapBridge?.consumeToolSnapshot(bState.toolSnapshotSeq);
+        const sc = bState.latestToolSnapshot;
         if (sc.deferredContent) {
-          void transportRef.current?.fetchStateViaRpc(sc.filePath ?? undefined);
+          void transport.fetchStateViaRpc(sc.filePath ?? undefined);
         } else {
           applyServerSnapshot(sc);
         }
       }
     };
 
-    mcpApp.addEventListener('hostcontextchanged', onCtxChanged);
-    mcpApp.addEventListener('toolinput', onToolInput as never);
-    mcpApp.addEventListener('toolresult', onToolResult as never);
+    const unsubBridge = bootstrapBridge ? bootstrapBridge.subscribe(processBridgeState) : null;
 
-    const transport = new AdaptiveEditorTransport(
-      mcpApp,
-      bootConfig,
-      initialSnapshot?.sessionId,
-      {
-        onSnapshot: applyServerSnapshot,
-        onSyncAck: handleSyncAck,
-        onTransportKind: setTransportKind,
-        onError: setErrorBanner,
-      }
-    );
-    transportRef.current = transport;
     void (async () => {
-      await transport.start();
-      if (initialHostFile) {
-        await openHostFileDescriptor(initialHostFile);
+      await transport.start({ skipInitialFetch: hasBootHostFile });
+      if (bootstrapBridge) {
+        processBridgeState(bootstrapBridge.getState());
+      } else if (initialHostFile) {
+        await openHostFileDescriptor(initialHostFile, startSessionId);
       }
     })();
 
     return () => {
+      clearDeferredTimer();
+      unsubBridge?.();
       void flushHostResourceWrite();
       mcpApp.removeEventListener('hostcontextchanged', onCtxChanged);
-      mcpApp.removeEventListener('toolinput', onToolInput as never);
-      mcpApp.removeEventListener('toolresult', onToolResult as never);
       transport.destroy();
       transportRef.current = null;
     };
-    }, [
+  }, [
     mcpApp,
     bootConfig,
+    bootstrapBridge,
+    initialSnapshot?.sessionId,
+    initialHostFile,
     applyServerSnapshot,
     handleSyncAck,
-    initialHostFile,
     openHostFileDescriptor,
     flushHostResourceWrite,
   ]);

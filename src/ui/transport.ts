@@ -37,6 +37,9 @@ export class AdaptiveEditorTransport {
   private readonly clientId: string = makeClientId();
 
   private sessionId: string | undefined;
+  private explicitSessionBound = false;
+  private connectingWs = false;
+  private startPromise: Promise<void> | null = null;
   private ws: WebSocket | null = null;
   private wsReady = false;
   private destroyed = false;
@@ -65,6 +68,7 @@ export class AdaptiveEditorTransport {
   ) {
     this.app = app;
     this.boot = boot;
+    this.explicitSessionBound = Boolean(initialSessionId);
     this.sessionId = initialSessionId || boot.defaultSessionId;
     this.cb = cb;
   }
@@ -88,7 +92,16 @@ export class AdaptiveEditorTransport {
   }
 
   private deliverSnapshot(snap: DocumentSnapshot, meta?: SnapshotDeliveryMeta): void {
-    if (snap.sessionId) {
+    if (
+      this.explicitSessionBound &&
+      this.sessionId &&
+      snap.sessionId &&
+      snap.sessionId !== this.sessionId
+    ) {
+      // Ignore stale snapshots emitted from a superseded defaultSessionId socket before bind_session completes
+      return;
+    }
+    if (!this.explicitSessionBound && snap.sessionId) {
       this.sessionId = snap.sessionId;
     }
     if (snap.deferredContent) {
@@ -104,15 +117,34 @@ export class AdaptiveEditorTransport {
     this.cb.onSnapshot(snap, meta);
   }
 
-  bindSession(nextSessionId: string): void {
-    if (!nextSessionId || nextSessionId === this.sessionId) return;
+  bindSession(nextSessionId: string, opts?: { suppressFetch?: boolean }): void {
+    if (!nextSessionId) return;
+    const changed = nextSessionId !== this.sessionId;
+    this.explicitSessionBound = true;
     this.sessionId = nextSessionId;
-    if (!this.sendWs({ type: 'bind_session', sessionId: nextSessionId })) {
+    if (!changed && this.wsReady) return;
+    if (this.sendWs({ type: 'bind_session', sessionId: nextSessionId })) {
+      return;
+    }
+    if (!opts?.suppressFetch && !this.connectingWs) {
       void this.fetchStateViaRpc();
     }
   }
 
-  async start(): Promise<void> {
+  start(opts?: { skipInitialFetch?: boolean }): Promise<void> {
+    if (!this.startPromise) {
+      this.startPromise = this.runStart(opts?.skipInitialFetch ?? false);
+    }
+    return this.startPromise;
+  }
+
+  async waitUntilStarted(): Promise<void> {
+    if (this.startPromise) {
+      await this.startPromise;
+    }
+  }
+
+  private async runStart(skipInitialFetch: boolean): Promise<void> {
     if (this.boot.wsPort && this.boot.wsToken) {
       const wsConnected = await this.tryConnectWs(this.boot.wsPort, this.boot.wsToken);
       if (wsConnected) {
@@ -121,7 +153,9 @@ export class AdaptiveEditorTransport {
     }
 
     this.cb.onTransportKind('rpc');
-    await this.fetchStateViaRpc();
+    if (!skipInitialFetch) {
+      await this.fetchStateViaRpc();
+    }
   }
 
   private scheduleWsReconnect(): void {
@@ -143,11 +177,13 @@ export class AdaptiveEditorTransport {
         return;
       }
 
+      this.connectingWs = true;
       this.cb.onTransportKind('connecting');
       let settled = false;
       const finish = (ok: boolean) => {
         if (settled) return;
         settled = true;
+        this.connectingWs = false;
         resolve(ok);
       };
 
@@ -185,6 +221,9 @@ export class AdaptiveEditorTransport {
               this.sessionId = msg.sessionId;
             }
             this.wsReady = true;
+            if (this.explicitSessionBound && this.sessionId && msg.sessionId !== this.sessionId) {
+              this.sendWs({ type: 'bind_session', sessionId: this.sessionId });
+            }
             this.cb.onTransportKind('ws');
             finish(true);
             return;
@@ -459,7 +498,15 @@ export class AdaptiveEditorTransport {
     if (snap && snap.workspace) this.deliverSnapshot(snap as unknown as DocumentSnapshot);
   }
 
-  async mountHostFile(resourceUri: string, name: string, content: string): Promise<void> {
+  async mountHostFile(
+    resourceUri: string,
+    name: string,
+    content: string,
+    explicitSessionId?: string
+  ): Promise<void> {
+    if (explicitSessionId) {
+      this.bindSession(explicitSessionId, { suppressFetch: true });
+    }
     await this.flushPendingSync();
     if (
       this.sendWs({
