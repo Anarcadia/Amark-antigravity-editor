@@ -169,7 +169,10 @@ function surgicalMarkdownEscape(text: string): string {
   );
 }
 
+let serializingTableCellDepth = 0;
+
 function isInsideTableCell(node: Node | null): boolean {
+  if (serializingTableCellDepth > 0) return true;
   let cur: Node | null = node?.parentNode ?? null;
   while (cur) {
     if (cur.nodeName === 'TD' || cur.nodeName === 'TH') return true;
@@ -203,18 +206,24 @@ function serializeCellChildren(td: TurndownService, cell: Element): string {
     );
 
   let raw: string;
-  if (hasOnlyParagraphs) {
-    const parts = childElements
-      .filter((n) => n.nodeName === 'P')
-      .map((p) => td.turndown((p as Element).innerHTML).trim());
-    raw = parts.join('<br>');
-  } else {
-    raw = td.turndown((cell as HTMLElement).innerHTML ?? '').trim();
+  serializingTableCellDepth += 1;
+  try {
+    if (hasOnlyParagraphs) {
+      const parts = childElements
+        .filter((n) => n.nodeName === 'P')
+        .map((p) => td.turndown((p as Element).innerHTML).trim());
+      raw = parts.join('<br>');
+    } else {
+      raw = td.turndown((cell as HTMLElement).innerHTML ?? '').trim();
+    }
+  } finally {
+    serializingTableCellDepth -= 1;
   }
 
   return raw
     .replace(/\r?\n+/g, '<br>')
     .replace(/(?<!\\)\|/g, '\\|')
+    .replace(/\uE07C/g, '|')
     .trim();
 }
 
@@ -240,7 +249,8 @@ function getTurndown(): TurndownService {
       }
       const rawInline = el.getAttribute?.('data-amark-raw-inline');
       if (rawInline) {
-        return decodeUtf8Base64(rawInline);
+        const decoded = decodeUtf8Base64(rawInline);
+        return isInsideTableCell(node) ? decoded.replace(/\|/g, '\uE07C') : decoded;
       }
       // Turndown classifies `<code>　</code>` or `<code> </code>` as "blank" (`^\s*$`) before rules run!
       if (
@@ -272,7 +282,8 @@ function getTurndown(): TurndownService {
       Boolean((node as Element).getAttribute?.('data-amark-raw-inline')),
     replacement: (_content, node) => {
       const b64 = (node as Element).getAttribute('data-amark-raw-inline') ?? '';
-      return decodeUtf8Base64(b64);
+      const decoded = decodeUtf8Base64(b64);
+      return isInsideTableCell(node) ? decoded.replace(/\|/g, '\uE07C') : decoded;
     },
   });
 

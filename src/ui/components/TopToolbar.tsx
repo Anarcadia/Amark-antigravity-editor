@@ -34,6 +34,7 @@ interface TopToolbarProps {
   mode: EditorMode;
   transportKind: TransportKind;
   canRollbackCjk: boolean;
+  canRefinedTranslate?: boolean;
   settingsOpen: boolean;
   hasUpdate?: boolean;
   latestVersion?: string | null;
@@ -59,6 +60,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   mode,
   transportKind,
   canRollbackCjk,
+  canRefinedTranslate = true,
   settingsOpen,
   hasUpdate = false,
   latestVersion = null,
@@ -234,8 +236,12 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
                     <button
                       type="button"
                       className="vmark-dropdown-item"
+                      disabled={!canRefinedTranslate}
                       title={m.toolbar.refinedTranslateTitle}
-                      onClick={() => setMenuStage('refined')}
+                      onClick={() => {
+                        if (!canRefinedTranslate) return;
+                        setMenuStage('refined');
+                      }}
                     >
                       <BookOpenCheck size={13} />
                       <span>{m.toolbar.refinedTranslateMenu}</span>

@@ -41,6 +41,8 @@ const PENDING_DIRECTIVE_SCHEMA = z
   .object({
     id: z.string().max(128),
     kind: z.enum(['quick_translate', 'refined_selection', 'refined_document']),
+    targetSessionId: z.string().max(128).optional(),
+    baseRevision: z.string().max(64).optional(),
     uiLocale: z.enum(['zh-CN', 'en', 'ja', 'ko']),
     targetLang: z.enum(['zh-CN', 'en', 'ja', 'ko']),
     styleId: z
@@ -165,10 +167,13 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
       const rawHtml = resolveHtml();
       const port = wsBridge?.getPort() ?? 0;
       const token = wsBridge?.getToken() ?? '';
+      const mediaToken = wsBridge?.getMediaToken() ?? '';
       const defaultSessionId = store.getLastSessionId();
       const injected = injectBootConfig(
         rawHtml,
-        port > 0 ? { wsPort: port, wsToken: token, defaultSessionId } : { defaultSessionId }
+        port > 0
+          ? { wsPort: port, wsToken: token, mediaToken, defaultSessionId }
+          : { defaultSessionId }
       );
       return {
         contents: [

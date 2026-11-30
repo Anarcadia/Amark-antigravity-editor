@@ -8,6 +8,7 @@ import { resolvePreviewMedia } from './mediaResolver.js';
 export class WsBridgeServer {
   private readonly store: DocumentStore;
   private readonly token: string;
+  private readonly mediaToken: string;
   private readonly httpServer: http.Server;
   private readonly wss: WebSocketServer;
   private readonly clientSessions = new Map<WebSocket, string>();
@@ -18,22 +19,30 @@ export class WsBridgeServer {
   constructor(store: DocumentStore) {
     this.store = store;
     this.token = crypto.randomBytes(32).toString('hex');
+    this.mediaToken = crypto.randomBytes(32).toString('hex');
     this.httpServer = http.createServer((req, res) => {
       void this.handleHttpRequest(req, res);
     });
     this.wss = new WebSocketServer({ server: this.httpServer });
   }
 
-  private isValidToken(candidate: string | null): boolean {
-    if (!candidate || candidate.length !== this.token.length) return false;
+  private constantTimeEquals(candidate: string | null, expected: string): boolean {
+    if (!candidate || candidate.length !== expected.length) return false;
     try {
       return crypto.timingSafeEqual(
         Buffer.from(candidate, 'utf8'),
-        Buffer.from(this.token, 'utf8')
+        Buffer.from(expected, 'utf8')
       );
     } catch {
       return false;
     }
+  }
+
+  private isValidMediaOrWsToken(candidate: string | null): boolean {
+    return (
+      this.constantTimeEquals(candidate, this.mediaToken) ||
+      this.constantTimeEquals(candidate, this.token)
+    );
   }
 
   private async handleHttpRequest(
@@ -68,13 +77,13 @@ export class WsBridgeServer {
       return;
     }
 
-    if (!this.isValidToken(parsed.searchParams.get('token'))) {
-      res.writeHead(403, { ...commonCorsHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
-      res.end('Forbidden');
-      return;
-    }
-
+    const reqToken = parsed.searchParams.get('token');
     if (parsed.pathname === '/amark-health') {
+      if (!this.constantTimeEquals(reqToken, this.token)) {
+        res.writeHead(403, { ...commonCorsHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Forbidden');
+        return;
+      }
       res.writeHead(200, {
         ...commonCorsHeaders,
         'Content-Type': 'application/json; charset=utf-8',
@@ -86,6 +95,12 @@ export class WsBridgeServer {
           activeClients: this.clientSessions.size,
         })
       );
+      return;
+    }
+
+    if (!this.isValidMediaOrWsToken(reqToken)) {
+      res.writeHead(403, { ...commonCorsHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Forbidden');
       return;
     }
 
@@ -155,6 +170,10 @@ export class WsBridgeServer {
 
   getToken(): string {
     return this.token;
+  }
+
+  getMediaToken(): string {
+    return this.mediaToken;
   }
 
   async start(): Promise<number> {

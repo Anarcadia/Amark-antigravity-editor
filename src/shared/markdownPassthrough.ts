@@ -1,3 +1,6 @@
+import { unified } from 'unified';
+import remarkParse from 'remark-parse';
+import remarkGfm from 'remark-gfm';
 import { findFencedCodeRegions } from './vmarkCjk/cjkFormatter/fencedCode.js';
 import { scanInlineCode } from './vmarkCjk/cjkFormatter/inlineSpanScanners.js';
 import { createRegionLookup } from './vmarkCjk/cjkFormatter/protectedRegionSearch.js';
@@ -13,7 +16,13 @@ export type RawPassthroughKind =
   | 'obsidian_embed'
   | 'html_comment'
   | 'html_block'
-  | 'html_inline';
+  | 'html_inline'
+  | 'escaped_char';
+
+interface OffsetRange {
+  start: number;
+  end: number;
+}
 
 interface ReplacementSpan {
   start: number;
@@ -21,6 +30,17 @@ interface ReplacementSpan {
   isBlock: boolean;
   kind: RawPassthroughKind;
 }
+
+interface AstNode {
+  type: string;
+  children?: AstNode[];
+  position?: {
+    start?: { offset?: number; line?: number; column?: number };
+    end?: { offset?: number; line?: number; column?: number };
+  };
+}
+
+const astScanner = unified().use(remarkParse).use(remarkGfm);
 
 export function encodeUtf8Base64(text: string): string {
   if (typeof Buffer !== 'undefined') {
@@ -58,6 +78,33 @@ function overlapsAny(spans: ReplacementSpan[], start: number, end: number): bool
   return false;
 }
 
+function overlapsRangeList(ranges: OffsetRange[], start: number, end: number): boolean {
+  for (const r of ranges) {
+    if (r.end <= start) continue;
+    if (r.start >= end) break;
+    if (start < r.end && end > r.start) return true;
+  }
+  return false;
+}
+
+/**
+ * True iff `[start, end)` partially straddles (crosses one boundary without containing or being contained by)
+ * any inline formatting/link span — preventing false `$...$` matches like `**价格$5**，另一个$`.
+ */
+function partiallyStraddlesPhrasingSpan(
+  phrasingRanges: OffsetRange[],
+  start: number,
+  end: number
+): boolean {
+  for (const r of phrasingRanges) {
+    if (r.end <= start || r.start >= end) continue;
+    const spanInsideNode = start >= r.start && end <= r.end;
+    const nodeInsideSpan = r.start >= start && r.end <= end;
+    if (!spanInsideNode && !nodeInsideSpan) return true;
+  }
+  return false;
+}
+
 function isSimpleNativeInlineHtmlTag(tagSnippet: string): boolean {
   return /^<\/?(?:br|strong|b|em|i|s|del|code|ruby|rb|rt|rp)\s*\/?>$/i.test(tagSnippet.trim());
 }
@@ -65,19 +112,13 @@ function isSimpleNativeInlineHtmlTag(tagSnippet: string): boolean {
 function isSimpleStandardImgTag(tagSnippet: string): boolean {
   const trimmed = tagSnippet.trim();
   if (!/^<img\b[^>]*\/?>$/i.test(trimmed)) return false;
-  // Allow TipTap's native MarkdownImage to handle simple `<img src="..." alt="..." title="...">`;
-  // if custom layout attributes (`style=`, `width=`, `height=`, `class=`, `align=`) are present,
-  // preserve the exact HTML tag via passthrough capsule (which still renders the live image visually!).
   return !/\b(?:style|width|height|align|class|id)\s*=/i.test(trimmed);
 }
 
-/**
- * Checks whether all `<ruby>` / `</ruby>` tags outside code spans are balanced.
- */
-function hasBalancedRubyTags(text: string, isCodeOffset: (pos: number) => boolean): boolean {
+function hasBalancedRubyTags(text: string, isExcluded: (s: number, e: number) => boolean): boolean {
   let depth = 0;
   for (const m of text.matchAll(/<\/?ruby\b[^>]*>/gi)) {
-    if (m.index === undefined || isCodeOffset(m.index)) continue;
+    if (m.index === undefined || isExcluded(m.index, m.index + m[0].length)) continue;
     if (/^<ruby\b/i.test(m[0])) {
       depth += 1;
     } else {
@@ -89,45 +130,235 @@ function hasBalancedRubyTags(text: string, isCodeOffset: (pos: number) => boolea
 }
 
 /**
- * Wraps Markdown constructs that TipTap/Turndown lacks native lossless schema support for
- * (LaTeX math, footnotes, HTML comments, custom HTML blocks/tags, reference links, Obsidian `![[embeds]]`)
- * into base64-backed HTML passthrough tokens BEFORE `remark` parses the Markdown body.
- *
- * Fenced code blocks and inline code spans are strictly excluded so code is never touched.
+ * Balanced tag-depth scanner for paired HTML block containers (`<div><div>...</div>外层</div>`)
+ * so nested same-name tags are never truncated at the first inner closing tag (`P0-3`).
  */
+const BLOCK_HTML_TAG_NAMES = new Set([
+  'details',
+  'figure',
+  'div',
+  'section',
+  'aside',
+  'iframe',
+  'video',
+  'audio',
+  'svg',
+  'center',
+  'callout',
+]);
+
+function scanBalancedHtmlBlocks(
+  text: string,
+  isExcluded: (s: number, e: number) => boolean
+): OffsetRange[] {
+  const results: OffsetRange[] = [];
+  const openTagRe =
+    /<(details|figure|div|section|aside|iframe|video|audio|svg|center|callout)\b[^>]*>/gi;
+
+  let searchFrom = 0;
+  while (searchFrom < text.length) {
+    openTagRe.lastIndex = searchFrom;
+    const openMatch = openTagRe.exec(text);
+    if (!openMatch || openMatch.index === undefined) break;
+
+    const start = openMatch.index;
+    const openEnd = start + openMatch[0].length;
+    if (isExcluded(start, openEnd)) {
+      searchFrom = openEnd;
+      continue;
+    }
+    // Self-closing `<svg ... />`
+    if (/\/\s*>$/.test(openMatch[0])) {
+      results.push({ start, end: openEnd });
+      searchFrom = openEnd;
+      continue;
+    }
+
+    const tagName = openMatch[1].toLowerCase();
+    if (!BLOCK_HTML_TAG_NAMES.has(tagName)) {
+      searchFrom = openEnd;
+      continue;
+    }
+
+    const pairRe = new RegExp(`<(\\/?)${tagName}\\b[^>]*>`, 'gi');
+    pairRe.lastIndex = openEnd;
+    let depth = 1;
+    let matchedEnd = -1;
+
+    while (depth > 0) {
+      const next = pairRe.exec(text);
+      if (!next || next.index === undefined) break;
+      const nStart = next.index;
+      const nEnd = nStart + next[0].length;
+      if (isExcluded(nStart, nEnd)) continue;
+      if (next[1] === '/') {
+        depth -= 1;
+        if (depth === 0) {
+          matchedEnd = nEnd;
+          break;
+        }
+      } else if (!/\/\s*>$/.test(next[0])) {
+        depth += 1;
+      }
+    }
+
+    if (matchedEnd !== -1) {
+      results.push({ start, end: matchedEnd });
+      searchFrom = matchedEnd;
+    } else {
+      // Unbalanced outer tag: do NOT swallow lines blindly; let individual tag fallback handle it
+      searchFrom = openEnd;
+    }
+  }
+
+  return results;
+}
+
 export function encodeMarkdownPassthroughTokens(lfBody: string): string {
   if (!lfBody) return lfBody;
 
-  // 1. Identify fenced code blocks & inline code spans so we NEVER touch anything inside code
-  const codeRegions: ProtectedRegion[] = [...findFencedCodeRegions(lfBody)];
-  const inFence = createRegionLookup(codeRegions);
+  // 1. Build exact AST-informed exclusion & structural maps (`P0-1`, `P0-2`, `P0-4`, `P1-6`, `P1-7`)
+  const excludedCodeAndUrlRanges: OffsetRange[] = [];
+  const phrasingSpanRanges: OffsetRange[] = [];
+  const topLevelContainers: Array<OffsetRange & { type: string }> = [];
+  const commonMarkDefinitions: OffsetRange[] = [];
+
+  for (const fc of findFencedCodeRegions(lfBody)) {
+    excludedCodeAndUrlRanges.push({ start: fc.start, end: fc.end });
+  }
+  const inFence = createRegionLookup(
+    excludedCodeAndUrlRanges.map((r) => ({ ...r, type: 'fenced_code' as ProtectedRegion['type'] }))
+  );
   for (const ic of scanInlineCode(lfBody)) {
     if (!inFence(ic.start)) {
-      codeRegions.push({ start: ic.start, end: ic.end, type: 'inline_code' });
+      excludedCodeAndUrlRanges.push({ start: ic.start, end: ic.end });
     }
   }
-  codeRegions.sort((a, b) => a.start - b.start);
 
-  const isInsideCode = (start: number, end: number): boolean => {
-    for (const r of codeRegions) {
-      if (r.end <= start) continue;
-      if (r.start >= end) break;
-      if (start < r.end && end > r.start) return true;
+  try {
+    const ast = astScanner.parse(lfBody) as AstNode;
+    const walkAst = (node: AstNode, isTopLevel = false) => {
+      const sOff = node.position?.start?.offset;
+      const eOff = node.position?.end?.offset;
+      if (typeof sOff === 'number' && typeof eOff === 'number' && eOff > sOff) {
+        if (isTopLevel && (node.type === 'blockquote' || node.type === 'list')) {
+          topLevelContainers.push({ start: sOff, end: eOff, type: node.type });
+        }
+        // Indented 4-space code blocks (`P0-2`), fenced code, inlineCode, and full `image` syntax (`![$x$](a.png)`, `P0-4`)
+        if (node.type === 'code' || node.type === 'inlineCode' || node.type === 'image') {
+          excludedCodeAndUrlRanges.push({ start: sOff, end: eOff });
+          return;
+        }
+        // Genuine CommonMark link reference definitions `[ref]: https://...` (`P1-6`)
+        if (node.type === 'definition') {
+          commonMarkDefinitions.push({ start: sOff, end: eOff });
+          return;
+        }
+        // Exclude link destination `(url "title")` while still allowing passthrough inside `[link text]` (`P0-4`)
+        if (node.type === 'link') {
+          phrasingSpanRanges.push({ start: sOff, end: eOff });
+          const rawLink = lfBody.slice(sOff, eOff);
+          if (rawLink.startsWith('[')) {
+            const lastChild = node.children?.[node.children.length - 1];
+            const childEnd = lastChild?.position?.end?.offset;
+            const destSearchStart = typeof childEnd === 'number' ? childEnd : sOff + 1;
+            const closeBracketIdx = lfBody.indexOf('](', destSearchStart);
+            if (closeBracketIdx !== -1 && closeBracketIdx < eOff) {
+              // Exclude `](url "title")` including `](` so `]` is never split from `(`!
+              excludedCodeAndUrlRanges.push({ start: closeBracketIdx, end: eOff });
+            }
+          } else {
+            // Autolink `<https://...>` or bare URL `https://a.com/[^1]` -> exclude entire autolink!
+            excludedCodeAndUrlRanges.push({ start: sOff, end: eOff });
+          }
+        } else if (
+          node.type === 'strong' ||
+          node.type === 'emphasis' ||
+          node.type === 'delete'
+        ) {
+          phrasingSpanRanges.push({ start: sOff, end: eOff });
+        }
+      }
+      for (const child of node.children ?? []) {
+        walkAst(child, false);
+      }
+    };
+    for (const topChild of ast.children ?? []) {
+      walkAst(topChild, true);
     }
-    return false;
+  } catch {
+    // Fallback to fence/inline-code exclusions if AST parse fails
+  }
+
+  excludedCodeAndUrlRanges.sort((a, b) => a.start - b.start);
+  topLevelContainers.sort((a, b) => a.start - b.start);
+
+  const isExcluded = (start: number, end: number): boolean =>
+    overlapsRangeList(excludedCodeAndUrlRanges, start, end);
+
+  const findEnclosingContainer = (start: number, end: number): OffsetRange | null => {
+    for (const c of topLevelContainers) {
+      if (c.end <= start) continue;
+      if (c.start >= end) break;
+      if (start >= c.start && end <= c.end) return c;
+    }
+    return null;
   };
 
-  const rubyBalanced = hasBalancedRubyTags(lfBody, (pos) => isInsideCode(pos, pos + 1));
+  const rubyBalanced = hasBalancedRubyTags(lfBody, isExcluded);
   const spans: ReplacementSpan[] = [];
 
-  const tryAddSpan = (start: number, end: number, isBlock: boolean, kind: RawPassthroughKind) => {
+  /**
+   * Safe span registration (`P0-1`):
+   * - A block capsule (`<div data-amark-raw-block>`) is ONLY emitted at top level (never inside a `blockquote` or `list`!).
+   * - If a single-line block candidate sits inside a `blockquote` or `list` (e.g. `- a\n  <!-- c -->` or `> <div>x</div>`),
+   *   downgrade it to an inline capsule (`<span data-amark-raw-inline>`) so container indentation/`>` prefixes stay intact!
+   * - If a multi-line block candidate sits inside a `blockquote` or `list` (e.g. `> $$\n> a+b\n> $$`),
+   *   promote protection to the enclosing top-level `blockquote`/`list` so neither container nor formula is ever torn apart!
+   */
+  const tryAddSpan = (start: number, end: number, wantBlock: boolean, kind: RawPassthroughKind) => {
     if (start >= end) return;
-    if (isInsideCode(start, end)) return;
+    if (isExcluded(start, end)) return;
+
+    if (wantBlock) {
+      const container = findEnclosingContainer(start, end);
+      if (container) {
+        const rawCandidate = lfBody.slice(start, end);
+        if (!rawCandidate.includes('\n')) {
+          if (!overlapsAny(spans, start, end)) {
+            spans.push({
+              start,
+              end,
+              isBlock: false,
+              kind: kind === 'math_block' ? 'math_inline' : kind === 'html_block' ? 'html_inline' : kind,
+            });
+          }
+          return;
+        }
+        // Multi-line block construct inside blockquote/list -> encapsulate enclosing top-level container intact!
+        if (!overlapsAny(spans, container.start, container.end)) {
+          // Remove any inner spans already collected inside `container` before adding container span
+          for (let i = spans.length - 1; i >= 0; i -= 1) {
+            if (spans[i].start >= container.start && spans[i].end <= container.end) {
+              spans.splice(i, 1);
+            }
+          }
+          spans.push({
+            start: container.start,
+            end: container.end,
+            isBlock: true,
+            kind: 'html_block',
+          });
+        }
+        return;
+      }
+    }
+
     if (overlapsAny(spans, start, end)) return;
-    spans.push({ start, end, isBlock, kind });
+    spans.push({ start, end, isBlock: wantBlock, kind });
   };
 
-  // 2. HTML comments `<!-- ... -->` (block if standalone on line(s), inline otherwise)
+  // 2. HTML comments `<!-- ... -->`
   for (const m of lfBody.matchAll(/<!--[\s\S]*?-->/g)) {
     if (m.index === undefined) continue;
     const start = m.index;
@@ -135,21 +366,22 @@ export function encodeMarkdownPassthroughTokens(lfBody: string): string {
     const lineStart = lfBody.lastIndexOf('\n', start - 1) + 1;
     const nextNl = lfBody.indexOf('\n', end);
     const lineEnd = nextNl === -1 ? lfBody.length : nextNl;
-    const beforeOnLine = lfBody.slice(lineStart, start).trim();
-    const afterOnLine = lfBody.slice(end, lineEnd).trim();
-    const isStandaloneLine = !beforeOnLine && !afterOnLine;
+    const isStandaloneLine = !lfBody.slice(lineStart, start).trim() && !lfBody.slice(end, lineEnd).trim();
     tryAddSpan(start, end, isStandaloneLine || m[0].includes('\n'), 'html_comment');
   }
 
-  // 3. Paired HTML block containers (`<details>...</details>`, `<figure>...</figure>`, `<div ...>...</div>`, `<a ...><img .../></a>`, etc.)
-  const pairedBlockHtmlRe =
-    /<(details|figure|div|section|aside|iframe|video|audio|svg|center|callout|blockquote)\b[^>]*>[\s\S]*?<\/\1>/gi;
-  for (const m of lfBody.matchAll(pairedBlockHtmlRe)) {
-    if (m.index === undefined) continue;
-    tryAddSpan(m.index, m.index + m[0].length, true, 'html_block');
+  // 3. Balanced nested HTML block containers (`P0-3`)
+  for (const blk of scanBalancedHtmlBlocks(lfBody, isExcluded)) {
+    const lineStart = lfBody.lastIndexOf('\n', blk.start - 1) + 1;
+    const nextNl = lfBody.indexOf('\n', blk.end);
+    const lineEnd = nextNl === -1 ? lfBody.length : nextNl;
+    const isStandalone =
+      lfBody.slice(blk.start, blk.end).includes('\n') ||
+      (!lfBody.slice(lineStart, blk.start).trim() && !lfBody.slice(blk.end, lineEnd).trim());
+    tryAddSpan(blk.start, blk.end, isStandalone, isStandalone ? 'html_block' : 'html_inline');
   }
 
-  // Linked HTML image `<a ...><img .../></a>` (common in Clippings!)
+  // Linked HTML image `<a ...><img .../></a>`
   for (const m of lfBody.matchAll(/<a\b[^>]*>\s*<img\b[^>]*\/?>\s*<\/a>/gi)) {
     if (m.index === undefined) continue;
     const start = m.index;
@@ -175,62 +407,89 @@ export function encodeMarkdownPassthroughTokens(lfBody: string): string {
     tryAddSpan(start, end, isStandalone, isStandalone ? 'math_block' : 'math_inline');
   }
 
-  // 5. Footnote definitions `[^id]: ...` (including indented multi-line continuations)
-  const fnDefRe = /^[ \t]{0,3}\[\^[^\]\s]+\]:[ \t]*[^\n]*(?:\n(?:[ \t]{2,}[^\n]*|[ \t]*))*/gm;
+  // 5. Footnote definitions `[^id]: ...` (coalesce consecutive adjacent definitions to avoid blank-line inflation, `P1-6`)
+  const fnDefRe =
+    /^[ \t]{0,3}\[\^[^\]\s]+\]:[ \t]*[^\n]*(?:\n(?:[ \t]{2,}[^\n]*|[ \t]{0,3}\[\^[^\]\s]+\]:[ \t]*[^\n]*))*/gm;
   for (const m of lfBody.matchAll(fnDefRe)) {
     if (m.index === undefined) continue;
     const rawTrimmedEnd = m[0].replace(/\n+$/, '');
     tryAddSpan(m.index, m.index + rawTrimmedEnd.length, true, 'footnote_def');
   }
 
-  // 6. Reference-style link definitions `^[id]: url ...`
-  const refDefRe = /^[ \t]{0,3}\[[^\^\]\r\n]+\]:[ \t]+\S+[^\n]*/gm;
-  for (const m of lfBody.matchAll(refDefRe)) {
-    if (m.index === undefined) continue;
-    tryAddSpan(m.index, m.index + m[0].length, true, 'ref_def');
+  // 6. Genuine CommonMark link reference definitions from AST (`P1-6`: coalesce consecutive single-newline definitions)
+  if (commonMarkDefinitions.length > 0) {
+    commonMarkDefinitions.sort((a, b) => a.start - b.start);
+    let grpStart = commonMarkDefinitions[0].start;
+    let grpEnd = commonMarkDefinitions[0].end;
+    for (let i = 1; i < commonMarkDefinitions.length; i += 1) {
+      const cur = commonMarkDefinitions[i];
+      const between = lfBody.slice(grpEnd, cur.start);
+      if (between === '\n') {
+        grpEnd = cur.end;
+      } else {
+        tryAddSpan(grpStart, grpEnd, true, 'ref_def');
+        grpStart = cur.start;
+        grpEnd = cur.end;
+      }
+    }
+    tryAddSpan(grpStart, grpEnd, true, 'ref_def');
   }
 
-  // 7. Obsidian wikilink embeds `![[target]]` / `![[target|width]]`
+  // 7. Explicit escaped dollar `\$` (`P0-5`: prevents `\$100` or `\$x\$` from losing `\` and turning into math on second save!)
+  for (const m of lfBody.matchAll(/(?<!\\)\\\$/g)) {
+    if (m.index === undefined) continue;
+    tryAddSpan(m.index, m.index + 2, false, 'escaped_char');
+  }
+
+  // 8. Obsidian wikilink embeds `![[target]]` / `![[target|width]]`
   for (const m of lfBody.matchAll(/!\[\[[^\r\n\]]+\]\]/g)) {
     if (m.index === undefined) continue;
     tryAddSpan(m.index, m.index + m[0].length, false, 'obsidian_embed');
   }
 
-  // 8. Inline footnote references `[^id]` (not followed by `:`)
+  // 9. Inline footnote references `[^id]` (not followed by `:`)
   for (const m of lfBody.matchAll(/\[\^[^\]\s]+\](?!:)/g)) {
     if (m.index === undefined) continue;
     tryAddSpan(m.index, m.index + m[0].length, false, 'footnote_ref');
   }
 
-  // 9. Reference-style inline links `[text][ref]` or `[text][]`
+  // 10. Reference-style inline links `[text][ref]` or `[text][]`
   for (const m of lfBody.matchAll(/(?<!!)\[[^\[\]\r\n]+\]\[[^\[\]\r\n]*\]/g)) {
     if (m.index === undefined) continue;
     tryAddSpan(m.index, m.index + m[0].length, false, 'ref_link');
   }
 
-  // 10. Inline Math `$...$` (satisfying micromark symmetric-padding rule so `$100 and $200` is NOT treated as math!)
+  // 11. Inline Math `$...$` (satisfying symmetric padding + AST phrasing non-straddle rule `P1-7`)
   for (const m of lfBody.matchAll(/(?<![\\$])\$(?!\$)([^$\n]+)\$(?!\$)/g)) {
     if (m.index === undefined) continue;
+    const start = m.index;
+    const end = start + m[0].length;
     const content = m[1];
     const paddedLeft = /^[ \t]/.test(content);
     const paddedRight = /[ \t]$/.test(content);
     if (paddedLeft !== paddedRight) continue;
     if (paddedLeft && content.trim() === '') continue;
     if (content.endsWith('\\')) continue;
-    // Extra currency guard: `$100` followed immediately by digit after closing `$` is not math
-    const afterChar = lfBody[m.index + m[0].length] ?? '';
+    const afterChar = lfBody[end] ?? '';
     if (/^[0-9]/.test(afterChar)) continue;
-    tryAddSpan(m.index, m.index + m[0].length, false, 'math_inline');
+    if (partiallyStraddlesPhrasingSpan(phrasingSpanRanges, start, end)) continue;
+    // On GFM table rows (`| col1 | col2 |`), never let `$5 | $1` straddle an unescaped cell pipe `|` (`P1-5`)
+    const lineStart = lfBody.lastIndexOf('\n', start - 1) + 1;
+    const nextNl = lfBody.indexOf('\n', end);
+    const lineText = lfBody.slice(lineStart, nextNl === -1 ? lfBody.length : nextNl);
+    if (/^\s*\|/.test(lineText) && /(?<!\\)\|/.test(content)) continue;
+    tryAddSpan(start, end, false, 'math_inline');
   }
 
-  // 11. Paired inline non-TipTap HTML elements (`<kbd>...</kbd>`, `<mark>...</mark>`, `<sup>...</sup>`, `<sub>...</sub>`, `<u>...</u>`, `<span ...>...</span>`)
-  const pairedInlineHtmlRe = /<(kbd|mark|sup|sub|u|ins|abbr|cite|q|samp|var|span)\b[^>]*>[^\n]*?<\/\1>/gi;
+  // 12. Paired inline non-TipTap HTML elements
+  const pairedInlineHtmlRe =
+    /<(kbd|mark|sup|sub|u|ins|abbr|cite|q|samp|var|span)\b[^>]*>[^\n]*?<\/\1>/gi;
   for (const m of lfBody.matchAll(pairedInlineHtmlRe)) {
     if (m.index === undefined) continue;
     tryAddSpan(m.index, m.index + m[0].length, false, 'html_inline');
   }
 
-  // 12. Remaining raw HTML tags (e.g. `<img ... style="...">`, `<hr class="...">`, or unbalanced `<ruby>`/`<rt>` tags)
+  // 13. Remaining raw HTML tags
   for (const m of lfBody.matchAll(/<\/?[A-Za-z][A-Za-z0-9-]*(?:\s+[^>\n]*)?\s*\/?>/g)) {
     if (m.index === undefined) continue;
     const snippet = m[0];
@@ -241,7 +500,6 @@ export function encodeMarkdownPassthroughTokens(lfBody: string): string {
       }
       continue;
     }
-    // Skip standard `<a href="...">` / `</a>` when balanced on the same line without custom non-href/title attributes
     if (/^<\/a\s*>$/i.test(snippet.trim())) continue;
     if (
       /^<a\s+href=(?:"[^"]*"|'[^']*')(?:\s+title=(?:"[^"]*"|'[^']*'))?\s*>$/i.test(

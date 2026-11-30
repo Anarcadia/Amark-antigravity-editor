@@ -55,14 +55,56 @@ interface InjectedSelectionTrack {
   sameCount: number;
 }
 
-interface ConsumedDirectivesRecord {
-  consumedIds: string[];
-  updatedAt: string;
+interface ClaimableDirectiveRecord {
+  directive: PendingHookDirective;
+  sessionId?: string;
+  workspaceRoot?: string;
+  filePath?: string | null;
+  title?: string;
+  revision?: string;
 }
 
 const HANDOFF_TTL_MS = 20 * 60 * 1000;
 const SELECTION_TTL_MS = 15 * 60 * 1000;
 const DIRECTIVE_TTL_MS = 5 * 60 * 1000;
+
+function tryClaimSessionDirective(
+  focusDir: string,
+  cid: string
+): ClaimableDirectiveRecord | null {
+  if (!cid || !/^[A-Za-z0-9._-]{1,128}$/.test(cid)) return null;
+  const dirPath = path.join(focusDir, `directive_${cid}.json`);
+  const peek = readJsonSafe<ClaimableDirectiveRecord>(dirPath);
+  if (!peek?.directive?.id) return null;
+
+  const ageMs = peek.directive.createdAt
+    ? Date.now() - Date.parse(peek.directive.createdAt)
+    : Infinity;
+  if (ageMs < 0 || ageMs > DIRECTIVE_TTL_MS) {
+    try {
+      fs.unlinkSync(dirPath);
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+
+  const claimPath = `${dirPath}.claim.${process.pid}.${Date.now()}`;
+  try {
+    fs.renameSync(dirPath, claimPath);
+  } catch {
+    // Another process claimed it first
+    return null;
+  }
+
+  const claimed = readJsonSafe<ClaimableDirectiveRecord>(claimPath) ?? peek;
+  try {
+    fs.unlinkSync(claimPath);
+  } catch {
+    // ignore
+  }
+  return claimed;
+}
 
 function readJsonSafe<T>(filePath: string): T | null {
   try {
@@ -410,50 +452,21 @@ export function runHookFromPayload(
     }
   }
 
-  // 0.5) One-shot invisible directive injection (`快速翻译` UI-locale target lock & `精翻` style/delivery lock)
-  //      Consumed additively via `_consumed_directives.json` so `focus/<cid>.json` is never overwritten by the hook!
-  let directiveSourceFocus: FocusFilePayload | null = focus?.pendingDirective ? focus : null;
-  if (!directiveSourceFocus && resolvedWs) {
-    const defaultFocus = readJsonSafe<FocusFilePayload>(path.join(focusDir, 'default.json'));
-    if (
-      defaultFocus?.pendingDirective &&
-      defaultFocus.workspaceRoot &&
-      isSameFsPath(defaultFocus.workspaceRoot, resolvedWs)
-    ) {
-      const defAge = defaultFocus.pendingDirective.createdAt
-        ? Date.now() - Date.parse(defaultFocus.pendingDirective.createdAt)
-        : Infinity;
-      if (defAge >= 0 && defAge <= 45_000) {
-        directiveSourceFocus = defaultFocus;
-      }
-    }
-  }
-
-  if (directiveSourceFocus?.pendingDirective) {
-    const dir = directiveSourceFocus.pendingDirective;
-    const dirAgeMs = dir.createdAt ? Date.now() - Date.parse(dir.createdAt) : Infinity;
-    if (dir.id && dirAgeMs >= 0 && dirAgeMs <= DIRECTIVE_TTL_MS) {
-      const consumedDirPath = path.join(sessionsDir, '_consumed_directives.json');
-      const prevDirs = readJsonSafe<ConsumedDirectivesRecord>(consumedDirPath);
-      const consumedDirSet = new Set(prevDirs?.consumedIds ?? []);
-      if (!consumedDirSet.has(dir.id)) {
-        blocks.push(
-          buildInvisibleDirectiveBlock(dir, {
-            filePath: directiveSourceFocus.filePath,
-            docTitle: directiveSourceFocus.title,
-            workspaceRoot: resolvedWs || directiveSourceFocus.workspaceRoot,
-            revision: directiveSourceFocus.revision,
-          })
-        );
-        const nextIds = [...consumedDirSet, dir.id].slice(-80);
-        atomicWriteFileSyncCrossPlatform(
-          consumedDirPath,
-          JSON.stringify({
-            consumedIds: nextIds,
-            updatedAt: new Date().toISOString(),
-          })
-        );
-      }
+  // 0.5) Atomic, session-bound, first-step-gated invisible directive injection (`P1-3`):
+  //      - Only runs on `isFirstStepOfTurn` (`invocationNum <= 1`) so an in-flight multi-step turn never steals a newly clicked directive;
+  //      - Only claims `directive_<cid>.json` for this exact conversation `cid` via atomic `fs.renameSync`, so subagents / swarm workers
+  //        with different conversationIds can NEVER steal the user's translation directive!
+  if (isFirstStepOfTurn) {
+    const claimedDir = tryClaimSessionDirective(focusDir, cid);
+    if (claimedDir) {
+      blocks.push(
+        buildInvisibleDirectiveBlock(claimedDir.directive, {
+          filePath: claimedDir.filePath ?? focus?.filePath,
+          docTitle: claimedDir.title ?? focus?.title,
+          workspaceRoot: resolvedWs || claimedDir.workspaceRoot || focus?.workspaceRoot,
+          revision: claimedDir.revision ?? focus?.revision,
+        })
+      );
     }
   }
 

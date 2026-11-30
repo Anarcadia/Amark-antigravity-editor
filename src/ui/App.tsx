@@ -135,7 +135,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
     afterContent: string;
   } | null>(null);
   const [pendingRefinedModal, setPendingRefinedModal] = useState<
-    (PendingRefinedRequest & { selection?: SelectionInfo }) | null
+    (PendingRefinedRequest & { docId?: string; selection?: SelectionInfo }) | null
   >(null);
 
   const transportRef = useRef<AdaptiveEditorTransport | null>(null);
@@ -763,10 +763,20 @@ export const AppRoot: React.FC<AppRootProps> = ({
 
   const handleRequestRefinedSelection = useCallback(
     (targetLang: TranslateTargetLang, styleId: RefinedStyleId, sel: SelectionInfo) => {
+      const cur = snapshotRef.current;
+      if (cur?.diskConflict || cur?.pendingProposal) {
+        setErrorBanner(
+          cur.diskConflict
+            ? cur.diskConflict.message
+            : getMessages(cur.settings?.locale).review.bannerTitle.replace(/\{[^}]+\}/g, '').trim()
+        );
+        return;
+      }
       setPendingRefinedModal({
         scope: 'selection',
         targetLang,
         styleId,
+        docId: cur?.docId,
         selection: sel,
       });
     },
@@ -775,10 +785,20 @@ export const AppRoot: React.FC<AppRootProps> = ({
 
   const handleRequestRefinedDocument = useCallback(
     (targetLang: TranslateTargetLang, styleId: RefinedStyleId) => {
+      const cur = snapshotRef.current;
+      if (cur?.diskConflict || cur?.pendingProposal) {
+        setErrorBanner(
+          cur.diskConflict
+            ? cur.diskConflict.message
+            : getMessages(cur.settings?.locale).review.bannerTitle.replace(/\{[^}]+\}/g, '').trim()
+        );
+        return;
+      }
       setPendingRefinedModal({
         scope: 'document',
         targetLang,
         styleId,
+        docId: cur?.docId,
       });
     },
     []
@@ -791,19 +811,26 @@ export const AppRoot: React.FC<AppRootProps> = ({
       if (!req) return;
 
       const cur = snapshotRef.current;
-      const curLocale = cur?.settings?.locale ?? 'zh-CN';
+      if (!cur || !cur.hasActiveDocument) return;
+      if (req.docId && cur.docId !== req.docId) return;
+      if (cur.diskConflict || cur.pendingProposal) return;
+
+      const curLocale = cur.settings?.locale ?? 'zh-CN';
       const msgDict = getMessages(curLocale);
-      const docLabel = cur?.filePath ?? cur?.title ?? msgDict.app.currentDocFallback;
+      const docLabel = cur.filePath ?? cur.title ?? msgDict.app.currentDocFallback;
       const sel = req.selection;
+      const currentRev = cur.revision ?? 'rev-1';
 
       const directive: PendingHookDirective = {
         id: `dir_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
         kind: req.scope === 'selection' ? 'refined_selection' : 'refined_document',
+        targetSessionId: cur.sessionId,
+        baseRevision: currentRev,
         uiLocale: curLocale,
         targetLang: req.targetLang,
         styleId: req.styleId,
         deliveryChoice: choice,
-        ...(cur?.settings?.translateGlossary?.trim()
+        ...(cur.settings?.translateGlossary?.trim()
           ? { customGlossary: cur.settings.translateGlossary.trim() }
           : {}),
         createdAt: new Date().toISOString(),
@@ -1033,6 +1060,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
           mode={mode}
           transportKind={transportKind}
           canRollbackCjk={canRollbackCjk}
+          canRefinedTranslate={!snapshot.diskConflict && !snapshot.pendingProposal}
           settingsOpen={settingsOpen}
           hasUpdate={Boolean(snapshot.updateStatus?.hasUpdate)}
           latestVersion={snapshot.updateStatus?.latestVersion}
@@ -1204,6 +1232,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
               filePath={snapshot.filePath}
               sessionId={snapshot.sessionId}
               wsPort={bootConfig.wsPort}
+              mediaToken={bootConfig.mediaToken}
               wsToken={bootConfig.wsToken}
               fullMarkdown={localContent}
               bodyMarkdown={fmSplit.body}

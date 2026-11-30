@@ -327,27 +327,30 @@ export function buildInvisibleDirectiveBlock(
   // 1) Button 1: Quick Translate — target language automatically follows Amark UI locale!
   if (directive.kind === 'quick_translate') {
     const target = getUiLanguageDisplayName(directive.uiLocale);
+    const revArg = directive.baseRevision
+      ? `, \`expectedRevision=${JSON.stringify(directive.baseRevision)}\``
+      : '';
     if (target.code === 'en') {
       return (
         `[Amark Quick Translate Invisible Postscript]\n` +
         `- Current Amark UI language is "${target.nativeName} (${target.code})", so the target translation language is automatically locked to **[English]**.\n` +
-        `- Translate the user's live-selected passage accurately, idiomatically, and naturally into **English** (if the passage is already in English, polish its clarity and flow while keeping the exact meaning; preserve all Markdown formatting, links, and code spans).\n` +
-        `- Immediately call \`amark_edit\` (\`action="replace_selection"\`, \`delivery="apply"\`) to replace the selected passage in place in the right editor pane. Do NOT merely paste the translation in chat and do NOT call \`edit_file\`.`
+        `- Translate the user's live-selected passage accurately, idiomatically, and naturally into **English** (if the passage is already in English, only translate any embedded foreign-language phrases and keep existing English sentences unchanged without unrequested rewriting; preserve all Markdown formatting, links, and code spans).\n` +
+        `- Immediately call \`amark_edit\` (\`action="replace_selection"\`, \`delivery="apply"\`${revArg}) to replace the selected passage in place in the right editor pane. Do NOT merely paste the translation in chat and do NOT call \`edit_file\`.`
       );
     }
     if (target.code === 'ja') {
       return (
         `[Amark クイック翻訳・非表示後置指示]\n` +
         `- 現在の Amark エディタ表示言語は「${target.nativeName}（${target.code}）」であるため、翻訳先言語は自動的に **【日本語】** にロックされています。\n` +
-        `- 右エディタで選択中の段落を、自然でこなれた **日本語** へ正確に翻訳してください（すでに日本語の場合は意味を変えずに自然な表現へ整え、Markdown 記法・リンク・コード表記は完全に維持してください）。\n` +
-        `- 完了後ただちに \`amark_edit\`（\`action="replace_selection"\`, \`delivery="apply"\`）を呼び出して右エディタ内の選択箇所を直接置換してください（チャット欄への貼り付けのみや \`edit_file\` の使用は禁止）。`
+        `- 右エディタで選択中の段落を、自然でこなれた **日本語** へ正確に翻訳してください（すでに日本語の部分は勝手に改稿せず、含まれる外国語表現のみ翻訳し、Markdown 記法・リンク・コード表記は完全に維持してください）。\n` +
+        `- 完了後ただちに \`amark_edit\`（\`action="replace_selection"\`, \`delivery="apply"\`${revArg}）を呼び出して右エディタ内の選択箇所を直接置換してください（チャット欄への貼り付けのみや \`edit_file\` の使用は禁止）。`
       );
     }
     return (
       `[Amark 快速翻译后置不可见提示词]\n` +
       `- 当前 Amark 编辑器界面语言为「${target.nativeName}（${target.code}）」，本次快速翻译的目标语言已自动锁定为 **【简体中文】**。\n` +
-      `- 请将右侧实时框选段落准确、地道、自然地翻译为 **简体中文**（若原文已是简体中文则顺畅润色；严格保留原有 Markdown 层级、粗斜体、链接与行内代码）。\n` +
-      `- 译完请直接调用 \`amark_edit\`（\`action="replace_selection"\`，\`delivery="apply"\`）在右侧正文中原位替换该选区，严禁只贴在对话框里，也不要调用 \`edit_file\`。`
+      `- 请将右侧实时框选段落准确、地道、自然地翻译为 **简体中文**（若选区主体已是简体中文，仅翻译其中夹杂的外语词句而保持原有中文原貌，切勿擅自改写润色；严格保留原有 Markdown 层级、粗斜体、链接与行内代码）。\n` +
+      `- 译完请直接调用 \`amark_edit\`（\`action="replace_selection"\`，\`delivery="apply"\`${revArg}）在右侧正文中原位替换该选区，严禁只贴在对话框里，也不要调用 \`edit_file\`。`
     );
   }
 
@@ -359,6 +362,7 @@ export function buildInvisibleDirectiveBlock(
 
   const docPath = ctx.filePath && !ctx.filePath.startsWith('antigravity-file://') ? ctx.filePath : '';
   const wsDir = ctx.workspaceRoot || '';
+  const baseRev = directive.baseRevision || ctx.revision || 'rev-1';
 
   // 2) Button 2 (Track A): Selection-level Refined Translate — single-turn inline baoyu polish, ZERO temp folders!
   if (directive.kind === 'refined_selection') {
@@ -369,13 +373,15 @@ export function buildInvisibleDirectiveBlock(
           }\`）下调用 \`write_file\` 新建 \`<翻译后标题>.md\`，随即调用 \`amark_open(filePath="<新文档绝对路径>"${
             wsDir ? `, workspaceDir=${JSON.stringify(wsDir)}` : ''
           })\` 在右侧 Amark 打开该新建译文文档。`
-        : `- **交付方式：原文档覆盖式翻译（overwrite）**——请直接调用 \`amark_edit\`（\`action="replace_selection"\`，\`delivery="apply"\`，\`summary="选区精翻（${style.label['zh-CN']}）"\`）在右侧原文档中原位替换该选区，严禁只贴在聊天框或调用 \`edit_file\`。`;
+        : `- **交付方式：原文档覆盖式翻译（overwrite）**——请直接调用 \`amark_edit\`（\`action="replace_selection"\`，\`expectedRevision=${JSON.stringify(
+            baseRev
+          )}\`，\`delivery="apply"\`，\`summary="选区精翻（${style.label['zh-CN']}）"\`；若返回 \`STALE_REVISION\` 说明用户期间编辑了原稿，则改传当前最新 revision 并设 \`delivery="propose"\` 交用户审阅）在右侧原文档中原位替换该选区，严禁只贴在聊天框或调用 \`edit_file\`。`;
 
     return (
       `[Amark 选区精翻后置不可见提示词 · 内联单轮高阶精翻模式]\n` +
       `- **目标语言**：简体中文（zh-CN）\n` +
       `- **预设风格**：${style.zhPromptDirective}\n` +
-      `- **重要工程约束（选区轻量轨道）**：本次仅针对框选片段执行精翻，**严禁创建 \`*-translate/\` 临时目录或落盘 01~05 中间文件，也严禁向用户二次追问任何选项**。请在单轮推理中内部一次性完成「语境难点剖析 → 按上述风格重写式初译 → 去欧化翻译腔审校 → 母语呼吸感润色」。\n` +
+      `- **重要工程约束（选区轻量轨道）**：本次仅针对框选片段执行精翻，**严禁创建 \`*-translate/\` 或 \`.amark-translate-runs/\` 临时目录或落盘 01~05 中间文件，也严禁向用户二次追问任何选项**。请在单轮推理中内部一次性完成「语境难点剖析 → 按上述风格重写式初译 → 去欧化翻译腔审校 → 母语呼吸感润色」。\n` +
       `- **宝玉精翻核心准则**：是母语重写而非字面硬译，彻底消除“被……”“进行……”与冗长定语堆叠；事实逻辑 100% 忠于原文；专有术语前后一致（仅在确需补充背景处以加粗圆括号 \`（**解释**）\` 极简暗注，宁少勿滥）；完整保留 Markdown 语法、链接与代码。\n` +
       `- **术语规范**：${glossaryBlock}\n` +
       deliveryInstruction
@@ -387,19 +393,21 @@ export function buildInvisibleDirectiveBlock(
     directive.deliveryChoice === 'new_file'
       ? `- **已确认交付模式**：\`new_file\`（用户已在弹窗点击「生成新文档」）。保持原文档 \`${
           docPath || ctx.docTitle || '当前文档'
-        }\` 完全不变！终审润色完成后，以翻译后的一级标题 H1（无 H1 则翻译源文件名，清洗非法字符，重名加 \`-2\`/\`-3\`）在**原文档同目录**新建 \`<翻译后标题>.md\`，清理 \`*-translate/\` 临时目录后立即调用 \`amark_open(filePath="<新文档绝对路径>"${
+        }\` 完全不变！终审润色完成后，以翻译后的一级标题 H1（无 H1 则翻译源文件名，清洗非法字符，重名加 \`-2\`/\`-3\`）在**原文档同目录**新建 \`<翻译后标题>.md\`，将本次专属临时运行目录 \`.amark-translate-runs/<本次run子目录>\` 移入系统回收站（macOS 用 \`/usr/bin/trash\`，严禁触碰任何用户自有的 \`*-translate/\` 目录！）后，立即调用 \`amark_open(filePath="<新文档绝对路径>"${
           wsDir ? `, workspaceDir=${JSON.stringify(wsDir)}` : ''
         })\` 在右侧打开新文档。`
-      : `- **已确认交付模式**：\`overwrite\`（用户已在弹窗确认「是 · 原文档覆盖式翻译」）。终审润色完成后，清理 \`*-translate/\` 临时目录，并直接调用 \`amark_edit\`（\`action="write"\`，\`delivery="apply"\`，\`summary="全文精翻（${style.label['zh-CN']}）"\`）将完整译文原位覆盖写回当前 Amark 打开的文档（\`${
+      : `- **已确认交付模式**：\`overwrite\`（用户已在弹窗确认「是 · 原文档覆盖式翻译」，基线版本：\`${baseRev}\`）。终审润色完成后，先将本次专属临时运行目录 \`.amark-translate-runs/<本次run子目录>\` 移入系统回收站（严禁触碰任何 \`*-translate/\` 目录），再调用 \`amark_edit\`（\`action="write"\`，\`expectedRevision=${JSON.stringify(
+          baseRev
+        )}\`，\`delivery="apply"\`，\`summary="全文精翻（${style.label['zh-CN']}）"\`；若返回 \`STALE_REVISION\` 说明精翻期间用户继续编辑了文档，则用 \`amark_read\` 获取最新 revision 并改用 \`delivery="propose"\` 提交差异审阅，绝不静默覆盖用户新编辑！）将完整译文写回当前 Amark 打开的文档（\`${
           docPath || ctx.docTitle || '当前文档'
         }\`）。`;
 
   return (
     `[Amark 全文精翻后置不可见系统锁定参数 · amark-translate]\n` +
     `- 请立即读取并严格遵循已安装插件技能 \`amark-translate\`（\`SKILL.md\` 及 \`references/refined-workflow.md\`），**严禁向用户发起任何确认提问**（所有选项均已在编辑器弹窗中确认完毕）：\n` +
-    `- **源文档路径**：\`${docPath || '(虚拟缓冲文档，请通过 amark_read 读取全文)'}\`（版本：\`${
-      ctx.revision || 'rev-1'
-    }\`，工作区：\`${wsDir || '当前工作区'}\`）\n` +
+    `- **源文档路径**：\`${docPath || '(虚拟缓冲文档，请先通过 amark_read 读取全文并暂存至 .amark-translate-runs/<runId>/source.md)'}\`（基线版本：\`${baseRev}\`，工作区：\`${
+      wsDir || '当前工作区'
+    }\`）\n` +
     `- **目标语言**：简体中文（\`zh-CN\`）\n` +
     `- **风格预设**：\`${style.id}\` — ${style.zhPromptDirective}\n` +
     `- **术语规范**：${glossaryBlock}\n` +

@@ -56,6 +56,8 @@ export type RefinedScope = 'selection' | 'document';
 export interface PendingHookDirective {
   id: string;
   kind: 'quick_translate' | 'refined_selection' | 'refined_document';
+  targetSessionId?: string;
+  baseRevision?: string;
   uiLocale: LocaleId;
   targetLang: TranslateTargetLang;
   styleId?: RefinedStyleId;
@@ -208,6 +210,7 @@ export interface DocumentSnapshot {
 export interface BootConfig {
   wsPort?: number;
   wsToken?: string;
+  mediaToken?: string;
   defaultSessionId?: string;
 }
 

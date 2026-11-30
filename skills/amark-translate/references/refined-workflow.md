@@ -1,6 +1,6 @@
 # Refined Translation Five-Step Workflow (`amark-translate`)
 
-Read and execute every phase below inside the isolated run folder `{project_folder}/runs/{YYYYMMDD-HHMMSS}/`.
+Read and execute every phase below inside the isolated run folder `{base_dir}/.amark-translate-runs/{source_basename}-{YYYYMMDD-HHMMSS}/` (`{run_dir}`).
 
 ---
 
@@ -72,4 +72,4 @@ List every concrete issue with original quote, current draft, problem category, 
    - Smooth abrupt paragraph transitions and stiff conjunctions;
    - Vary sentence length and cadence so paragraphs breathe naturally;
    - Verify no meaning drifted during polish and all Markdown syntax remains lossless.
-3. Deliver the final polished text strictly via `amark_edit` (`overwrite`) or `write_file` + `amark_open` (`new_file`), then clean up `{source-basename}-translate/`.
+3. Deliver the final polished text strictly via `amark_edit` (`overwrite`, passing `expectedRevision`) or `write_file` + `amark_open` (`new_file`), then move `{run_dir}` to Trash (`/usr/bin/trash` on macOS) without touching any standalone `*-translate/` folder.

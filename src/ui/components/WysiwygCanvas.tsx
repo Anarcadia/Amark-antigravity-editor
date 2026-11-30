@@ -26,6 +26,7 @@ interface WysiwygCanvasProps {
   filePath?: string | null;
   sessionId?: string;
   wsPort?: number;
+  mediaToken?: string;
   wsToken?: string;
   fullMarkdown: string;
   bodyMarkdown: string;
@@ -51,6 +52,7 @@ export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
   filePath = null,
   sessionId,
   wsPort,
+  mediaToken,
   wsToken,
   fullMarkdown,
   bodyMarkdown,
@@ -75,6 +77,7 @@ export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
   cjkSpacingRef.current = cjkVisualSpacing;
   const mediaContextRef = useRef<MediaPreviewRuntimeContext>({
     wsPort,
+    mediaToken,
     wsToken,
     sessionId,
     docId,
@@ -83,6 +86,7 @@ export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
   });
   mediaContextRef.current = {
     wsPort,
+    mediaToken,
     wsToken,
     sessionId,
     docId,
@@ -254,14 +258,19 @@ export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
 
   useEffect(() => {
     if (!editor) return;
-    const storage = (editor.storage as unknown as { image?: { refreshListeners?: Set<() => void> } })
-      .image;
-    if (storage?.refreshListeners) {
-      for (const fn of storage.refreshListeners) {
-        fn();
+    const allStorage = editor.storage as unknown as Record<
+      string,
+      { refreshListeners?: Set<() => void> } | undefined
+    >;
+    for (const key of ['image', 'amarkRawBlock', 'amarkRawInline']) {
+      const listeners = allStorage[key]?.refreshListeners;
+      if (listeners) {
+        for (const fn of listeners) {
+          fn();
+        }
       }
     }
-  }, [editor, docId, filePath, sessionId, wsPort, wsToken]);
+  }, [editor, docId, filePath, sessionId, wsPort, mediaToken, wsToken]);
 
   return (
     <div className="vmark-wysiwyg-wrap tiptap-editor">

@@ -397,14 +397,15 @@ export class AdaptiveEditorTransport {
 
     if (this.wsReady && this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.pendingSyncArgs = null;
-      await new Promise<void>((resolve) => {
+      const timeoutMs = payload.pendingDirective ? 3500 : 800;
+      const wsAcked = await new Promise<boolean>((resolve) => {
         const ackTimer = setTimeout(() => {
           this.pendingWsAckResolvers.delete(reqId);
-          resolve();
-        }, 650);
+          resolve(false);
+        }, timeoutMs);
         this.pendingWsAckResolvers.set(reqId, () => {
           clearTimeout(ackTimer);
-          resolve();
+          resolve(true);
         });
         const sent = this.sendWs({
           type: 'sync',
@@ -422,10 +423,14 @@ export class AdaptiveEditorTransport {
         if (!sent) {
           clearTimeout(ackTimer);
           this.pendingWsAckResolvers.delete(reqId);
-          resolve();
+          resolve(false);
         }
       });
-      return;
+      if (wsAcked || !payload.pendingDirective) {
+        return;
+      }
+      // If WS ack timed out while carrying a critical `pendingDirective`, re-queue and fall through to RPC sync!
+      this.pendingSyncArgs = payload;
     }
 
     // Strictly serialize RPC sync requests; callers like `save()` await the active drain promise!

@@ -172,7 +172,7 @@ describe('Amark Translation Buttons, Invisible Postscript & Bundled amark-transl
       { filePath: '/ws/essay.md', workspaceRoot: '/ws' }
     );
     expect(selOverwriteSys).toContain('信雅文学（elegant）');
-    expect(selOverwriteSys).toContain('严禁创建 `*-translate/` 临时目录');
+    expect(selOverwriteSys).toContain('严禁创建 `*-translate/` 或 `.amark-translate-runs/` 临时目录');
     expect(selOverwriteSys).toContain('Moat -> 商业护城河');
     expect(selOverwriteSys).toContain('action="replace_selection"');
 

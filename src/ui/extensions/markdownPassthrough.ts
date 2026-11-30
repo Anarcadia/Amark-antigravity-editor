@@ -4,12 +4,17 @@ import {
   type RawPassthroughKind,
 } from '../../shared/markdownPassthrough.js';
 import {
+  base64ToBlobUrl,
   buildLoopbackMediaUrl,
   type MediaPreviewRuntimeContext,
 } from './markdownImage.js';
 
 export interface PassthroughExtensionOptions {
   getMediaContext?: () => MediaPreviewRuntimeContext;
+}
+
+export interface PassthroughStorage {
+  refreshListeners: Set<() => void>;
 }
 
 const IMAGE_EXT_RE = /\.(?:png|jpe?g|gif|webp|svg|avif|bmp|ico)(?:[?#].*)?$/i;
@@ -44,6 +49,14 @@ function parseObsidianEmbed(raw: string): {
   };
 }
 
+function contextKey(ctx?: MediaPreviewRuntimeContext): string {
+  if (!ctx) return '';
+  const tok = (ctx.mediaToken || ctx.wsToken || '').slice(0, 8);
+  return `${ctx.wsPort ?? 0}|${tok}|${ctx.sessionId ?? ''}|${ctx.docId ?? ''}|${
+    ctx.filePath ?? ''
+  }`;
+}
+
 function attachMediaImageElement(
   imgEl: HTMLImageElement,
   rawSrc: string,
@@ -66,23 +79,27 @@ function attachMediaImageElement(
       imgEl.classList.add('is-broken');
       return;
     }
-    const res = await ctx.fetchViaRpc({
-      docId: ctx.docId,
-      docPath: ctx.filePath,
-      src: rawSrc,
-    });
-    if (destroyed) return;
-    if (res.ok && res.base64 && res.mimeType) {
-      revoke();
-      const bin = atob(res.base64);
-      const bytes = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
-      activeBlobUrl = URL.createObjectURL(new Blob([bytes], { type: res.mimeType }));
-      imgEl.classList.remove('is-broken');
-      imgEl.src = activeBlobUrl;
-    } else {
-      imgEl.classList.add('is-broken');
-      imgEl.title = `${rawSrc} (${res.error || 'Image unavailable'})`;
+    try {
+      const res = await ctx.fetchViaRpc({
+        docId: ctx.docId,
+        docPath: ctx.filePath,
+        src: rawSrc,
+      });
+      if (destroyed) return;
+      if (res.ok && res.base64 && res.mimeType) {
+        revoke();
+        activeBlobUrl = base64ToBlobUrl(res.base64, res.mimeType);
+        imgEl.classList.remove('is-broken');
+        imgEl.src = activeBlobUrl;
+      } else {
+        imgEl.classList.add('is-broken');
+        imgEl.title = `${rawSrc} (${res.error || 'Image unavailable'})`;
+      }
+    } catch (err) {
+      if (!destroyed) {
+        imgEl.classList.add('is-broken');
+        imgEl.title = `${rawSrc} (${err instanceof Error ? err.message : String(err)})`;
+      }
     }
   };
 
@@ -100,7 +117,11 @@ function attachMediaImageElement(
   }
 
   imgEl.addEventListener('error', () => {
-    if (destroyed || triedRpc) {
+    if (
+      destroyed ||
+      triedRpc ||
+      (/^https?:\/\//i.test(rawSrc) && Boolean(getMediaContext?.()?.wsPort))
+    ) {
       imgEl.classList.add('is-broken');
       return;
     }
@@ -114,7 +135,7 @@ function attachMediaImageElement(
   };
 }
 
-export const RawMarkdownBlock = Node.create<PassthroughExtensionOptions>({
+export const RawMarkdownBlock = Node.create<PassthroughExtensionOptions, PassthroughStorage>({
   name: 'amarkRawBlock',
   group: 'block',
   atom: true,
@@ -124,6 +145,12 @@ export const RawMarkdownBlock = Node.create<PassthroughExtensionOptions>({
   addOptions() {
     return {
       getMediaContext: undefined,
+    };
+  },
+
+  addStorage() {
+    return {
+      refreshListeners: new Set<() => void>(),
     };
   },
 
@@ -155,13 +182,32 @@ export const RawMarkdownBlock = Node.create<PassthroughExtensionOptions>({
     ];
   },
 
+  renderText({ node }) {
+    return decodeUtf8Base64(String(node.attrs.rawBase64 ?? ''));
+  },
+
+  onBeforeCreate() {
+    const spec = this.type?.spec as { leafText?: (n: { attrs?: Record<string, unknown> }) => string } | undefined;
+    if (spec) {
+      spec.leafText = (n) => decodeUtf8Base64(String(n.attrs?.rawBase64 ?? ''));
+    }
+  },
+
   addNodeView() {
     return ({ node }) => {
       const dom = document.createElement('div');
       dom.contentEditable = 'false';
+      let currentNode = node;
       let cleanupImg: (() => void) | null = null;
+      let lastRenderSig = '';
 
-      const renderBlock = (b64: string, kind: RawPassthroughKind) => {
+      const renderBlock = () => {
+        const b64 = String(currentNode.attrs.rawBase64 ?? '');
+        const kind = String(currentNode.attrs.rawKind ?? 'html_block') as RawPassthroughKind;
+        const sig = `${b64}|${kind}|${contextKey(this.options.getMediaContext?.())}`;
+        if (sig === lastRenderSig) return;
+        lastRenderSig = sig;
+
         cleanupImg?.();
         cleanupImg = null;
         dom.innerHTML = '';
@@ -194,35 +240,30 @@ export const RawMarkdownBlock = Node.create<PassthroughExtensionOptions>({
                 ? '引用链接定义'
                 : kind === 'html_comment'
                   ? '注释'
-                  : 'HTML 原样块';
+                  : '原样块';
 
         const code = document.createElement('pre');
         code.className = 'vmark-raw-pre';
         code.textContent =
-          kind === 'math_block'
-            ? raw.replace(/^\$\$\s*|\s*\$\$$/g, '').trim() || raw
-            : raw;
+          kind === 'math_block' ? raw.replace(/^\$\$\s*|\s*\$\$$/g, '').trim() || raw : raw;
 
         dom.appendChild(badge);
         dom.appendChild(code);
       };
 
-      renderBlock(
-        String(node.attrs.rawBase64 ?? ''),
-        String(node.attrs.rawKind ?? 'html_block') as RawPassthroughKind
-      );
+      renderBlock();
+      this.storage.refreshListeners.add(renderBlock);
 
       return {
         dom,
         update: (updated) => {
-          if (updated.type !== node.type) return false;
-          renderBlock(
-            String(updated.attrs.rawBase64 ?? ''),
-            String(updated.attrs.rawKind ?? 'html_block') as RawPassthroughKind
-          );
+          if (updated.type !== currentNode.type) return false;
+          currentNode = updated;
+          renderBlock();
           return true;
         },
         destroy: () => {
+          this.storage.refreshListeners.delete(renderBlock);
           cleanupImg?.();
           cleanupImg = null;
         },
@@ -231,7 +272,7 @@ export const RawMarkdownBlock = Node.create<PassthroughExtensionOptions>({
   },
 });
 
-export const RawMarkdownInline = Node.create<PassthroughExtensionOptions>({
+export const RawMarkdownInline = Node.create<PassthroughExtensionOptions, PassthroughStorage>({
   name: 'amarkRawInline',
   inline: true,
   group: 'inline',
@@ -241,6 +282,12 @@ export const RawMarkdownInline = Node.create<PassthroughExtensionOptions>({
   addOptions() {
     return {
       getMediaContext: undefined,
+    };
+  },
+
+  addStorage() {
+    return {
+      refreshListeners: new Set<() => void>(),
     };
   },
 
@@ -272,19 +319,43 @@ export const RawMarkdownInline = Node.create<PassthroughExtensionOptions>({
     ];
   },
 
+  renderText({ node }) {
+    return decodeUtf8Base64(String(node.attrs.rawBase64 ?? ''));
+  },
+
+  onBeforeCreate() {
+    const spec = this.type?.spec as { leafText?: (n: { attrs?: Record<string, unknown> }) => string } | undefined;
+    if (spec) {
+      spec.leafText = (n) => decodeUtf8Base64(String(n.attrs?.rawBase64 ?? ''));
+    }
+  },
+
   addNodeView() {
     return ({ node }) => {
       const dom = document.createElement('span');
       dom.contentEditable = 'false';
+      let currentNode = node;
       let cleanupImg: (() => void) | null = null;
+      let lastRenderSig = '';
 
-      const renderInline = (b64: string, kind: RawPassthroughKind) => {
+      const renderInline = () => {
+        const b64 = String(currentNode.attrs.rawBase64 ?? '');
+        const kind = String(currentNode.attrs.rawKind ?? 'html_inline') as RawPassthroughKind;
+        const sig = `${b64}|${kind}|${contextKey(this.options.getMediaContext?.())}`;
+        if (sig === lastRenderSig) return;
+        lastRenderSig = sig;
+
         cleanupImg?.();
         cleanupImg = null;
         dom.innerHTML = '';
         const raw = decodeUtf8Base64(b64);
         dom.className = `vmark-raw-inline is-${kind}`;
         dom.title = raw;
+
+        if (kind === 'escaped_char') {
+          dom.textContent = raw.replace(/^\\/, '');
+          return;
+        }
 
         if (kind === 'obsidian_embed') {
           const parsed = parseObsidianEmbed(raw);
@@ -298,11 +369,7 @@ export const RawMarkdownInline = Node.create<PassthroughExtensionOptions>({
               img.style.maxWidth = `${parsed.widthPx}px`;
             }
             dom.appendChild(img);
-            cleanupImg = attachMediaImageElement(
-              img,
-              parsed.target,
-              this.options.getMediaContext
-            );
+            cleanupImg = attachMediaImageElement(img, parsed.target, this.options.getMediaContext);
             return;
           }
           dom.textContent = `📎 ${raw}`;
@@ -323,22 +390,19 @@ export const RawMarkdownInline = Node.create<PassthroughExtensionOptions>({
         dom.textContent = raw;
       };
 
-      renderInline(
-        String(node.attrs.rawBase64 ?? ''),
-        String(node.attrs.rawKind ?? 'html_inline') as RawPassthroughKind
-      );
+      renderInline();
+      this.storage.refreshListeners.add(renderInline);
 
       return {
         dom,
         update: (updated) => {
-          if (updated.type !== node.type) return false;
-          renderInline(
-            String(updated.attrs.rawBase64 ?? ''),
-            String(updated.attrs.rawKind ?? 'html_inline') as RawPassthroughKind
-          );
+          if (updated.type !== currentNode.type) return false;
+          currentNode = updated;
+          renderInline();
           return true;
         },
         destroy: () => {
+          this.storage.refreshListeners.delete(renderInline);
           cleanupImg?.();
           cleanupImg = null;
         },

@@ -2,6 +2,7 @@ import { Node, mergeAttributes } from '@tiptap/core';
 
 export interface MediaPreviewRuntimeContext {
   wsPort?: number;
+  mediaToken?: string;
   wsToken?: string;
   sessionId?: string;
   docId?: string;
@@ -28,10 +29,11 @@ export function buildLoopbackMediaUrl(
   const trimmed = String(rawSrc || '').trim();
   if (!trimmed) return null;
   if (/^(?:data:|blob:)/i.test(trimmed)) return trimmed;
-  if (!ctx.wsPort || !ctx.wsToken) return null;
+  const authTok = ctx.mediaToken || ctx.wsToken;
+  if (!ctx.wsPort || !authTok) return null;
 
   const qs = new URLSearchParams();
-  qs.set('token', ctx.wsToken);
+  qs.set('token', authTok);
   if (ctx.sessionId) qs.set('sessionId', ctx.sessionId);
   if (ctx.docId) qs.set('docId', ctx.docId);
   if (ctx.filePath && !ctx.filePath.startsWith('antigravity-file://')) {
@@ -41,7 +43,7 @@ export function buildLoopbackMediaUrl(
   return `http://127.0.0.1:${ctx.wsPort}/amark-media?${qs.toString()}`;
 }
 
-function base64ToBlobUrl(base64: string, mimeType: string): string {
+export function base64ToBlobUrl(base64: string, mimeType: string): string {
   const binary = atob(base64);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i += 1) {
@@ -52,11 +54,7 @@ function base64ToBlobUrl(base64: string, mimeType: string): string {
 }
 
 /**
- * Lossless inline Markdown Image node (`![alt](src "title")`) for TipTap WYSIWYG:
- * - `renderHTML` ALWAYS outputs the exact original `src` attribute so `editor.getHTML()` -> `htmlToMarkdownBody()`
- *   writes back the unmodified relative/URL path on disk (`images/2026-11-29/.../01.png`).
- * - `addNodeView` resolves visual preview URLs via the authenticated loopback `/amark-media` endpoint
- *   (and automatically falls back to `amark_app_read_media` -> `blob:` URL if loopback HTTP is unavailable).
+ * Lossless inline Markdown Image node (`![alt](src "title")`) for TipTap WYSIWYG.
  */
 export const MarkdownImage = Node.create<MarkdownImageOptions, MarkdownImageStorage>({
   name: 'image',
@@ -125,25 +123,32 @@ export const MarkdownImage = Node.create<MarkdownImageOptions, MarkdownImageStor
           dom.classList.add('is-broken');
           return;
         }
-        const res = await ctx.fetchViaRpc({
-          docId: ctx.docId,
-          docPath: ctx.filePath,
-          src: rawSrc,
-        });
-        if (destroyed || lastAppliedKey !== keyAtStart) return;
+        try {
+          const res = await ctx.fetchViaRpc({
+            docId: ctx.docId,
+            docPath: ctx.filePath,
+            src: rawSrc,
+          });
+          if (destroyed || lastAppliedKey !== keyAtStart) return;
 
-        if (res.ok && res.base64 && res.mimeType) {
-          revokeBlob();
-          activeBlobUrl = base64ToBlobUrl(res.base64, res.mimeType);
-          dom.classList.remove('is-broken');
-          delete dom.dataset.mediaError;
-          dom.src = activeBlobUrl;
-        } else {
-          dom.classList.add('is-broken');
-          const reason = res.error || 'Image unavailable';
-          dom.dataset.mediaError = reason;
-          if (!currentNode.attrs.title) {
-            dom.title = `${rawSrc} (${reason})`;
+          if (res.ok && res.base64 && res.mimeType) {
+            revokeBlob();
+            activeBlobUrl = base64ToBlobUrl(res.base64, res.mimeType);
+            dom.classList.remove('is-broken');
+            delete dom.dataset.mediaError;
+            dom.src = activeBlobUrl;
+          } else {
+            dom.classList.add('is-broken');
+            const reason = res.error || 'Image unavailable';
+            dom.dataset.mediaError = reason;
+            if (!currentNode.attrs.title) {
+              dom.title = `${rawSrc} (${reason})`;
+            }
+          }
+        } catch (err) {
+          if (!destroyed && lastAppliedKey === keyAtStart) {
+            dom.classList.add('is-broken');
+            dom.dataset.mediaError = err instanceof Error ? err.message : String(err);
           }
         }
       };
@@ -168,9 +173,10 @@ export const MarkdownImage = Node.create<MarkdownImageOptions, MarkdownImageStor
         }
 
         const ctx = this.options.getMediaContext?.() ?? {};
-        const key = `${rawSrc}|${ctx.wsPort ?? 0}|${ctx.sessionId ?? ''}|${ctx.docId ?? ''}|${
-          ctx.filePath ?? ''
-        }`;
+        const tok = ctx.mediaToken || ctx.wsToken || '';
+        const key = `${rawSrc}|${ctx.wsPort ?? 0}|${tok.slice(0, 8)}|${ctx.sessionId ?? ''}|${
+          ctx.docId ?? ''
+        }|${ctx.filePath ?? ''}`;
         if (key === lastAppliedKey) return;
         lastAppliedKey = key;
         triedRpcForKey = '';
@@ -197,6 +203,11 @@ export const MarkdownImage = Node.create<MarkdownImageOptions, MarkdownImageStor
         if (destroyed) return;
         const rawSrc = String(currentNode.attrs.src ?? '').trim();
         if (!rawSrc || /^(?:data:|blob:)/i.test(rawSrc)) {
+          dom.classList.add('is-broken');
+          return;
+        }
+        // For remote `https://` URLs that already failed over loopback HTTP, avoid waiting a second 12s timeout via RPC
+        if (/^https?:\/\//i.test(rawSrc) && Boolean(this.options.getMediaContext?.()?.wsPort)) {
           dom.classList.add('is-broken');
           return;
         }

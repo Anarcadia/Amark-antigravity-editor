@@ -72,6 +72,9 @@ export const RefinedTranslateCascader: React.FC<RefinedTranslateCascaderProps> =
     );
   }
 
+  const selectedLangLabel =
+    TRANSLATE_TARGET_LANGUAGES.find((l) => l.id === selectedLang)?.nativeLabel ?? selectedLang;
+
   return (
     <div className="vmark-cascader-pane" onMouseDown={(e) => e.stopPropagation()}>
       <div className="vmark-cascader-head">
@@ -82,7 +85,7 @@ export const RefinedTranslateCascader: React.FC<RefinedTranslateCascaderProps> =
           onClick={() => setSelectedLang(null)}
         >
           <ArrowLeft size={11} />
-          <span>简体中文</span>
+          <span>{selectedLangLabel}</span>
         </button>
         <span className="vmark-cascader-title">{m.translate.level3StyleHeading}</span>
       </div>

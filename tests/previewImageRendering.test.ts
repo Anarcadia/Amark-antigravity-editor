@@ -110,7 +110,7 @@ describe('WYSIWYG Preview Local & External Image Rendering + Lossless Roundtrip'
       expect(svgRes.headers.get('content-type')).toBe('image/svg+xml');
       expect(svgRes.headers.get('content-security-policy')).toContain("default-src 'none'");
 
-      // 5. Path traversal outside authorized roots (`../OutsideSecrets/secret.png`) -> 403 Forbidden!
+      // 5. Path traversal outside authorized roots (`../OutsideSecrets/secret.png`) -> uniform 404 (no existence oracle, `P1-2`)!
       const traversalRes = await resolvePreviewMedia(store, {
         sessionId: sid,
         docId: snap.docId,
@@ -118,10 +118,10 @@ describe('WYSIWYG Preview Local & External Image Rendering + Lossless Roundtrip'
       });
       expect(traversalRes.ok).toBe(false);
       if (!traversalRes.ok) {
-        expect(traversalRes.status).toBe(403);
+        expect(traversalRes.status).toBe(404);
       }
 
-      // 6. Non-image extension (`notes.md`) -> 415 Unsupported Media Type!
+      // 6. Non-image extension (`notes.md`) -> rejected with uniform 404 before touching fs!
       const nonImgRes = await resolvePreviewMedia(store, {
         sessionId: sid,
         docId: snap.docId,
@@ -129,7 +129,7 @@ describe('WYSIWYG Preview Local & External Image Rendering + Lossless Roundtrip'
       });
       expect(nonImgRes.ok).toBe(false);
       if (!nonImgRes.ok) {
-        expect(nonImgRes.status).toBe(415);
+        expect(nonImgRes.status).toBe(404);
       }
 
       // 7. SSRF guard blocks loopback & RFC1918 IPs

@@ -28,7 +28,7 @@ description: 仅在 Amark 右侧栏编辑器发起全文精翻（消息或系统
 3. **术语一致与克制注解**：全文术语译法前后统一；专有概念首次出现可在括号内保留英文原词；仅在目标读者确有背景缺口处，用**加粗圆括号**补充极简背景说明 `（**解释**）`（宁少勿滥，切忌满篇注释）。
 4. **格式与代码块完好**：完整保留标题层级、粗斜体、列表、引用块、表格、超链接、图片路径与代码块（代码块内代码不翻译，注释可视语境保留或轻译）。
 5. **YAML Frontmatter 规范**：
-   - 若原文含 YAML frontmatter：翻译 `title`、`description`、`summary`；将原 `url` 重命名为 `sourceUrl`、原 `title` 备份为 `sourceTitle`；其余元数据字段保持不变。
+   - 若原文含 YAML frontmatter：翻译 `title`、`description`、`summary`；若尚无 `sourceTitle` 可将原标题备份为 `sourceTitle`；**在 `overwrite` 原地覆盖模式下保留原有的 `url` 等索引字段名不变**（避免破坏剪藏库 `INDEX.md` 元数据契约），在 `new_file` 新建译文文档模式下可额外补充 `sourceUrl`；其余元数据字段原样保留。
    - 若原文无 frontmatter：不强行添加额外元数据块，保持文稿清爽。
 
 ---
@@ -60,11 +60,12 @@ description: 仅在 Amark 右侧栏编辑器发起全文精翻（消息或系统
 
 ---
 
-## 4. 隔离运行目录与纯 Node 分块（零 `bun` 依赖）
+## 4. 隔离运行目录与纯 Node 分块（零 `bun` 依赖，零目录冲突）
 
-1. **运行目录隔离**：
-   - 若源文档位于真实磁盘路径 `{source-dir}/{source-basename}.md`：创建唯一项目临时目录 `{source-dir}/{source-basename}-translate/runs/{YYYYMMDD-HHMMSS}/`，并在 `{source-dir}/{source-basename}-translate/.run-meta.json` 写入元数据标记（含 `source_path`、`delivery_mode`、`style_preset`、`latest_run`、`updated_at`）。
-   - 若源文档为无真实路径的虚拟缓冲（如 `antigravity-file://...`）：在 `{workspace_dir}/.amark-translate-tmp/{slug}-translate/runs/{YYYYMMDD-HHMMSS}/` 下创建运行目录并写入 `.run-meta.json`。
+1. **专属隐藏运行目录隔离（绝不触碰外部 `*-translate/` 目录）**：
+   - 为防止与用户手动调用独立版 `baoyu-translate` 留下的 `{source-basename}-translate/` 目录发生命名冲突，Amark 全文精翻统一使用专属目录：
+     `{base-dir}/.amark-translate-runs/{source-basename}-{YYYYMMDD-HHMMSS}/`（记为 `<run_dir>`，其中 `{base-dir}` 为源文档所在目录；若源文档为 `antigravity-file://...` 虚拟缓冲，则先调 `amark_read` 读取全文写入 `{workspace_dir}/.amark-translate-runs/virtual-{YYYYMMDD-HHMMSS}/source.md` 作为源文件）。
+   - 在 `<run_dir>/.amark-run-meta.json` 写入本次运行的元数据标记（含 `run_id`、`source_path`、`delivery_mode`、`style_preset`、`base_revision`、`created_at`）。
 2. **字数统计与纯 Node 分块（`>= 4000` 词/字触发并行分块）**：
    - 本插件已内置跨平台纯 Node 分块器：位于本 `SKILL.md` 上两级目录的 `../../bin/chunk.mjs`（即 `<pluginRoot>/bin/chunk.mjs`）。
    - 当正文规模 **< 4000 词/字** 时：直接单文件走完整五步精翻流，无需分块。
@@ -92,8 +93,9 @@ description: 仅在 Amark 右侧栏编辑器发起全文精翻（消息或系统
 根据本次指令锁定的 `delivery_mode` 执行唯一交付动作：
 
 ### 模式 A：`delivery_mode = overwrite`（用户选择了「是」· 原文档覆盖式翻译）
-1. 直接调用 **`amark_edit`**（`action="write"`, `delivery="apply"`, `content=<终审润色后的完整译文>`, `summary="全文精翻（<风格名称>）"`），将译文原位写入当前 Amark 打开的原文档（自动落盘并保留编辑器一键撤回能力）。
-2. **严禁**只把译文贴在聊天窗口而不写回文档。
+1. 直接调用 **`amark_edit`**（`action="write"`, `expectedRevision="<指令传入的基线版本>"`, `delivery="apply"`, `content=<终审润色后的完整译文>`, `summary="全文精翻（<风格名称>）"`），将译文原位写入当前 Amark 打开的原文档（自动落盘并保留编辑器一键撤回能力）。
+2. **并发编辑安全保护**：若 `amark_edit` 返回 `STALE_REVISION`（说明精翻执行期间用户继续修改了原文档），先调用 `amark_read` 获取最新 `revision`，再改用 `delivery="propose"` 提交差异审阅横幅，绝不静默覆盖用户的新编辑。
+3. **严禁**只把译文贴在聊天窗口而不写回文档。
 
 ### 模式 B：`delivery_mode = new_file`（用户选择了「生成新文档」· 同目录新建译名文档）
 1. **保持原文档分毫不动**（不要对原文档调用 `amark_edit` 或覆盖原文件）。
@@ -104,5 +106,5 @@ description: 仅在 Amark 右侧栏编辑器发起全文精翻（消息或系统
 3. 使用 `write_file` 将终审润色后的完整译文写入 `{新文档绝对路径}`。
 4. 紧接着调用 **`amark_open`**（`filePath="<新文档绝对路径>"`, `workspaceDir="<workspace_dir>"`），使右侧 Amark 面板立即打开这篇新建的翻译文档。
 
-### 收尾清理（必做）
-交付成功后，核实临时项目目录 `{source-basename}-translate/` 内存在 `.run-meta.json` 标记文件，然后仅删除该 `{source-basename}-translate/` 临时工作目录（绝不触碰源文档或新生成的交付文档）。最后在对话中用 2–3 句话简明汇报精翻风格、术语/难点处理摘要及落盘路径链接。
+### 收尾清理（必做，遵循回收站安全原则）
+交付成功后，核实本次专属运行目录 `<run_dir>/.amark-run-meta.json` 存在，仅将本次 `<run_dir>`（若父级 `.amark-translate-runs/` 已空可一并移入回收站；macOS 使用 `/usr/bin/trash "<run_dir>"`，Windows 使用 PowerShell 回收站或安全清理该单次运行目录）清理干净——**严禁触碰任何外部 `{basename}-translate/` 目录、源文档或已交付的新文档**。最后在对话中用 2–3 句话简明汇报精翻风格、术语/难点处理摘要及落盘路径链接。

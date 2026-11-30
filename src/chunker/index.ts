@@ -63,12 +63,13 @@ export function countTranslationUnits(text: string): number {
 
 export function extractFrontmatter(content: string): { frontmatter: string; body: string } {
   const lines = content.split('\n');
-  if (lines[0] !== '---') {
+  if (lines[0].trimEnd() !== '---') {
     return { frontmatter: '', body: content };
   }
 
   for (let index = 1; index < lines.length; index += 1) {
-    if (lines[index] === '---' || lines[index] === '...') {
+    const trimmedEnd = lines[index].trimEnd();
+    if (trimmedEnd === '---' || trimmedEnd === '...') {
       return {
         frontmatter: lines.slice(0, index + 1).join('\n'),
         body: lines.slice(index + 1).join('\n').replace(/^\n+/, ''),
@@ -175,10 +176,30 @@ function splitOversizedBlock(block: MarkdownBlock, maxWordsPerChunk: number): Ma
   const splitBlocks: MarkdownBlock[] = [];
   let buffer: string[] = [];
   let bufferWords = 0;
+  let activeFence: { char: '`' | '~'; len: number } | null = null;
 
   for (const line of lines) {
+    const strippedContainerPrefix = line.replace(/^(?:[ \t]*>[ \t]?)+/, '');
+    const fenceMatch = /^[ \t]*(`{3,}|~{3,})/.exec(strippedContainerPrefix);
+    const wasInsideFence = activeFence !== null;
+
+    if (fenceMatch) {
+      const marker = fenceMatch[1];
+      const char = marker[0] as '`' | '~';
+      if (!activeFence) {
+        activeFence = { char, len: marker.length };
+      } else if (
+        activeFence.char === char &&
+        marker.length >= activeFence.len &&
+        /^[ \t]*(?:`{3,}|~{3,})[ \t]*$/.test(strippedContainerPrefix)
+      ) {
+        activeFence = null;
+      }
+    }
+
     const lineWords = countTranslationUnits(line);
-    if (bufferWords + lineWords > maxWordsPerChunk && buffer.length > 0) {
+    // Never split across lines inside an open nested code fence (`P2-8`)!
+    if (!wasInsideFence && bufferWords + lineWords > maxWordsPerChunk && buffer.length > 0) {
       splitBlocks.push(makeBlock(block.kind, buffer.join('\n')));
       buffer = [line];
       bufferWords = lineWords;
@@ -263,7 +284,8 @@ export function chunkMarkdownFile(
     ? path.resolve(outputDir)
     : path.join(
         path.dirname(resolvedSource),
-        `${path.basename(resolvedSource, path.extname(resolvedSource))}-translate`
+        '.amark-translate-runs',
+        path.basename(resolvedSource, path.extname(resolvedSource))
       );
   const chunksDir = path.join(baseDir, 'chunks');
   fs.mkdirSync(chunksDir, { recursive: true });
@@ -363,7 +385,7 @@ const isDirectCli =
   typeof process !== 'undefined' &&
   Array.isArray(process.argv) &&
   Boolean(process.argv[1]) &&
-  /(?:^|[\\/])chunk\.(mjs|js|ts)$/i.test(process.argv[1]);
+  /(?:^|[\\/])chunk(?:\.(?:mjs|js|ts))?$/i.test(process.argv[1]);
 
 if (isDirectCli) {
   process.exit(runChunkCli(process.argv.slice(2)));

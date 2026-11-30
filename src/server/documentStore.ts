@@ -906,6 +906,92 @@ export class DocumentStore {
     return sel;
   }
 
+  private sanitizePendingDirective(
+    raw: PendingHookDirective | null | undefined,
+    sessionId: string,
+    revision: string
+  ): PendingHookDirective | null {
+    if (!raw || typeof raw !== 'object') return null;
+    const id = typeof raw.id === 'string' ? raw.id.trim().slice(0, 128) : '';
+    if (!id || !/^[A-Za-z0-9._-]+$/.test(id)) return null;
+    if (
+      raw.kind !== 'quick_translate' &&
+      raw.kind !== 'refined_selection' &&
+      raw.kind !== 'refined_document'
+    ) {
+      return null;
+    }
+    const uiLocale =
+      raw.uiLocale === 'en' || raw.uiLocale === 'ja' || raw.uiLocale === 'ko'
+        ? raw.uiLocale
+        : 'zh-CN';
+    const targetLang =
+      raw.targetLang === 'en' || raw.targetLang === 'ja' || raw.targetLang === 'ko'
+        ? raw.targetLang
+        : 'zh-CN';
+    const validStyles = new Set([
+      'storytelling',
+      'elegant',
+      'formal',
+      'technical',
+      'academic',
+      'business',
+      'conversational',
+      'humorous',
+      'literal',
+    ]);
+    const styleId =
+      typeof raw.styleId === 'string' && validStyles.has(raw.styleId) ? raw.styleId : undefined;
+    const deliveryChoice =
+      raw.deliveryChoice === 'overwrite' || raw.deliveryChoice === 'new_file'
+        ? raw.deliveryChoice
+        : undefined;
+    const customGlossary =
+      typeof raw.customGlossary === 'string' && raw.customGlossary.trim()
+        ? raw.customGlossary.trim().slice(0, 8000)
+        : undefined;
+
+    return {
+      id,
+      kind: raw.kind,
+      targetSessionId: sessionId,
+      baseRevision: revision,
+      uiLocale,
+      targetLang,
+      ...(styleId ? { styleId } : {}),
+      ...(deliveryChoice ? { deliveryChoice } : {}),
+      ...(customGlossary ? { customGlossary } : {}),
+      createdAt:
+        typeof raw.createdAt === 'string' && !Number.isNaN(Date.parse(raw.createdAt))
+          ? raw.createdAt
+          : new Date().toISOString(),
+    };
+  }
+
+  private writeClaimableDirectiveFile(
+    session: SessionView,
+    doc: InternalDoc | null,
+    directive: PendingHookDirective
+  ): void {
+    if (!/^[A-Za-z0-9._-]{1,128}$/.test(session.sessionId)) return;
+    try {
+      const payload = {
+        directive,
+        sessionId: session.sessionId,
+        workspaceRoot: session.workspaceRoot,
+        filePath: doc?.filePath ?? null,
+        title: doc?.title ?? path.basename(session.workspaceRoot),
+        revision: doc ? `rev-${doc.revisionNum}` : 'rev-0',
+      };
+      atomicWriteFileSync(
+        path.join(this.focusDir, `directive_${session.sessionId}.json`),
+        JSON.stringify(payload, null, 2)
+      );
+    } catch {
+      // ignore
+    }
+  }
+
   private writeSessionFocusFile(session: SessionView, doc: InternalDoc | null): void {
     try {
       const now = new Date().toISOString();
@@ -923,7 +1009,6 @@ export class DocumentStore {
         selectionUpdatedAt: session.selectionUpdatedAt ?? now,
         pinnedQuotes: session.pinnedQuotes ?? [],
         nativeContextActive: Boolean(session.nativeContextActive),
-        ...(session.pendingDirective ? { pendingDirective: session.pendingDirective } : {}),
         updatedAt: now,
       };
       atomicWriteFileSync(
@@ -1865,9 +1950,6 @@ export class DocumentStore {
     if (params.nativeContextActive !== undefined) {
       session.nativeContextActive = params.nativeContextActive;
     }
-    if (params.pendingDirective !== undefined) {
-      session.pendingDirective = params.pendingDirective;
-    }
     if (params.forceSelectionInject) {
       this.resetInjectedSelectionTrack(session.sessionId);
     }
@@ -1886,6 +1968,18 @@ export class DocumentStore {
     const incomingLf = params.content.replace(/\r\n/g, '\n');
     const currentLf = doc.content.replace(/\r\n/g, '\n');
     const currentRev = `rev-${doc.revisionNum}`;
+
+    const emitDirectiveIfPresent = (activeRev: string) => {
+      if (!params.pendingDirective) return;
+      const sanitized = this.sanitizePendingDirective(
+        params.pendingDirective,
+        session.sessionId,
+        activeRev
+      );
+      if (sanitized) {
+        this.writeClaimableDirectiveFile(session, doc, sanitized);
+      }
+    };
 
     if (params.expectedRevision && params.expectedRevision !== currentRev) {
       if (incomingLf !== currentLf) {
@@ -1907,6 +2001,7 @@ export class DocumentStore {
               doc.selection = params.selection;
             }
             this.writeSessionFocusFile(session, doc);
+            emitDirectiveIfPresent(`rev-${doc.revisionNum}`);
             if (doc.dirty && !doc.diskConflict) {
               this.scheduleAutoSave(doc);
             }
@@ -1926,6 +2021,7 @@ export class DocumentStore {
           doc.selection = params.selection;
           this.writeSessionFocusFile(session, doc);
         }
+        emitDirectiveIfPresent(currentRev);
         return {
           accepted: false,
           conflict: true,
@@ -1954,6 +2050,7 @@ export class DocumentStore {
     }
 
     this.writeSessionFocusFile(session, doc);
+    emitDirectiveIfPresent(`rev-${doc.revisionNum}`);
 
     if (params.pendingDirective?.kind === 'refined_document' && doc.dirty && !doc.diskConflict) {
       this.flushAllDirtyToDisk();
@@ -2131,6 +2228,11 @@ export class DocumentStore {
       return this.toSnapshot(session, doc);
     }
 
+    const sanitizedDirective = this.sanitizePendingDirective(
+      params.pendingDirective,
+      session.sessionId,
+      `rev-${doc.revisionNum}`
+    );
     const handoff: GlobalChatHandoff = {
       id: `handoff_${Date.now().toString(36)}`,
       filePath: doc.filePath.startsWith('antigravity-file://') ? null : doc.filePath,
@@ -2141,7 +2243,7 @@ export class DocumentStore {
       fromLine: params.selection.fromLine,
       toLine: params.selection.toLine,
       promptPrefix: params.promptPrefix.trim(),
-      ...(params.pendingDirective ? { pendingDirective: params.pendingDirective } : {}),
+      ...(sanitizedDirective ? { pendingDirective: sanitizedDirective } : {}),
       createdAt: new Date().toISOString(),
     };
     this.pendingGlobalHandoff = handoff;
@@ -2559,8 +2661,15 @@ export class DocumentStore {
     workspaceRoot: string;
     artifactDir: string | null;
   } {
-    const session = this.ensureSession(params.sessionId);
-    const artifactDir = this.resolveSessionArtifactDir(session.sessionId);
+    // Strictly read-only lookup (`P2-5`): NEVER create unbounded sessions on arbitrary HTTP queries!
+    const rawSid = typeof params.sessionId === 'string' ? params.sessionId.trim() : '';
+    const validSid = /^[A-Za-z0-9._-]{1,128}$/.test(rawSid) ? rawSid : '';
+    const session =
+      (validSid ? this.sessions.get(validSid) : undefined) ??
+      this.sessions.get(this.lastSessionId) ??
+      this.sessions.get(DEFAULT_SESSION_ID) ??
+      null;
+    const artifactDir = validSid ? this.resolveSessionArtifactDir(validSid) : null;
 
     let doc: InternalDoc | null = null;
     if (params.docId && this.docs.has(params.docId)) {
@@ -2577,7 +2686,7 @@ export class DocumentStore {
         }
       }
     }
-    if (!doc && session.activeDocId) {
+    if (!doc && session?.activeDocId) {
       doc = this.docs.get(session.activeDocId) ?? null;
     }
 
@@ -2586,7 +2695,7 @@ export class DocumentStore {
 
     return {
       docFilePath,
-      workspaceRoot: session.workspaceRoot,
+      workspaceRoot: session?.workspaceRoot ?? this.explicitWorkspaceDir ?? '',
       artifactDir,
     };
   }
