@@ -3,6 +3,7 @@ import type {
   AmarkSettings,
   BootConfig,
   DocumentSnapshot,
+  PendingHookDirective,
   SelectionInfo,
   TransportKind,
   WsClientMessage,
@@ -57,6 +58,7 @@ export class AdaptiveEditorTransport {
     selection?: SelectionInfo | null;
     nativeContextActive?: boolean;
     forceSelectionInject?: boolean;
+    pendingDirective?: PendingHookDirective | null;
   } | null = null;
   private syncDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -354,15 +356,21 @@ export class AdaptiveEditorTransport {
     selection?: SelectionInfo | null;
     nativeContextActive?: boolean;
     forceSelectionInject?: boolean;
+    pendingDirective?: PendingHookDirective | null;
   }): void {
     if (!params.docId) return;
     const latestRev = this.lastKnownRevisions.get(params.docId) ?? params.expectedRevision;
     const preserveForce = Boolean(
       params.forceSelectionInject || this.pendingSyncArgs?.forceSelectionInject
     );
+    const preserveDirective =
+      params.pendingDirective !== undefined
+        ? params.pendingDirective
+        : this.pendingSyncArgs?.pendingDirective;
     this.pendingSyncArgs = {
       ...params,
       forceSelectionInject: preserveForce || undefined,
+      ...(preserveDirective !== undefined ? { pendingDirective: preserveDirective } : {}),
       expectedRevision: latestRev,
       sessionId: this.sessionId,
     };
@@ -409,6 +417,7 @@ export class AdaptiveEditorTransport {
           selection: payload.selection,
           nativeContextActive: payload.nativeContextActive,
           forceSelectionInject: payload.forceSelectionInject,
+          pendingDirective: payload.pendingDirective,
         });
         if (!sent) {
           clearTimeout(ackTimer);
@@ -662,7 +671,11 @@ export class AdaptiveEditorTransport {
     if (snap && snap.workspace) this.deliverSnapshot(snap as unknown as DocumentSnapshot);
   }
 
-  async queueGlobalHandoff(promptPrefix: string, selection: SelectionInfo): Promise<void> {
+  async queueGlobalHandoff(
+    promptPrefix: string,
+    selection: SelectionInfo,
+    pendingDirective?: PendingHookDirective | null
+  ): Promise<void> {
     await this.flushPendingSync();
     if (
       this.sendWs({
@@ -670,13 +683,19 @@ export class AdaptiveEditorTransport {
         sessionId: this.sessionId,
         promptPrefix,
         selection,
+        ...(pendingDirective ? { pendingDirective } : {}),
       })
     ) {
       return;
     }
     const snap = await this.callAppTool<DocumentSnapshot & Record<string, unknown>>(
       'amark_app_handoff',
-      { action: 'queue', promptPrefix, selection }
+      {
+        action: 'queue',
+        promptPrefix,
+        selection,
+        ...(pendingDirective ? { pendingDirective } : {}),
+      }
     );
     if (snap && snap.workspace) this.deliverSnapshot(snap as unknown as DocumentSnapshot);
   }

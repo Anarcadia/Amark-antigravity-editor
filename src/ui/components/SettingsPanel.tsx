@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
+  BookOpenCheck,
   Check,
   Download,
   FileCode2,
@@ -69,6 +70,11 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   const [expandDraft, setExpandDraft] = useState<string>(
     cleanSavedExpand || m.floatingAi.expandDefaultPrompt
   );
+  const [glossaryDraft, setGlossaryDraft] = useState<string>(settings.translateGlossary ?? '');
+
+  useEffect(() => {
+    setGlossaryDraft(settings.translateGlossary ?? '');
+  }, [settings.translateGlossary]);
 
   useEffect(() => {
     setDeAiDraft(cleanSavedDeAi || m.floatingAi.deAiDefaultPrompt);
@@ -562,6 +568,58 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               </span>
             </div>
             <div className="vmark-readonly-prompt-body">{activeReformatItem.prompt}</div>
+          </div>
+        </section>
+
+        {/* 2.6. Optional Custom Terminology Glossary for Refined Translate */}
+        <section className="vmark-settings-card">
+          <div className="vmark-settings-card-head">
+            <div className="vmark-settings-card-title">
+              <BookOpenCheck size={14} />
+              <span>{s.glossaryCardTitle}</span>
+            </div>
+            <span className="vmark-settings-tag is-green">{s.glossaryCardTag}</span>
+          </div>
+          <p className="vmark-settings-desc">{s.glossaryCardDesc}</p>
+
+          <div className="vmark-preset-editor">
+            <textarea
+              className="vmark-preset-textarea"
+              rows={3}
+              placeholder={s.glossaryPlaceholder}
+              value={glossaryDraft}
+              onChange={(e) => setGlossaryDraft(e.target.value)}
+              onBlur={() => {
+                const next = glossaryDraft.trim();
+                if (next !== (settings.translateGlossary ?? '')) {
+                  onUpdateSettings({ translateGlossary: next });
+                }
+              }}
+            />
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6, marginTop: 6 }}>
+              {Boolean((settings.translateGlossary ?? '').trim() || glossaryDraft.trim()) && (
+                <button
+                  type="button"
+                  className="vmark-btn"
+                  onClick={() => {
+                    setGlossaryDraft('');
+                    onUpdateSettings({ translateGlossary: '' });
+                  }}
+                >
+                  <RotateCcw size={11} />
+                  <span>{s.glossaryClearBtn}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className="vmark-btn vmark-btn-primary"
+                disabled={glossaryDraft.trim() === (settings.translateGlossary ?? '').trim()}
+                onClick={() => onUpdateSettings({ translateGlossary: glossaryDraft.trim() })}
+              >
+                <Check size={11} />
+                <span>{s.glossarySaveBtn}</span>
+              </button>
+            </div>
           </div>
         </section>
 

@@ -60,6 +60,9 @@ export const EN_MESSAGES: AmarkMessages = {
     rollbackReadyTitle: 'Restore document to its exact state before the last typography pass',
     rollbackDisabledTitle:
       'Available immediately after Format Typography before any further text edits',
+    refinedTranslateMenu: 'Refined Translate',
+    refinedTranslateTitle:
+      'Translate the full document via built-in refined workflow (choose target language & style)',
     saveAsCopyMenu: 'Save a Copy…',
     backAndOpenMenu: 'Browse Workspace / Open File',
     copyInputPlaceholder: 'Copy filename (same folder) or full absolute path...',
@@ -108,6 +111,27 @@ export const EN_MESSAGES: AmarkMessages = {
     askBtn: 'Ask AI',
     askTitle: 'Ask the Agent or give custom rewrite instructions for this selection',
     askPlaceholder: 'Type instructions & press Enter…',
+    quickTranslateBtn: 'Quick Translate',
+    quickTranslateTitle:
+      'Quickly translate selection into your current UI language ({lang}) and replace in place',
+    refinedTranslateBtn: 'Refined',
+    refinedTranslateTitle: 'Run refined translation on selection with target language & style preset',
+  },
+  translate: {
+    level2LangHeading: 'Translate Into',
+    level3StyleHeading: 'Chinese Refined Style',
+    backToMenu: 'Back',
+    comingSoonBadge: 'Soon',
+    comingSoonTip: 'Refined style presets for this target language are coming in a future update',
+    scopeDocumentBadge: 'Full Document',
+    scopeSelectionBadge: 'Selection',
+    confirmModalTitle: 'This translation will overwrite the original document in place. Proceed?',
+    confirmModalMeta: '{scope} · Target: {lang} · Style: {style}',
+    confirmModalSubOverwrite:
+      'Choose "Yes" to overwrite in place (with 1-click Undo), or "Create New Document" to save a sibling Markdown file named with the translated title.',
+    confirmYesBtn: 'Yes',
+    confirmNewDocBtn: 'Create New Document',
+    confirmNoBtn: 'No',
   },
   review: {
     bannerTitle: '🤖 AI Edit Review: {summary} (Base {revision})',
@@ -313,5 +337,13 @@ export const EN_MESSAGES: AmarkMessages = {
       'Flushes unsaved drafts & guards active conflicts before lock-free in-place update (with 1-click rollback)',
     upgradingBtn: 'Updating…',
     upgradeNowBtn: 'One-Click Hot Update',
+    // Translation glossary section
+    glossaryCardTitle: 'Refined Translation Glossary (Optional)',
+    glossaryCardTag: 'Auto-Merged',
+    glossaryCardDesc:
+      'One term pair per line (e.g. Vibe Coding -> 凭感觉编程). Automatically merged with highest priority during Refined Translate.',
+    glossaryPlaceholder: 'Example:\nContext Engineering -> 上下文工程\nMoat -> 护城河',
+    glossarySaveBtn: 'Save Glossary',
+    glossaryClearBtn: 'Clear',
   },
 };

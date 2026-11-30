@@ -34,7 +34,35 @@ export type TypographyTemplateId =
 
 export type ReformatPresetId = 'unicode-plain' | 'markdown-repair' | 'obsidian-syntax';
 
-export type QuickAiActionKind = 'de_ai' | 'expand' | 'reformat' | 'ask';
+export type QuickAiActionKind = 'de_ai' | 'expand' | 'reformat' | 'quick_translate' | 'ask';
+
+export type TranslateTargetLang = 'zh-CN' | 'en' | 'ja' | 'ko';
+
+export type RefinedStyleId =
+  | 'storytelling'
+  | 'elegant'
+  | 'formal'
+  | 'technical'
+  | 'academic'
+  | 'business'
+  | 'conversational'
+  | 'humorous'
+  | 'literal';
+
+export type RefinedDeliveryChoice = 'overwrite' | 'new_file';
+
+export type RefinedScope = 'selection' | 'document';
+
+export interface PendingHookDirective {
+  id: string;
+  kind: 'quick_translate' | 'refined_selection' | 'refined_document';
+  uiLocale: LocaleId;
+  targetLang: TranslateTargetLang;
+  styleId?: RefinedStyleId;
+  deliveryChoice?: RefinedDeliveryChoice;
+  customGlossary?: string;
+  createdAt: string;
+}
 
 export interface AmarkSettings {
   locale: LocaleId;
@@ -50,6 +78,8 @@ export interface AmarkSettings {
   expandPrompt?: string;
   /** Selected immutable built-in preset for the "转排版 (Reformat)" floating action */
   reformatPresetId?: ReformatPresetId;
+  /** Optional custom terminology glossary (one per line: Source -> Target) for Refined Translate */
+  translateGlossary?: string;
 }
 
 export const DEFAULT_AMARK_SETTINGS: AmarkSettings = {
@@ -63,6 +93,7 @@ export const DEFAULT_AMARK_SETTINGS: AmarkSettings = {
   deAiPrompt: '',
   expandPrompt: '',
   reformatPresetId: 'unicode-plain',
+  translateGlossary: '',
 };
 
 export interface ReviewProposal {
@@ -139,6 +170,7 @@ export interface GlobalChatHandoff {
   fromLine: number;
   toLine: number;
   promptPrefix: string;
+  pendingDirective?: PendingHookDirective | null;
   createdAt: string;
 }
 
@@ -196,6 +228,7 @@ export type WsClientMessage =
       selection?: SelectionInfo | null;
       nativeContextActive?: boolean;
       forceSelectionInject?: boolean;
+      pendingDirective?: PendingHookDirective | null;
     }
   | {
       type: 'pin_add';
@@ -229,6 +262,7 @@ export type WsClientMessage =
       sessionId?: string;
       promptPrefix: string;
       selection: SelectionInfo;
+      pendingDirective?: PendingHookDirective | null;
     }
   | {
       type: 'clear_global_handoff';

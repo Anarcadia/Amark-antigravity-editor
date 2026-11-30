@@ -6,7 +6,12 @@ import { searchKeymap, highlightSelectionMatches } from '@codemirror/search';
 import { markdown } from '@codemirror/lang-markdown';
 import { languages } from '@codemirror/language-data';
 import { syntaxHighlighting, defaultHighlightStyle } from '@codemirror/language';
-import type { QuickAiActionKind, SelectionInfo } from '../../shared/protocol.js';
+import type {
+  QuickAiActionKind,
+  RefinedStyleId,
+  SelectionInfo,
+  TranslateTargetLang,
+} from '../../shared/protocol.js';
 import { SelectionBubbleBar } from './SelectionBubbleBar.js';
 
 interface SourceCanvasProps {
@@ -20,6 +25,11 @@ interface SourceCanvasProps {
     promptPrefix: string,
     selection: SelectionInfo
   ) => void;
+  onRequestRefinedSelection: (
+    targetLang: TranslateTargetLang,
+    styleId: RefinedStyleId,
+    selection: SelectionInfo
+  ) => void;
 }
 
 export const SourceCanvas: React.FC<SourceCanvasProps> = ({
@@ -29,6 +39,7 @@ export const SourceCanvas: React.FC<SourceCanvasProps> = ({
   onSelectionChange,
   onPinSelection,
   onQuickAiAction,
+  onRequestRefinedSelection,
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
@@ -203,6 +214,7 @@ export const SourceCanvas: React.FC<SourceCanvasProps> = ({
             setJustPinned(true);
           }}
           onAiAction={onQuickAiAction}
+          onRequestRefinedSelection={onRequestRefinedSelection}
         />
       )}
     </div>

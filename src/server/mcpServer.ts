@@ -5,7 +5,12 @@ import { RootsListChangedNotificationSchema } from '@modelcontextprotocol/sdk/ty
 import { z } from 'zod';
 import type { DocumentStore } from './documentStore.js';
 import type { WsBridgeServer } from './wsBridge.js';
-import type { BootConfig, DocumentSnapshot, SelectionInfo } from '../shared/protocol.js';
+import type {
+  BootConfig,
+  DocumentSnapshot,
+  PendingHookDirective,
+  SelectionInfo,
+} from '../shared/protocol.js';
 import { AMARK_VERSION } from '../shared/version.js';
 
 export const APP_URI = 'ui://amark/app.html';
@@ -27,6 +32,32 @@ const SELECTION_SCHEMA = z
     fromLine: z.number(),
     toLine: z.number(),
     mode: z.enum(['wysiwyg', 'source']),
+  })
+  .nullable()
+  .optional();
+
+const PENDING_DIRECTIVE_SCHEMA = z
+  .object({
+    id: z.string().max(128),
+    kind: z.enum(['quick_translate', 'refined_selection', 'refined_document']),
+    uiLocale: z.enum(['zh-CN', 'en', 'ja', 'ko']),
+    targetLang: z.enum(['zh-CN', 'en', 'ja', 'ko']),
+    styleId: z
+      .enum([
+        'storytelling',
+        'elegant',
+        'formal',
+        'technical',
+        'academic',
+        'business',
+        'conversational',
+        'humorous',
+        'literal',
+      ])
+      .optional(),
+    deliveryChoice: z.enum(['overwrite', 'new_file']).optional(),
+    customGlossary: z.string().max(8000).optional(),
+    createdAt: z.string().max(64),
   })
   .nullable()
   .optional();
@@ -432,6 +463,7 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
         selection: SELECTION_SCHEMA,
         nativeContextActive: z.boolean().optional(),
         forceSelectionInject: z.boolean().optional(),
+        pendingDirective: PENDING_DIRECTIVE_SCHEMA,
       },
       _meta: APP_ONLY_META,
     },
@@ -446,6 +478,7 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
         selection: args.selection as SelectionInfo | null | undefined,
         nativeContextActive: args.nativeContextActive,
         forceSelectionInject: args.forceSelectionInject,
+        pendingDirective: args.pendingDirective as PendingHookDirective | null | undefined,
       });
       return {
         content: [{ type: 'text', text: res.snapshot.revision }],
@@ -681,6 +714,7 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
         reformatPresetId: z
           .enum(['unicode-plain', 'markdown-repair', 'obsidian-syntax'])
           .optional(),
+        translateGlossary: z.string().max(8000).optional(),
       },
       _meta: APP_ONLY_META,
     },
@@ -697,6 +731,7 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
       if (args.deAiPrompt !== undefined) patch.deAiPrompt = args.deAiPrompt;
       if (args.expandPrompt !== undefined) patch.expandPrompt = args.expandPrompt;
       if (args.reformatPresetId !== undefined) patch.reformatPresetId = args.reformatPresetId;
+      if (args.translateGlossary !== undefined) patch.translateGlossary = args.translateGlossary;
       const snapshot = store.updateSettings(patch, sid);
       return {
         content: [{ type: 'text', text: 'settings:updated' }],
@@ -743,6 +778,7 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
         action: z.enum(['queue', 'clear']),
         promptPrefix: z.string().optional(),
         selection: SELECTION_SCHEMA,
+        pendingDirective: PENDING_DIRECTIVE_SCHEMA,
       },
       _meta: APP_ONLY_META,
     },
@@ -754,6 +790,7 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
               sessionId: sid,
               promptPrefix: args.promptPrefix,
               selection: args.selection as SelectionInfo,
+              pendingDirective: args.pendingDirective as PendingHookDirective | null | undefined,
             })
           : store.clearGlobalHandoff(sid);
       return {

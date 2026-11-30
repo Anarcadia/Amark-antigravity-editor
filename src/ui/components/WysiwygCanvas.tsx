@@ -12,7 +12,12 @@ import {
   htmlToMarkdownBody,
   markdownBodyToHtml,
 } from '../../shared/markdownCodec.js';
-import type { QuickAiActionKind, SelectionInfo } from '../../shared/protocol.js';
+import type {
+  QuickAiActionKind,
+  RefinedStyleId,
+  SelectionInfo,
+  TranslateTargetLang,
+} from '../../shared/protocol.js';
 import { SelectionBubbleBar } from './SelectionBubbleBar.js';
 
 interface WysiwygCanvasProps {
@@ -28,6 +33,11 @@ interface WysiwygCanvasProps {
     promptPrefix: string,
     selection: SelectionInfo
   ) => void;
+  onRequestRefinedSelection: (
+    targetLang: TranslateTargetLang,
+    styleId: RefinedStyleId,
+    selection: SelectionInfo
+  ) => void;
 }
 
 export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
@@ -39,6 +49,7 @@ export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
   onSelectionChange,
   onPinSelection,
   onQuickAiAction,
+  onRequestRefinedSelection,
 }) => {
   const isApplyingExternal = useRef(false);
   const isComposingRef = useRef(false);
@@ -220,6 +231,7 @@ export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
             setJustPinned(true);
           }}
           onAiAction={onQuickAiAction}
+          onRequestRefinedSelection={onRequestRefinedSelection}
         />
       )}
     </div>

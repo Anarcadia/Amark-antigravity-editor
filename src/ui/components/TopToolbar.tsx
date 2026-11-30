@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  BookOpenCheck,
+  ChevronRight,
   CopyPlus,
   FileText,
   FolderOpen,
@@ -8,9 +10,16 @@ import {
   RotateCcw,
   Sparkles,
 } from 'lucide-react';
-import type { DirectoryEntry, EditorMode, TransportKind } from '../../shared/protocol.js';
+import type {
+  DirectoryEntry,
+  EditorMode,
+  RefinedStyleId,
+  TranslateTargetLang,
+  TransportKind,
+} from '../../shared/protocol.js';
 import { getShortcutLabels } from '../../shared/displayPaths.js';
 import { HeaderRightCluster } from './HeaderRightCluster.js';
+import { RefinedTranslateCascader } from './RefinedTranslateCascader.js';
 import { useI18n } from '../i18n.js';
 
 interface TopToolbarProps {
@@ -32,6 +41,7 @@ interface TopToolbarProps {
   onModeChange: (mode: EditorMode) => void;
   onOptimizeCjk: () => void;
   onRollbackCjk: () => void;
+  onRequestRefinedDocument: (targetLang: TranslateTargetLang, styleId: RefinedStyleId) => void;
   onBackToWorkspace: () => void;
   onOpenFile?: (filePath: string) => void;
   onSaveCopy: (targetPath: string) => void;
@@ -56,18 +66,23 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   onModeChange,
   onOptimizeCjk,
   onRollbackCjk,
+  onRequestRefinedDocument,
   onBackToWorkspace,
   onOpenFile,
   onSaveCopy,
 }) => {
   const { m, fmt } = useI18n();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [menuStage, setMenuStage] = useState<'root' | 'refined'>('root');
   const [copyBarOpen, setCopyBarOpen] = useState(false);
   const [copyInput, setCopyInput] = useState('');
   const menuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (!menuOpen) return;
+    if (!menuOpen) {
+      setMenuStage('root');
+      return;
+    }
     const onDocClick = (e: MouseEvent) => {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
         setMenuOpen(false);
@@ -175,85 +190,112 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
 
             {menuOpen && (
               <div className="vmark-dropdown">
-                <button
-                  type="button"
-                  className="vmark-dropdown-item"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onOptimizeCjk();
-                  }}
-                >
-                  <Sparkles size={13} />
-                  <span>{m.toolbar.optimizeTypography}</span>
-                  <span className="vmark-dropdown-kbd">{getShortcutLabels().cjkFormat}</span>
-                </button>
-                <button
-                  type="button"
-                  className="vmark-dropdown-item"
-                  disabled={!canRollbackCjk}
-                  title={
-                    canRollbackCjk
-                      ? m.toolbar.rollbackReadyTitle
-                      : m.toolbar.rollbackDisabledTitle
-                  }
-                  onClick={() => {
-                    if (!canRollbackCjk) return;
-                    setMenuOpen(false);
-                    onRollbackCjk();
-                  }}
-                >
-                  <RotateCcw size={13} />
-                  <span>{m.toolbar.rollbackTypography}</span>
-                </button>
-                <div className="vmark-dropdown-sep" />
-                <button type="button" className="vmark-dropdown-item" onClick={handleOpenSaveCopy}>
-                  <CopyPlus size={13} />
-                  <span>{m.toolbar.saveAsCopyMenu}</span>
-                </button>
-                <button
-                  type="button"
-                  className="vmark-dropdown-item"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onBackToWorkspace();
-                  }}
-                >
-                  <FolderOpen size={13} />
-                  <span>{m.toolbar.backAndOpenMenu}</span>
-                </button>
-                {onOpenFile && sessionArtifacts.length > 0 && (
+                {menuStage === 'refined' ? (
+                  <RefinedTranslateCascader
+                    onBack={() => setMenuStage('root')}
+                    onSelectPreset={(targetLang, styleId) => {
+                      setMenuOpen(false);
+                      setMenuStage('root');
+                      onRequestRefinedDocument(targetLang, styleId);
+                    }}
+                  />
+                ) : (
                   <>
+                    <button
+                      type="button"
+                      className="vmark-dropdown-item"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onOptimizeCjk();
+                      }}
+                    >
+                      <Sparkles size={13} />
+                      <span>{m.toolbar.optimizeTypography}</span>
+                      <span className="vmark-dropdown-kbd">{getShortcutLabels().cjkFormat}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="vmark-dropdown-item"
+                      disabled={!canRollbackCjk}
+                      title={
+                        canRollbackCjk
+                          ? m.toolbar.rollbackReadyTitle
+                          : m.toolbar.rollbackDisabledTitle
+                      }
+                      onClick={() => {
+                        if (!canRollbackCjk) return;
+                        setMenuOpen(false);
+                        onRollbackCjk();
+                      }}
+                    >
+                      <RotateCcw size={13} />
+                      <span>{m.toolbar.rollbackTypography}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="vmark-dropdown-item"
+                      title={m.toolbar.refinedTranslateTitle}
+                      onClick={() => setMenuStage('refined')}
+                    >
+                      <BookOpenCheck size={13} />
+                      <span>{m.toolbar.refinedTranslateMenu}</span>
+                      <ChevronRight size={13} style={{ marginLeft: 'auto', opacity: 0.65 }} />
+                    </button>
                     <div className="vmark-dropdown-sep" />
-                    <div className="vmark-dropdown-meta">{m.home.sessionArtifactsHeading}</div>
-                    {sessionArtifacts.slice(0, 6).map((art) => (
-                      <button
-                        key={art.path}
-                        type="button"
-                        className="vmark-dropdown-item"
-                        title={fmt(m.home.sessionArtifactTip, { path: art.path })}
-                        onClick={() => {
-                          setMenuOpen(false);
-                          onOpenFile(art.path);
-                        }}
-                      >
-                        <Sparkles size={12} />
-                        <span
-                          style={{
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap',
-                          }}
-                        >
-                          {art.name}
-                        </span>
-                      </button>
-                    ))}
+                    <button
+                      type="button"
+                      className="vmark-dropdown-item"
+                      onClick={handleOpenSaveCopy}
+                    >
+                      <CopyPlus size={13} />
+                      <span>{m.toolbar.saveAsCopyMenu}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="vmark-dropdown-item"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onBackToWorkspace();
+                      }}
+                    >
+                      <FolderOpen size={13} />
+                      <span>{m.toolbar.backAndOpenMenu}</span>
+                    </button>
+                    {onOpenFile && sessionArtifacts.length > 0 && (
+                      <>
+                        <div className="vmark-dropdown-sep" />
+                        <div className="vmark-dropdown-meta">{m.home.sessionArtifactsHeading}</div>
+                        {sessionArtifacts.slice(0, 6).map((art) => (
+                          <button
+                            key={art.path}
+                            type="button"
+                            className="vmark-dropdown-item"
+                            title={fmt(m.home.sessionArtifactTip, { path: art.path })}
+                            onClick={() => {
+                              setMenuOpen(false);
+                              onOpenFile(art.path);
+                            }}
+                          >
+                            <Sparkles size={12} />
+                            <span
+                              style={{
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                              }}
+                            >
+                              {art.name}
+                            </span>
+                          </button>
+                        ))}
+                      </>
+                    )}
+                    <div className="vmark-dropdown-sep" />
+                    <div className="vmark-dropdown-meta">
+                      {statusLabel} · {revision}
+                    </div>
                   </>
                 )}
-                <div className="vmark-dropdown-sep" />
-                <div className="vmark-dropdown-meta">
-                  {statusLabel} · {revision}
-                </div>
               </div>
             )}
           </div>

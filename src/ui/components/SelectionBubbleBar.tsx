@@ -1,6 +1,23 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { LayoutList, MessageSquarePlus, Pin, Send, Sparkles, Wand2 } from 'lucide-react';
-import type { QuickAiActionKind, SelectionInfo } from '../../shared/protocol.js';
+import {
+  BookOpenCheck,
+  ChevronDown,
+  Languages,
+  LayoutList,
+  MessageSquarePlus,
+  Pin,
+  Send,
+  Sparkles,
+  Wand2,
+} from 'lucide-react';
+import type {
+  QuickAiActionKind,
+  RefinedStyleId,
+  SelectionInfo,
+  TranslateTargetLang,
+} from '../../shared/protocol.js';
+import { getUiLanguageDisplayName } from '../../shared/translatePresets.js';
+import { RefinedTranslateCascader } from './RefinedTranslateCascader.js';
 import { useI18n } from '../i18n.js';
 
 interface SelectionBubbleBarProps {
@@ -14,6 +31,11 @@ interface SelectionBubbleBarProps {
     promptPrefix: string,
     selection: SelectionInfo
   ) => void;
+  onRequestRefinedSelection: (
+    targetLang: TranslateTargetLang,
+    styleId: RefinedStyleId,
+    selection: SelectionInfo
+  ) => void;
 }
 
 export const SelectionBubbleBar: React.FC<SelectionBubbleBarProps> = ({
@@ -23,15 +45,18 @@ export const SelectionBubbleBar: React.FC<SelectionBubbleBarProps> = ({
   justPinned,
   onPin,
   onAiAction,
+  onRequestRefinedSelection,
 }) => {
-  const { m, fmt, effectiveDeAiPrompt, effectiveExpandPrompt, effectiveReformatPreset } =
+  const { locale, m, fmt, effectiveDeAiPrompt, effectiveExpandPrompt, effectiveReformatPreset } =
     useI18n();
   const [askOpen, setAskOpen] = useState(false);
+  const [refinedMenuOpen, setRefinedMenuOpen] = useState(false);
   const [askInput, setAskInput] = useState('');
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     setAskOpen(false);
+    setRefinedMenuOpen(false);
     setAskInput('');
   }, [selection.text, selection.fromLine, selection.toLine]);
 
@@ -50,15 +75,27 @@ export const SelectionBubbleBar: React.FC<SelectionBubbleBarProps> = ({
     setAskInput('');
   };
 
-  const bubbleWidth = askOpen ? 310 : 375;
+  const uiTarget = getUiLanguageDisplayName(locale);
+  const bubbleWidth = refinedMenuOpen ? 268 : askOpen ? 310 : 450;
   const safeLeft = Math.max(8, Math.min(left, Math.max(8, window.innerWidth - bubbleWidth)));
+  const safeTop = refinedMenuOpen
+    ? Math.max(8, Math.min(top, Math.max(8, window.innerHeight - 310)))
+    : top;
 
   return (
     <div
-      className="vmark-floating-ai"
-      style={{ top, left: safeLeft, maxWidth: 'calc(100vw - 16px)', flexWrap: 'wrap' }}
+      className={`vmark-floating-ai ${refinedMenuOpen ? 'is-cascader-open' : ''}`}
+      style={{ top: safeTop, left: safeLeft, maxWidth: 'calc(100vw - 16px)', flexWrap: 'wrap' }}
     >
-      {!askOpen ? (
+      {refinedMenuOpen ? (
+        <RefinedTranslateCascader
+          onBack={() => setRefinedMenuOpen(false)}
+          onSelectPreset={(targetLang, styleId) => {
+            setRefinedMenuOpen(false);
+            onRequestRefinedSelection(targetLang, styleId, selection);
+          }}
+        />
+      ) : !askOpen ? (
         <>
           <button
             type="button"
@@ -99,6 +136,27 @@ export const SelectionBubbleBar: React.FC<SelectionBubbleBarProps> = ({
           >
             <LayoutList size={12} />
             <span>{m.floatingAi.reformatBtn}</span>
+          </button>
+          <button
+            type="button"
+            className="vmark-btn"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => onAiAction('quick_translate', '', selection)}
+            title={fmt(m.floatingAi.quickTranslateTitle, { lang: uiTarget.nativeName })}
+          >
+            <Languages size={12} />
+            <span>{m.floatingAi.quickTranslateBtn}</span>
+          </button>
+          <button
+            type="button"
+            className="vmark-btn"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => setRefinedMenuOpen(true)}
+            title={m.floatingAi.refinedTranslateTitle}
+          >
+            <BookOpenCheck size={12} />
+            <span>{m.floatingAi.refinedTranslateBtn}</span>
+            <ChevronDown size={11} style={{ opacity: 0.72, marginLeft: -2 }} />
           </button>
           <button
             type="button"

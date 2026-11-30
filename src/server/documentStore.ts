@@ -30,6 +30,7 @@ import {
   type DocumentSnapshot,
   type GlobalChatHandoff,
   type LastAiEditInfo,
+  type PendingHookDirective,
   type PinnedQuote,
   type PluginUpdateStatus,
   type ReviewProposal,
@@ -82,6 +83,7 @@ interface SessionView {
   pinnedQuotes: PinnedQuote[];
   externalGrantedFiles?: string[];
   nativeContextActive?: boolean;
+  pendingDirective?: PendingHookDirective | null;
 }
 
 interface PersistedState {
@@ -911,6 +913,7 @@ export class DocumentStore {
       const payload = {
         sessionId: session.sessionId,
         locale: this.settings.locale ?? 'zh-CN',
+        workspaceRoot: session.workspaceRoot,
         hasActiveDocument: Boolean(doc),
         docId: doc?.docId ?? '',
         filePath: doc?.filePath ?? null,
@@ -920,6 +923,7 @@ export class DocumentStore {
         selectionUpdatedAt: session.selectionUpdatedAt ?? now,
         pinnedQuotes: session.pinnedQuotes ?? [],
         nativeContextActive: Boolean(session.nativeContextActive),
+        ...(session.pendingDirective ? { pendingDirective: session.pendingDirective } : {}),
         updatedAt: now,
       };
       atomicWriteFileSync(
@@ -1851,6 +1855,7 @@ export class DocumentStore {
     selection?: SelectionInfo | null;
     nativeContextActive?: boolean;
     forceSelectionInject?: boolean;
+    pendingDirective?: PendingHookDirective | null;
   }): {
     accepted: boolean;
     conflict: boolean;
@@ -1859,6 +1864,9 @@ export class DocumentStore {
     const session = this.ensureSession(params.sessionId);
     if (params.nativeContextActive !== undefined) {
       session.nativeContextActive = params.nativeContextActive;
+    }
+    if (params.pendingDirective !== undefined) {
+      session.pendingDirective = params.pendingDirective;
     }
     if (params.forceSelectionInject) {
       this.resetInjectedSelectionTrack(session.sessionId);
@@ -1947,7 +1955,9 @@ export class DocumentStore {
 
     this.writeSessionFocusFile(session, doc);
 
-    if (doc.dirty && !doc.diskConflict) {
+    if (params.pendingDirective?.kind === 'refined_document' && doc.dirty && !doc.diskConflict) {
+      this.flushAllDirtyToDisk();
+    } else if (doc.dirty && !doc.diskConflict) {
       this.scheduleAutoSave(doc);
     }
     this.schedulePersistDoc(doc);
@@ -2082,6 +2092,9 @@ export class DocumentStore {
     ) {
       clean.reformatPresetId = raw.reformatPresetId;
     }
+    if (typeof raw.translateGlossary === 'string') {
+      clean.translateGlossary = raw.translateGlossary.slice(0, 8000);
+    }
     return clean;
   }
 
@@ -2108,11 +2121,13 @@ export class DocumentStore {
     sessionId?: string;
     promptPrefix: string;
     selection: SelectionInfo;
+    pendingDirective?: PendingHookDirective | null;
   }): DocumentSnapshot {
     this.flushAllDirtyToDisk();
     const session = this.ensureSession(params.sessionId);
     const doc = session.activeDocId ? (this.docs.get(session.activeDocId) ?? null) : null;
-    if (!doc || !params.selection.text.trim()) {
+    const isFullDocRefine = params.pendingDirective?.kind === 'refined_document';
+    if (!doc || (!isFullDocRefine && !params.selection.text.trim())) {
       return this.toSnapshot(session, doc);
     }
 
@@ -2126,6 +2141,7 @@ export class DocumentStore {
       fromLine: params.selection.fromLine,
       toLine: params.selection.toLine,
       promptPrefix: params.promptPrefix.trim(),
+      ...(params.pendingDirective ? { pendingDirective: params.pendingDirective } : {}),
       createdAt: new Date().toISOString(),
     };
     this.pendingGlobalHandoff = handoff;

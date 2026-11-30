@@ -8,12 +8,20 @@ import {
   normalizeCanonicalPath,
   toPortableFileUrl,
 } from '../server/fsPlatform.js';
-import type { GlobalChatHandoff, LocaleId, PinnedQuote, SelectionInfo } from '../shared/protocol.js';
+import type {
+  GlobalChatHandoff,
+  LocaleId,
+  PendingHookDirective,
+  PinnedQuote,
+  SelectionInfo,
+} from '../shared/protocol.js';
 import { resolveEffectiveLocale } from '../shared/i18n/index.js';
+import { buildInvisibleDirectiveBlock } from '../shared/translatePresets.js';
 
 interface FocusFilePayload {
   sessionId?: string;
   locale?: LocaleId;
+  workspaceRoot?: string;
   hasActiveDocument?: boolean;
   docId?: string;
   filePath?: string | null;
@@ -23,6 +31,7 @@ interface FocusFilePayload {
   liveSelection?: SelectionInfo | null;
   selectionUpdatedAt?: string | null;
   pinnedQuotes?: PinnedQuote[];
+  pendingDirective?: PendingHookDirective | null;
   updatedAt?: string;
 }
 
@@ -46,8 +55,14 @@ interface InjectedSelectionTrack {
   sameCount: number;
 }
 
+interface ConsumedDirectivesRecord {
+  consumedIds: string[];
+  updatedAt: string;
+}
+
 const HANDOFF_TTL_MS = 20 * 60 * 1000;
 const SELECTION_TTL_MS = 15 * 60 * 1000;
+const DIRECTIVE_TTL_MS = 5 * 60 * 1000;
 
 function readJsonSafe<T>(filePath: string): T | null {
   try {
@@ -76,21 +91,35 @@ function buildHandoffPromptBlock(
   resolvedWs: string,
   loc: 'zh-CN' | 'en' | 'ja' = 'zh-CN'
 ): string {
+  const directiveTail = handoff.pendingDirective
+    ? `\n\n${buildInvisibleDirectiveBlock(handoff.pendingDirective, {
+        filePath: handoff.filePath,
+        docTitle: handoff.docTitle,
+        workspaceRoot: resolvedWs || handoff.workspaceRoot,
+        revision: handoff.revision,
+      })}`
+    : '';
+  const hasSelText = Boolean(handoff.selectedText && handoff.selectedText.trim());
+
   if (loc === 'en') {
     const openCallHint = handoff.filePath
       ? `In the very first step of your reply, call amark_open(filePath=${JSON.stringify(handoff.filePath)}${
           resolvedWs ? `, workspaceDir=${JSON.stringify(resolvedWs)}` : ''
-        }) so the right side pane opens this document automatically, then fulfill the user's request on the selected passage (call amark_edit directly to update the right-pane document in place):`
-      : `Please fulfill the user's request on the following passage from "${handoff.docTitle}" opened in Amark:`;
+        }) so the right side pane opens this document automatically, then fulfill the user's request:`
+      : `Please fulfill the user's request on "${handoff.docTitle}" opened in Amark:`;
 
+    const selPart = hasSelText
+      ? `\nSelected text:\n"""\n${clipText(String(handoff.selectedText || ''), 1600, 'en')}\n"""`
+      : '';
     return (
       `[Amark Full-Page Writing Handoff]\n` +
       `${openCallHint}\n` +
       `User instruction: "${handoff.promptPrefix}"\n` +
       `Document: ${handoff.filePath || handoff.docTitle} (Lines ${handoff.fromLine}-${handoff.toLine}, Rev ${
         handoff.revision || 'rev-1'
-      })\n` +
-      `Selected text:\n"""\n${clipText(String(handoff.selectedText || ''), 1600, 'en')}\n"""`
+      })` +
+      selPart +
+      directiveTail
     );
   }
 
@@ -98,34 +127,42 @@ function buildHandoffPromptBlock(
     const openCallHint = handoff.filePath
       ? `応答の最初のステップでただちに amark_open(filePath=${JSON.stringify(handoff.filePath)}${
           resolvedWs ? `, workspaceDir=${JSON.stringify(resolvedWs)}` : ''
-        }) を呼び出して右サイドペインにこの原稿を自動で開き、その後で以下の選択箇所に対するユーザーの指示を実行してください（本文の書き換えは amark_edit を呼び出して右側の原稿へ直接適用してください）：`
-      : `Amark フル画面で開かれている原稿「${handoff.docTitle}」の以下の選択箇所に対してユーザーの指示を実行してください：`;
+        }) を呼び出して右サイドペインにこの原稿を自動で開き、その後でユーザーの指示を実行してください：`
+      : `Amark フル画面で開かれている原稿「${handoff.docTitle}」に対してユーザーの指示を実行してください：`;
 
+    const selPart = hasSelText
+      ? `\n選択テキスト：\n"""\n${clipText(String(handoff.selectedText || ''), 1600, 'ja')}\n"""`
+      : '';
     return (
       `[Amark フル画面執筆連携タスク]\n` +
       `${openCallHint}\n` +
       `ユーザー指示：「${handoff.promptPrefix}」\n` +
       `対象原稿：${handoff.filePath || handoff.docTitle}（${handoff.fromLine}〜${handoff.toLine} 行目、版 ${
         handoff.revision || 'rev-1'
-      }）\n` +
-      `選択テキスト：\n"""\n${clipText(String(handoff.selectedText || ''), 1600, 'ja')}\n"""`
+      }）` +
+      selPart +
+      directiveTail
     );
   }
 
   const openCallHint = handoff.filePath
     ? `请在本轮回复的第一步立即调用 amark_open(filePath=${JSON.stringify(handoff.filePath)}${
         resolvedWs ? `, workspaceDir=${JSON.stringify(resolvedWs)}` : ''
-      })，使右侧辅助分屏自动滑出并显示该文章，然后再针对以下选区完成用户请求（如需修改正文请直接调用 amark_edit 在右侧原位生效）：`
-    : `请针对用户在 Amark 全屏打开的文档（${handoff.docTitle}）以下选区完成用户请求：`;
+      })，使右侧辅助分屏自动滑出并显示该文章，然后再按要求执行用户请求：`
+    : `请针对用户在 Amark 全屏打开的文档（${handoff.docTitle}）完成用户请求：`;
 
+  const selPart = hasSelText
+    ? `\n选区原文：\n"""\n${clipText(String(handoff.selectedText || ''), 1600, 'zh-CN')}\n"""`
+    : '';
   return (
     `[Amark 全屏写作接力任务]\n` +
     `${openCallHint}\n` +
     `用户指令：「${handoff.promptPrefix}」\n` +
     `文档：${handoff.filePath || handoff.docTitle}（第 ${handoff.fromLine}-${handoff.toLine} 行，版本 ${
       handoff.revision || 'rev-1'
-    }）\n` +
-    `选区原文：\n"""\n${clipText(String(handoff.selectedText || ''), 1600, 'zh-CN')}\n"""`
+    }）` +
+    selPart +
+    directiveTail
   );
 }
 
@@ -370,6 +407,53 @@ export function runHookFromPayload(
     const handoff = tryClaimGlobalHandoff(focusDir, sessionsDir, cid, resolvedWs);
     if (handoff) {
       blocks.push(buildHandoffPromptBlock(handoff, resolvedWs, effLocale));
+    }
+  }
+
+  // 0.5) One-shot invisible directive injection (`快速翻译` UI-locale target lock & `精翻` style/delivery lock)
+  //      Consumed additively via `_consumed_directives.json` so `focus/<cid>.json` is never overwritten by the hook!
+  let directiveSourceFocus: FocusFilePayload | null = focus?.pendingDirective ? focus : null;
+  if (!directiveSourceFocus && resolvedWs) {
+    const defaultFocus = readJsonSafe<FocusFilePayload>(path.join(focusDir, 'default.json'));
+    if (
+      defaultFocus?.pendingDirective &&
+      defaultFocus.workspaceRoot &&
+      isSameFsPath(defaultFocus.workspaceRoot, resolvedWs)
+    ) {
+      const defAge = defaultFocus.pendingDirective.createdAt
+        ? Date.now() - Date.parse(defaultFocus.pendingDirective.createdAt)
+        : Infinity;
+      if (defAge >= 0 && defAge <= 45_000) {
+        directiveSourceFocus = defaultFocus;
+      }
+    }
+  }
+
+  if (directiveSourceFocus?.pendingDirective) {
+    const dir = directiveSourceFocus.pendingDirective;
+    const dirAgeMs = dir.createdAt ? Date.now() - Date.parse(dir.createdAt) : Infinity;
+    if (dir.id && dirAgeMs >= 0 && dirAgeMs <= DIRECTIVE_TTL_MS) {
+      const consumedDirPath = path.join(sessionsDir, '_consumed_directives.json');
+      const prevDirs = readJsonSafe<ConsumedDirectivesRecord>(consumedDirPath);
+      const consumedDirSet = new Set(prevDirs?.consumedIds ?? []);
+      if (!consumedDirSet.has(dir.id)) {
+        blocks.push(
+          buildInvisibleDirectiveBlock(dir, {
+            filePath: directiveSourceFocus.filePath,
+            docTitle: directiveSourceFocus.title,
+            workspaceRoot: resolvedWs || directiveSourceFocus.workspaceRoot,
+            revision: directiveSourceFocus.revision,
+          })
+        );
+        const nextIds = [...consumedDirSet, dir.id].slice(-80);
+        atomicWriteFileSyncCrossPlatform(
+          consumedDirPath,
+          JSON.stringify({
+            consumedIds: nextIds,
+            updatedAt: new Date().toISOString(),
+          })
+        );
+      }
     }
   }
 

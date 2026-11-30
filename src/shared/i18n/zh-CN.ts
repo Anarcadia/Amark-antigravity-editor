@@ -56,6 +56,8 @@ export const ZH_CN_MESSAGES = {
     rollbackTypography: '回滚上次排版优化',
     rollbackReadyTitle: '将全文还原到刚执行的排版优化之前',
     rollbackDisabledTitle: '仅在刚点击排版优化且之后未对正文做任何修改时可回滚',
+    refinedTranslateMenu: '精翻',
+    refinedTranslateTitle: '使用内置精翻工作流翻译全文（选择目标语言与预设风格）',
     saveAsCopyMenu: '另存为副本…',
     backAndOpenMenu: '返回目录 / 打开文档',
     copyInputPlaceholder: '输入副本文件名（同目录）或完整绝对路径...',
@@ -104,6 +106,26 @@ export const ZH_CN_MESSAGES = {
     askBtn: '提问',
     askTitle: '针对选中内容向 Agent 提问或指定改写要求',
     askPlaceholder: '输入改写或提问要求，回车唤起…',
+    quickTranslateBtn: '快速翻译',
+    quickTranslateTitle: '按当前界面语言（{lang}）快速翻译选中段落并原位替换',
+    refinedTranslateBtn: '精翻',
+    refinedTranslateTitle: '选择目标语言与预设风格，对选中段落执行高阶精翻',
+  },
+  translate: {
+    level2LangHeading: '翻译成什么语言',
+    level3StyleHeading: '选择中文精翻风格',
+    backToMenu: '返回上级',
+    comingSoonBadge: '待开发',
+    comingSoonTip: '该目标语言的精翻预设将在后续版本开放',
+    scopeDocumentBadge: '全文精翻',
+    scopeSelectionBadge: '选区精翻',
+    confirmModalTitle: '此次翻译会在原文档基础上执行覆盖式翻译，可以吗？',
+    confirmModalMeta: '{scope} · 目标语言：{lang} · 风格：{style}',
+    confirmModalSubOverwrite:
+      '选「是」将在原文档直接执行覆盖式翻译（支持一键撤回原稿）；选「生成新文档」将在同目录新建以翻译后标题命名的文档。',
+    confirmYesBtn: '是',
+    confirmNewDocBtn: '生成新文档',
+    confirmNoBtn: '否',
   },
   review: {
     bannerTitle: '🤖 Agent 改稿审阅：{summary}（基线 {revision}）',
@@ -301,6 +323,14 @@ export const ZH_CN_MESSAGES = {
     newVerCalloutSub: '升级前自动刷盘并保护未决断改稿，支持 Windows / macOS 零锁冲突原位覆盖与一键回滚',
     upgradingBtn: '校验升级中…',
     upgradeNowBtn: '立即一键热升级',
+    // Translation glossary section
+    glossaryCardTitle: '精翻自定义术语表（可选）',
+    glossaryCardTag: '自动静默合并',
+    glossaryCardDesc:
+      '每行一条（如 Vibe Coding -> 凭感觉编程），执行「精翻」时将自动优先于内置默认术语表生效，无需每次重复输入。',
+    glossaryPlaceholder: '例如：\nContext Engineering -> 上下文工程\nMoat -> 护城河',
+    glossarySaveBtn: '保存术语表',
+    glossaryClearBtn: '清空',
   },
 };
 

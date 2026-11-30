@@ -160,6 +160,7 @@ export class WsBridgeServer {
             selection: msg.selection,
             nativeContextActive: msg.nativeContextActive,
             forceSelectionInject: msg.forceSelectionInject,
+            pendingDirective: msg.pendingDirective,
           });
           this.send(ws, {
             type: 'sync_ack',
@@ -211,6 +212,7 @@ export class WsBridgeServer {
             sessionId: sid,
             promptPrefix: msg.promptPrefix,
             selection: msg.selection,
+            pendingDirective: msg.pendingDirective,
           });
           this.send(ws, { type: 'state', snapshot });
           break;

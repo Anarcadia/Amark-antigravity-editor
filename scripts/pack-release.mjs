@@ -17,10 +17,15 @@ fs.mkdirSync(path.join(pluginDir, 'bin'), { recursive: true });
 fs.mkdirSync(path.join(pluginDir, 'ui'), { recursive: true });
 fs.mkdirSync(path.join(pluginDir, 'assets'), { recursive: true });
 fs.mkdirSync(path.join(pluginDir, 'rules'), { recursive: true });
+fs.mkdirSync(path.join(pluginDir, 'skills'), { recursive: true });
 
-// 1. Copy compiled self-contained bundles (server, hook, single-file UI) & notices
+// 1. Copy compiled self-contained bundles (server, hook, pure-Node chunker, single-file UI), skills & notices
 fs.copyFileSync(path.join(rootDir, 'dist/server/index.mjs'), path.join(pluginDir, 'bin/server.mjs'));
 fs.copyFileSync(path.join(rootDir, 'dist/hook/index.mjs'), path.join(pluginDir, 'bin/hook.mjs'));
+fs.copyFileSync(path.join(rootDir, 'dist/chunk/index.mjs'), path.join(pluginDir, 'bin/chunk.mjs'));
+fs.cpSync(path.join(rootDir, 'skills/amark-translate'), path.join(pluginDir, 'skills/amark-translate'), {
+  recursive: true,
+});
 fs.copyFileSync(path.join(rootDir, 'dist/ui/app.html'), path.join(pluginDir, 'ui/app.html'));
 fs.copyFileSync(path.join(rootDir, 'assets/logo.svg'), path.join(pluginDir, 'assets/logo.svg'));
 fs.copyFileSync(path.join(rootDir, 'LICENSE'), path.join(pluginDir, 'LICENSE'));

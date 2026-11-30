@@ -1,4 +1,5 @@
 import type { LocaleId, QuickAiActionKind, ReformatPresetId } from '../protocol.js';
+import { buildQuickTranslateVisibleMessage } from '../translatePresets.js';
 import { ZH_CN_MESSAGES, type AmarkMessages } from './zh-CN.js';
 import { EN_MESSAGES } from './en.js';
 import { JA_MESSAGES } from './ja.js';
@@ -104,6 +105,7 @@ export function resolveActionLockedSuffix(
   actionKind: QuickAiActionKind,
   locale?: LocaleId | string | null
 ): string {
+  if (actionKind === 'quick_translate') return '';
   const m = getMessages(locale);
   return actionKind === 'ask' ? m.app.quickAiAskSuffix : m.app.quickAiRewriteSuffix;
 }
@@ -117,6 +119,15 @@ export function buildQuickAiChatMessage(params: {
   revision: string;
   locale?: LocaleId | string | null;
 }): string {
+  if (params.actionKind === 'quick_translate') {
+    return buildQuickTranslateVisibleMessage({
+      doc: params.doc,
+      fromLine: params.fromLine,
+      toLine: params.toLine,
+      revision: params.revision,
+      uiLocale: params.locale,
+    });
+  }
   const m = getMessages(params.locale);
   const cleanPrompt = stripLegacyAmarkEditTail(params.promptPrefix);
   const suffix = resolveActionLockedSuffix(params.actionKind, params.locale);

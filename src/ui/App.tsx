@@ -14,8 +14,12 @@ import {
   type EditorMode,
   type HostFileDescriptor,
   type LocaleId,
+  type PendingHookDirective,
   type QuickAiActionKind,
+  type RefinedDeliveryChoice,
+  type RefinedStyleId,
   type SelectionInfo,
+  type TranslateTargetLang,
   type TransportKind,
 } from '../shared/protocol.js';
 import {
@@ -23,8 +27,10 @@ import {
   formatMsg,
   getMessages,
   resolveActionLockedSuffix,
+  resolveEffectiveLocale,
   stripLegacyAmarkEditTail,
 } from '../shared/i18n/index.js';
+import { buildRefinedTranslateVisibleMessage } from '../shared/translatePresets.js';
 import { I18nProvider } from './i18n.js';
 import {
   AdaptiveEditorTransport,
@@ -39,6 +45,10 @@ import { FrontmatterBar } from './components/FrontmatterBar.js';
 import { ReviewBanner } from './components/ReviewBanner.js';
 import { WysiwygCanvas } from './components/WysiwygCanvas.js';
 import { SourceCanvas } from './components/SourceCanvas.js';
+import {
+  TranslateConfirmModal,
+  type PendingRefinedRequest,
+} from './components/TranslateConfirmModal.js';
 
 function decodeBase64Utf8(b64: string): string {
   const bin = atob(b64);
@@ -124,6 +134,9 @@ export const AppRoot: React.FC<AppRootProps> = ({
     beforeContent: string;
     afterContent: string;
   } | null>(null);
+  const [pendingRefinedModal, setPendingRefinedModal] = useState<
+    (PendingRefinedRequest & { selection?: SelectionInfo }) | null
+  >(null);
 
   const transportRef = useRef<AdaptiveEditorTransport | null>(null);
   const snapshotRef = useRef<DocumentSnapshot | null>(snapshot);
@@ -686,12 +699,21 @@ export const AppRoot: React.FC<AppRootProps> = ({
   const handleQuickAiAction = useCallback(
     (actionKind: QuickAiActionKind, promptPrefix: string, sel: SelectionInfo) => {
       const cur = snapshotRef.current;
-      const curLocale = cur?.settings?.locale;
+      const curLocale = cur?.settings?.locale ?? 'zh-CN';
       const msgDict = getMessages(curLocale);
       const docLabel = cur?.filePath ?? cur?.title ?? msgDict.app.currentDocFallback;
-      // Scheme B + Locked Button Tail:
-      // User prompt presets stay 100% pure literary/layout instructions; the `amark_edit` writeback
-      // routing tail is non-customizable and automatically appended based on `actionKind`!
+      const quickTranslateDirective: PendingHookDirective | undefined =
+        actionKind === 'quick_translate'
+          ? {
+              id: `dir_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+              kind: 'quick_translate',
+              uiLocale: curLocale,
+              targetLang: resolveEffectiveLocale(curLocale),
+              createdAt: new Date().toISOString(),
+            }
+          : undefined;
+
+      // Scheme B + Locked Button Tail (or invisible PreInvocation postscript for `quick_translate`):
       const msg = buildQuickAiChatMessage({
         actionKind,
         promptPrefix,
@@ -712,6 +734,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
               selection: sel,
               nativeContextActive: caps.canContext,
               forceSelectionInject: true,
+              ...(quickTranslateDirective ? { pendingDirective: quickTranslateDirective } : {}),
             });
             await transportRef.current?.flushPendingSync();
           }
@@ -721,20 +744,118 @@ export const AppRoot: React.FC<AppRootProps> = ({
       }
 
       // Global full-screen mode (outside an active conversation):
-      // Queue seamless handoff so opening a new (or existing) conversation on the left
-      // automatically injects the request and pops this exact document into the right side pane!
-      const handoffPrompt = `${stripLegacyAmarkEditTail(promptPrefix)} ${resolveActionLockedSuffix(
-        actionKind,
-        cur?.settings?.locale
-      )}`.trim();
+      const handoffPrompt =
+        actionKind === 'quick_translate'
+          ? msg
+          : `${stripLegacyAmarkEditTail(promptPrefix)} ${resolveActionLockedSuffix(
+              actionKind,
+              curLocale
+            )}`.trim();
       try {
         void navigator.clipboard?.writeText(handoffPrompt);
       } catch {
         // clipboard optional
       }
-      void transportRef.current?.queueGlobalHandoff(handoffPrompt, sel);
+      void transportRef.current?.queueGlobalHandoff(handoffPrompt, sel, quickTranslateDirective);
     },
     [caps.canMessage, caps.canContext, mcpApp]
+  );
+
+  const handleRequestRefinedSelection = useCallback(
+    (targetLang: TranslateTargetLang, styleId: RefinedStyleId, sel: SelectionInfo) => {
+      setPendingRefinedModal({
+        scope: 'selection',
+        targetLang,
+        styleId,
+        selection: sel,
+      });
+    },
+    []
+  );
+
+  const handleRequestRefinedDocument = useCallback(
+    (targetLang: TranslateTargetLang, styleId: RefinedStyleId) => {
+      setPendingRefinedModal({
+        scope: 'document',
+        targetLang,
+        styleId,
+      });
+    },
+    []
+  );
+
+  const handleConfirmRefinedTranslate = useCallback(
+    (choice: RefinedDeliveryChoice) => {
+      const req = pendingRefinedModal;
+      setPendingRefinedModal(null);
+      if (!req) return;
+
+      const cur = snapshotRef.current;
+      const curLocale = cur?.settings?.locale ?? 'zh-CN';
+      const msgDict = getMessages(curLocale);
+      const docLabel = cur?.filePath ?? cur?.title ?? msgDict.app.currentDocFallback;
+      const sel = req.selection;
+
+      const directive: PendingHookDirective = {
+        id: `dir_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+        kind: req.scope === 'selection' ? 'refined_selection' : 'refined_document',
+        uiLocale: curLocale,
+        targetLang: req.targetLang,
+        styleId: req.styleId,
+        deliveryChoice: choice,
+        ...(cur?.settings?.translateGlossary?.trim()
+          ? { customGlossary: cur.settings.translateGlossary.trim() }
+          : {}),
+        createdAt: new Date().toISOString(),
+      };
+
+      const msg = buildRefinedTranslateVisibleMessage({
+        scope: req.scope,
+        targetLang: req.targetLang,
+        styleId: req.styleId,
+        deliveryChoice: choice,
+        doc: docLabel,
+        fromLine: sel?.fromLine,
+        toLine: sel?.toLine,
+        revision: cur?.revision ?? 'rev-1',
+        uiLocale: curLocale,
+      });
+
+      if (caps.canMessage) {
+        void (async () => {
+          if (cur && cur.hasActiveDocument && cur.docId) {
+            transportRef.current?.scheduleSync({
+              docId: cur.docId,
+              content: localContentRef.current,
+              expectedRevision: cur.revision,
+              ...(req.scope === 'selection' && sel
+                ? { selection: sel, forceSelectionInject: true }
+                : {}),
+              nativeContextActive: caps.canContext,
+              pendingDirective: directive,
+            });
+            await transportRef.current?.flushPendingSync();
+          }
+          await mcpApp.sendMessage({ role: 'user', content: [{ type: 'text', text: msg }] });
+        })().catch((err) => setErrorBanner(err instanceof Error ? err.message : String(err)));
+        return;
+      }
+
+      const fallbackSel: SelectionInfo = sel ?? {
+        text: '',
+        isEmpty: true,
+        fromLine: 1,
+        toLine: Math.max(1, localContentRef.current.split('\n').length),
+        mode,
+      };
+      try {
+        void navigator.clipboard?.writeText(msg);
+      } catch {
+        // clipboard optional
+      }
+      void transportRef.current?.queueGlobalHandoff(msg, fallbackSel, directive);
+    },
+    [pendingRefinedModal, caps.canMessage, caps.canContext, mcpApp, mode]
   );
 
   const handleBackToWorkspace = useCallback(() => {
@@ -919,6 +1040,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
           onModeChange={handleModeSwitch}
           onOptimizeCjk={handleOptimizeCjk}
           onRollbackCjk={handleRollbackCjk}
+          onRequestRefinedDocument={handleRequestRefinedDocument}
           onBackToWorkspace={handleBackToWorkspace}
           onOpenFile={(targetFilePath) => void transportRef.current?.openFile(targetFilePath)}
           onSaveCopy={(targetPath) =>
@@ -1086,6 +1208,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
               onSelectionChange={handleSelectionChange}
               onPinSelection={handlePinSelection}
               onQuickAiAction={handleQuickAiAction}
+              onRequestRefinedSelection={handleRequestRefinedSelection}
             />
           ) : (
             <SourceCanvas
@@ -1095,9 +1218,16 @@ export const AppRoot: React.FC<AppRootProps> = ({
               onSelectionChange={handleSelectionChange}
               onPinSelection={handlePinSelection}
               onQuickAiAction={handleQuickAiAction}
+              onRequestRefinedSelection={handleRequestRefinedSelection}
             />
           )}
         </div>
+
+        <TranslateConfirmModal
+          request={pendingRefinedModal}
+          onConfirm={handleConfirmRefinedTranslate}
+          onCancel={() => setPendingRefinedModal(null)}
+        />
 
         {renderPinnedBar()}
 

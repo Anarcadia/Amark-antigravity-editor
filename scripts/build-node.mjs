@@ -32,4 +32,10 @@ await esbuild.build({
   outfile: path.join(rootDir, 'dist/hook/index.mjs'),
 });
 
-console.log(`[build:node] Built server & hook bundles (v${pkg.version})`);
+await esbuild.build({
+  ...common,
+  entryPoints: [path.join(rootDir, 'src/chunker/index.ts')],
+  outfile: path.join(rootDir, 'dist/chunk/index.mjs'),
+});
+
+console.log(`[build:node] Built server, hook & chunker bundles (v${pkg.version})`);
