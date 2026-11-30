@@ -772,6 +772,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
             workspace={snapshot.workspace}
             recentFiles={snapshot.recentFiles}
             externalRecentFiles={snapshot.externalRecentFiles ?? []}
+            sessionArtifacts={snapshot.sessionArtifacts ?? []}
             lastHostFile={lastHostFile}
             transportKind={transportKind}
             settingsOpen={settingsOpen}
@@ -803,6 +804,8 @@ export const AppRoot: React.FC<AppRootProps> = ({
           title={snapshot.title}
           filePath={snapshot.filePath}
           isExternalPath={snapshot.isExternalPath}
+          isArtifactFile={snapshot.isArtifactFile}
+          sessionArtifacts={snapshot.sessionArtifacts ?? []}
           revision={snapshot.revision}
           dirty={snapshot.dirty}
           saving={snapshot.saving}
@@ -817,6 +820,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
           onOptimizeCjk={handleOptimizeCjk}
           onRollbackCjk={handleRollbackCjk}
           onBackToWorkspace={handleBackToWorkspace}
+          onOpenFile={(targetFilePath) => void transportRef.current?.openFile(targetFilePath)}
           onSaveCopy={(targetPath) =>
             void transportRef.current?.saveCopy(snapshot.docId, targetPath)
           }

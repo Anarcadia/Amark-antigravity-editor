@@ -202,6 +202,9 @@ export function runHookFromPayload(
 
   const hasValidWs = Boolean(wsRaw && !isInternalPluginOrHiddenDirPlatform(wsRaw));
   const resolvedWs = hasValidWs ? normalizeCanonicalPath(wsRaw) : '';
+  const rawArtifactDir =
+    typeof payload.artifactDirectoryPath === 'string' ? payload.artifactDirectoryPath.trim() : '';
+  const resolvedArtifactDir = rawArtifactDir ? normalizeCanonicalPath(rawArtifactDir) : '';
   const sessionsDir = path.join(dataDir, 'sessions');
   const focusDir = path.join(dataDir, 'focus');
   const exactFocusPath = cid ? path.join(focusDir, `${cid}.json`) : '';
@@ -213,15 +216,28 @@ export function runHookFromPayload(
       ?.locale;
   const effLocale = resolveEffectiveLocale(rawLocale);
 
-  // Persist session -> workspaceRoot only when absent or changed (avoiding redundant per-step disk writes)
-  if (cid && resolvedWs) {
+  // Persist session -> workspaceRoot & artifactDirectoryPath only when absent or changed (avoiding redundant per-step disk writes)
+  if (cid && (resolvedWs || resolvedArtifactDir)) {
     const sessionFile = path.join(sessionsDir, `${cid}.json`);
-    const existing = readJsonSafe<{ workspaceRoot?: string }>(sessionFile);
-    if (!existing?.workspaceRoot || !isSameFsPath(existing.workspaceRoot, resolvedWs)) {
+    const existing = readJsonSafe<{ workspaceRoot?: string; artifactDirectoryPath?: string }>(
+      sessionFile
+    );
+    const nextWs = resolvedWs || existing?.workspaceRoot || '';
+    const nextArt = resolvedArtifactDir || existing?.artifactDirectoryPath || '';
+    const wsChanged = Boolean(
+      nextWs && (!existing?.workspaceRoot || !isSameFsPath(existing.workspaceRoot, nextWs))
+    );
+    const artChanged = Boolean(
+      nextArt &&
+        (!existing?.artifactDirectoryPath ||
+          !isSameFsPath(existing.artifactDirectoryPath, nextArt))
+    );
+    if (wsChanged || artChanged) {
       const record = JSON.stringify(
         {
           conversationId: cid,
-          workspaceRoot: resolvedWs,
+          ...(nextWs ? { workspaceRoot: nextWs } : {}),
+          ...(nextArt ? { artifactDirectoryPath: nextArt } : {}),
           updatedAt: new Date().toISOString(),
         },
         null,
@@ -237,7 +253,8 @@ export function runHookFromPayload(
         JSON.stringify(
           {
             conversationId: cid,
-            workspaceRoot: resolvedWs,
+            ...(nextWs ? { workspaceRoot: nextWs } : {}),
+            ...(nextArt ? { artifactDirectoryPath: nextArt } : {}),
             updatedAt: new Date().toISOString(),
           },
           null,

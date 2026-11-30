@@ -30,6 +30,8 @@ export const EN_MESSAGES: AmarkMessages = {
     lockedRootPrefix: 'Workspace root locked: {root}',
     createPlaceholder: 'New file in {dir}/, e.g. draft.md',
     createButton: 'New File',
+    sessionArtifactsHeading: 'Session Artifacts (Plans & Reports)',
+    sessionArtifactTip: 'Open and edit this session artifact in full Amark view: {path}',
     externalGrantedHeading: 'External / Linked Files in Session',
     reopenHostFileTitle: 'Reopen document clicked from chat link',
     externalPathTitle: 'External path: {path}',
@@ -43,6 +45,8 @@ export const EN_MESSAGES: AmarkMessages = {
     backToDirTitle: 'Back to Workspace Browser',
     savingStatus: 'Auto-saving…',
     savedStatus: 'Saved',
+    artifactTag: '✦ Artifact',
+    artifactMountedTitle: 'Session Artifact document: {path} (live editing & auto-save enabled)',
     externalTag: 'External',
     externalPathMountedTitle:
       'Single-file external mount: {path} (primary workspace root stays locked)',

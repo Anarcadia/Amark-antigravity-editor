@@ -96,6 +96,7 @@ interface HookSessionRecord {
   workspaceRoot?: string;
   workspacePaths?: string[];
   cwd?: string;
+  artifactDirectoryPath?: string;
   updatedAt?: string;
 }
 
@@ -522,6 +523,84 @@ export class DocumentStore {
     return null;
   }
 
+  private resolveSessionArtifactDir(sessionId: string): string | null {
+    if (!sessionId || sessionId === DEFAULT_SESSION_ID || !/^[A-Za-z0-9_-]{4,120}$/.test(sessionId)) {
+      return null;
+    }
+    const sessionFile = path.join(this.sessionsDir, `${sessionId}.json`);
+    if (fs.existsSync(sessionFile)) {
+      try {
+        const rec = JSON.parse(fs.readFileSync(sessionFile, 'utf8')) as HookSessionRecord;
+        if (rec.artifactDirectoryPath && fs.existsSync(rec.artifactDirectoryPath)) {
+          const st = fs.statSync(rec.artifactDirectoryPath);
+          if (st.isDirectory()) {
+            return normalizeCanonicalPath(rec.artifactDirectoryPath);
+          }
+        }
+      } catch {
+        // fall through to deterministic brain path candidates
+      }
+    }
+
+    const candidates = [
+      path.join(os.homedir(), '.gemini', 'antigravity', 'brain', sessionId),
+      path.resolve(this.dataDir, '..', '..', 'brain', sessionId),
+      path.resolve(this.dataDir, '..', '..', '..', 'antigravity', 'brain', sessionId),
+    ];
+    for (const cand of candidates) {
+      try {
+        if (fs.existsSync(cand) && fs.statSync(cand).isDirectory()) {
+          return normalizeCanonicalPath(cand);
+        }
+      } catch {
+        // ignore inaccessible candidate
+      }
+    }
+    return null;
+  }
+
+  private listSessionArtifacts(sessionId: string): DirectoryEntry[] {
+    const artifactDir = this.resolveSessionArtifactDir(sessionId);
+    if (!artifactDir) return [];
+
+    const cacheKey = `artifacts:${artifactDir}`;
+    const cached = this.dirCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.entries;
+    }
+
+    const items: Array<DirectoryEntry & { mtimeMs: number }> = [];
+    try {
+      const dirents = fs.readdirSync(artifactDir, { withFileTypes: true });
+      for (const d of dirents) {
+        if (!d.isFile()) continue;
+        if (d.name.startsWith('.') || d.name.includes('.resolved')) continue;
+        if (!/\.(?:md|markdown|mdown|mkd|mdx|txt)$/i.test(d.name)) continue;
+        const full = normalizeCanonicalPath(path.join(artifactDir, d.name));
+        try {
+          const st = fs.statSync(full);
+          items.push({
+            name: d.name,
+            path: full,
+            kind: 'file',
+            updatedAt: new Date(st.mtimeMs).toISOString(),
+            size: st.size,
+            mtimeMs: st.mtimeMs,
+          });
+        } catch {
+          // ignore transient stat race
+        }
+      }
+    } catch {
+      return [];
+    }
+
+    items.sort((a, b) => b.mtimeMs - a.mtimeMs || a.name.localeCompare(b.name));
+    const entries: DirectoryEntry[] = items.slice(0, 20).map(({ mtimeMs: _m, ...rest }) => rest);
+    this.dirCache.set(cacheKey, { expiresAt: Date.now() + DIR_CACHE_TTL_MS, entries });
+    return entries;
+  }
+
   recordConversationWorkspace(sessionId: string, workspaceDir: string): void {
     if (!sessionId || !workspaceDir || isInternalPluginOrHiddenDir(workspaceDir)) return;
     const resolved = normalizeCanonicalPath(workspaceDir);
@@ -850,8 +929,13 @@ export class DocumentStore {
   private toSnapshot(session: SessionView, doc: InternalDoc | null): DocumentSnapshot {
     const workspace = this.buildWorkspaceState(session);
     const recentFiles = this.computeRecentFilesForRoot(session.workspaceRoot);
+    const sessionArtifacts = this.listSessionArtifacts(session.sessionId);
+    const artifactDir = this.resolveSessionArtifactDir(session.sessionId);
     const externalRecentFiles = (session.externalGrantedFiles ?? []).filter(
-      (p) => !isWithinRoot(p, session.workspaceRoot) && fs.existsSync(p)
+      (p) =>
+        !isWithinRoot(p, session.workspaceRoot) &&
+        !(artifactDir && isWithinRoot(p, artifactDir)) &&
+        fs.existsSync(p)
     );
     const activeHandoff = this.getActiveGlobalHandoff();
 
@@ -863,6 +947,7 @@ export class DocumentStore {
         filePath: null,
         hostResourceUri: null,
         isExternalPath: false,
+        isArtifactFile: false,
         title: workspace.workspaceName,
         content: '',
         revision: 'rev-0',
@@ -879,6 +964,7 @@ export class DocumentStore {
         pendingGlobalHandoff: activeHandoff,
         recentFiles,
         externalRecentFiles,
+        sessionArtifacts,
         workspace,
         settings: { ...this.settings },
         updateStatus: this.updater.getStatus(),
@@ -888,8 +974,11 @@ export class DocumentStore {
     const isOpaqueHostOnly = Boolean(
       doc.hostResourceUri && doc.filePath.startsWith('antigravity-file://')
     );
+    const isArtifactFile = Boolean(
+      !isOpaqueHostOnly && artifactDir && isWithinRoot(doc.filePath, artifactDir)
+    );
     const isExternalPath =
-      isOpaqueHostOnly || !isWithinRoot(doc.filePath, session.workspaceRoot);
+      !isArtifactFile && (isOpaqueHostOnly || !isWithinRoot(doc.filePath, session.workspaceRoot));
 
     return {
       sessionId: session.sessionId,
@@ -898,6 +987,7 @@ export class DocumentStore {
       filePath: isOpaqueHostOnly ? null : doc.filePath,
       hostResourceUri: doc.hostResourceUri ?? null,
       isExternalPath,
+      isArtifactFile,
       title: doc.title,
       content: doc.content,
       revision: `rev-${doc.revisionNum}`,
@@ -914,6 +1004,7 @@ export class DocumentStore {
       pendingGlobalHandoff: activeHandoff,
       recentFiles,
       externalRecentFiles,
+      sessionArtifacts,
       workspace,
       settings: { ...this.settings },
       updateStatus: this.updater.getStatus(),
@@ -1173,15 +1264,22 @@ export class DocumentStore {
     assertEditableDocumentPath(resolved);
 
     const insideWorkspace = isWithinRoot(resolved, session.workspaceRoot);
+    const artifactDir = this.resolveSessionArtifactDir(session.sessionId);
+    const insideArtifactDir = Boolean(artifactDir && isWithinRoot(resolved, artifactDir));
     const alreadyGrantedExternal = Boolean(
       session.externalGrantedFiles?.some((p) => isSameFsPath(p, resolved))
     );
 
-    if (!insideWorkspace && !opts?.allowOutsideWorkspace && !alreadyGrantedExternal) {
+    if (
+      !insideWorkspace &&
+      !insideArtifactDir &&
+      !opts?.allowOutsideWorkspace &&
+      !alreadyGrantedExternal
+    ) {
       throw new Error(`仅允许打开当前工作区（${session.workspaceRoot}）或对话特许挂载的文档`);
     }
 
-    if (!insideWorkspace) {
+    if (!insideWorkspace && !insideArtifactDir) {
       const prevExt = session.externalGrantedFiles ?? [];
       session.externalGrantedFiles = [
         resolved,
@@ -1351,11 +1449,10 @@ export class DocumentStore {
     this.flushAllDirtyToDisk();
     const session = this.ensureSession(params.sessionId);
     const contentHash = sha256(params.content);
-    const matchedLocal = this.findMatchingWorkspaceFile(
-      session.workspaceRoot,
-      params.name,
-      contentHash
-    );
+    const artifactDir = this.resolveSessionArtifactDir(session.sessionId);
+    const matchedLocal =
+      this.findMatchingWorkspaceFile(session.workspaceRoot, params.name, contentHash) ??
+      (artifactDir ? this.findMatchingWorkspaceFile(artifactDir, params.name, contentHash) : null);
 
     if (matchedLocal) {
       const snap = this.openFile(matchedLocal, { sessionId: session.sessionId });

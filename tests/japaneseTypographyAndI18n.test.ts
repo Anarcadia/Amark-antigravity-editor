@@ -160,4 +160,78 @@ describe('Japanese Edition (`ja` UI, `ja-standard` JTF, `ja-novel` JIS/Pixiv & N
       store.closeWatchers();
     }
   });
+
+  it('auto-mounts current conversation brain/ Artifacts in Amark and keeps rich Artifact Markdown in Visual mode', () => {
+    const dataDir = mkTemp('amark-art-data-');
+    const wsDir = mkTemp('amark-art-ws-');
+    const brainDir = mkTemp('amark-art-brain-');
+
+    const planContent = [
+      '# 日語版計画書',
+      '',
+      '> [!IMPORTANT]',
+      '> 以下のルールを適用します。',
+      '> - 感嘆符後の全角スペース `　` (`U+3000`) を保持',
+      '> - インライン `<ruby>` 記法と ```` ``` ```` フェンス記号の説明を保護',
+      '',
+      '| 項目 | 内容<br>補足 |',
+      '| :--- | :--- |',
+      '| 全角空白 | 1格全角 `　` を維持 |',
+      '',
+      '```mermaid',
+      'flowchart LR',
+      '  A["Locale"] --> B["Engine"]',
+      '```',
+      '',
+    ].join('\n');
+
+    const planPath = path.join(brainDir, 'japanese_edition_plan.md');
+    fs.writeFileSync(planPath, planContent, 'utf8');
+    fs.writeFileSync(path.join(brainDir, 'japanese_edition_plan.md.resolved'), 'meta', 'utf8');
+    fs.mkdirSync(path.join(brainDir, '.system_generated'), { recursive: true });
+    fs.writeFileSync(path.join(brainDir, '.system_generated', 'hidden.md'), 'skip', 'utf8');
+
+    // Rich artifact Markdown (with `` `　` ``, `` `<ruby>` ``, ```` ```` ``` ```` ````, `<br>`, blockquote list) must stay unlocked in WYSIWYG!
+    const compat = assessWysiwygCompatibility(planContent, 'zh-CN');
+    expect(compat.safe).toBe(true);
+    const roundtripped = htmlToMarkdownBody(markdownBodyToHtml(planContent));
+    expect(roundtripped).toContain('`　`');
+    expect(roundtripped).toContain('`<ruby>`');
+
+    // Hook records `artifactDirectoryPath` for session `conv-art`
+    runHookFromPayload(
+      {
+        conversationId: 'conv-art',
+        workspacePaths: [wsDir],
+        artifactDirectoryPath: brainDir,
+      },
+      'session-start',
+      dataDir
+    );
+
+    const store = new DocumentStore({ dataDir, workspaceDir: wsDir });
+    try {
+      const homeSnap = store.getSnapshot('conv-art');
+      expect(homeSnap.sessionArtifacts?.map((a) => a.name)).toEqual(['japanese_edition_plan.md']);
+
+      // Direct UI click (`openFile` without `allowOutsideWorkspace`) succeeds on session artifact & sets `isArtifactFile: true`
+      const opened = store.openFile(planPath, { sessionId: 'conv-art' });
+      expect(opened.hasActiveDocument).toBe(true);
+      expect(opened.isArtifactFile).toBe(true);
+      expect(opened.isExternalPath).toBe(false);
+      expect(opened.title).toBe('japanese_edition_plan.md');
+
+      // `antigravity-file://` host mount also binds directly to the real disk file in `artifactDir`
+      const mounted = store.mountVirtualHostFile({
+        sessionId: 'conv-art',
+        resourceUri: 'antigravity-file://uuid-1/japanese_edition_plan.md',
+        name: 'japanese_edition_plan.md',
+        content: planContent,
+      });
+      expect(mounted.filePath).toBe(opened.filePath);
+      expect(mounted.isArtifactFile).toBe(true);
+    } finally {
+      store.closeWatchers();
+    }
+  });
 });

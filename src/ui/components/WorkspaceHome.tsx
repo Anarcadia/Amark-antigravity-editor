@@ -9,8 +9,14 @@ import {
   Folder,
   Lock,
   Search,
+  Sparkles,
 } from 'lucide-react';
-import type { HostFileDescriptor, TransportKind, WorkspaceState } from '../../shared/protocol.js';
+import type {
+  DirectoryEntry,
+  HostFileDescriptor,
+  TransportKind,
+  WorkspaceState,
+} from '../../shared/protocol.js';
 import {
   formatShortPathTail,
   formatWorkspaceRelativePath,
@@ -22,6 +28,7 @@ interface WorkspaceHomeProps {
   workspace: WorkspaceState;
   recentFiles: string[];
   externalRecentFiles: string[];
+  sessionArtifacts?: DirectoryEntry[];
   lastHostFile: HostFileDescriptor | null;
   transportKind: TransportKind;
   settingsOpen: boolean;
@@ -38,6 +45,7 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
   workspace,
   recentFiles,
   externalRecentFiles,
+  sessionArtifacts = [],
   lastHostFile,
   transportKind,
   settingsOpen,
@@ -116,6 +124,31 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
             <span>{m.home.createButton}</span>
           </button>
         </form>
+
+        {/* Session Artifacts (`brain/<conversation-id>/*.md`) Direct Mount Section */}
+        {sessionArtifacts.length > 0 && (
+          <div className="vmark-home-section">
+            <div className="vmark-section-head">
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <Sparkles size={12} />
+                <span>{m.home.sessionArtifactsHeading}</span>
+              </span>
+            </div>
+            <div className="vmark-recent-list">
+              {sessionArtifacts.map((art) => (
+                <button
+                  key={art.path}
+                  type="button"
+                  className="vmark-recent-chip"
+                  title={fmt(m.home.sessionArtifactTip, { path: art.path })}
+                  onClick={() => onOpenFile(art.path)}
+                >
+                  ✦ {art.name}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Granted External / Clicked Link Return Section */}
         {(lastHostFile || externalRecentFiles.length > 0) && (

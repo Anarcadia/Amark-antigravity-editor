@@ -173,9 +173,43 @@ function getTurndown(): TurndownService {
     strongDelimiter: '**',
     linkStyle: 'inlined',
     br: '\n',
+    blankReplacement: (_content, node) => {
+      // Turndown classifies `<code>　</code>` or `<code> </code>` as "blank" (`^\s*$`) before rules run!
+      if (
+        node.nodeName === 'CODE' &&
+        node.parentNode?.nodeName !== 'PRE' &&
+        (node.textContent ?? '').length > 0
+      ) {
+        return `\`${node.textContent}\``;
+      }
+      return (node as unknown as { isBlock?: boolean }).isBlock ? '\n\n' : '';
+    },
   });
 
   td.escape = surgicalMarkdownEscape;
+
+  // Lossless inline `<code>` serialization: never `.trim()` whitespace-only spans like `` `　` `` or `` ` ` ``,
+  // and wrap spans containing N consecutive backticks with N+1 backticks so `verifyIntegrity` fence/backtick counts stay stable!
+  td.addRule('losslessInlineCode', {
+    filter: (node) =>
+      node.nodeName === 'CODE' &&
+      node.parentNode?.nodeName !== 'PRE',
+    replacement: (_content, node) => {
+      const raw = node.textContent ?? '';
+      if (!raw) return '';
+      let maxRun = 0;
+      for (const m of raw.matchAll(/`+/g)) {
+        if (m[0].length > maxRun) maxRun = m[0].length;
+      }
+      const ticks = '`'.repeat(maxRun + 1);
+      const needsPad =
+        raw.startsWith('`') ||
+        raw.endsWith('`') ||
+        (maxRun > 0) ||
+        (raw.startsWith(' ') && raw.endsWith(' ') && raw.trim().length > 0);
+      return needsPad ? `${ticks} ${raw} ${ticks}` : `${ticks}${raw}${ticks}`;
+    },
+  });
 
   // Soft / hard `<br>`: keep `<br>` inside table cells, emit clean `\n` in normal prose
   td.addRule('cleanLineBreak', {
@@ -408,6 +442,7 @@ export function assessWysiwygCompatibility(
   const gr = getMessages(locale).guardReasons;
 
   const regions = findProtectedRegions(lfBody);
+  let rubyDepth = 0;
   for (const r of regions) {
     if (r.type === 'footnote_ref' || r.type === 'footnote_def') {
       return { safe: false, reasonCode: 'footnote', reason: gr.footnote };
@@ -421,16 +456,22 @@ export function assessWysiwygCompatibility(
       if (!/^<\/?(?:br|strong|b|em|i|s|del|code|ruby|rb|rt|rp)\s*\/?>$/i.test(snippet)) {
         return { safe: false, reasonCode: 'rawHtml', reason: gr.rawHtml };
       }
+      if (/^<ruby\s*>$/i.test(snippet)) {
+        rubyDepth += 1;
+      } else if (/^<\/ruby\s*>$/i.test(snippet)) {
+        rubyDepth -= 1;
+        if (rubyDepth < 0) {
+          return { safe: false, reasonCode: 'rawHtml', reason: gr.rawHtml };
+        }
+      }
     }
+  }
+  if (rubyDepth !== 0) {
+    return { safe: false, reasonCode: 'rawHtml', reason: gr.rawHtml };
   }
 
   // Check reference-style link definitions `^[id]: url` outside fenced code
   const nonCodeText = lfBody.replace(/```[\s\S]*?```|~~~[\s\S]*?~~~/g, '');
-  const rubyOpens = nonCodeText.match(/<ruby>/gi)?.length ?? 0;
-  const rubyCloses = nonCodeText.match(/<\/ruby>/gi)?.length ?? 0;
-  if (rubyOpens !== rubyCloses) {
-    return { safe: false, reasonCode: 'rawHtml', reason: gr.rawHtml };
-  }
   if (/^\s*\[[^\^\]\r\n]+\]:\s+\S+/m.test(nonCodeText)) {
     return { safe: false, reasonCode: 'refLink', reason: gr.refLink };
   }
@@ -442,12 +483,14 @@ export function assessWysiwygCompatibility(
 
   // Structural & content-skeleton roundtrip verification
   try {
-    const stripSafeInlineHtml = (s: string): string =>
-      s.replace(/<\/?(?:br|strong|b|em|i|s|del|code|ruby|rb|rt|rp)\s*\/?>/gi, '');
+    const normalizeSafeRoundtripSurface = (s: string): string =>
+      s
+        .replace(/^[ \t]*>+[ \t]?/gm, '')
+        .replace(/<\/?(?:br|strong|b|em|i|s|del|code|ruby|rb|rt|rp)\s*\/?>/gi, '');
     const roundtripped = htmlToMarkdownBody(markdownBodyToHtml(lfBody));
     const integrity = verifyIntegrity(
-      stripSafeInlineHtml(lfBody),
-      stripSafeInlineHtml(roundtripped)
+      normalizeSafeRoundtripSurface(lfBody),
+      normalizeSafeRoundtripSurface(roundtripped)
     );
     if (!integrity.ok) {
       return { safe: false, reasonCode: 'complexStructure', reason: gr.complexStructure };

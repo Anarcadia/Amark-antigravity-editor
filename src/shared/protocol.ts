@@ -147,6 +147,7 @@ export interface DocumentSnapshot {
   filePath: string | null;
   hostResourceUri?: string | null;
   isExternalPath?: boolean;
+  isArtifactFile?: boolean;
   title: string;
   content: string;
   deferredContent?: boolean;
@@ -164,6 +165,7 @@ export interface DocumentSnapshot {
   pendingGlobalHandoff?: GlobalChatHandoff | null;
   recentFiles: string[];
   externalRecentFiles: string[];
+  sessionArtifacts?: DirectoryEntry[];
   workspace: WorkspaceState;
   settings: AmarkSettings;
   updateStatus?: PluginUpdateStatus;

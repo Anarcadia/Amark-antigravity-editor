@@ -8,7 +8,7 @@ import {
   RotateCcw,
   Sparkles,
 } from 'lucide-react';
-import type { EditorMode, TransportKind } from '../../shared/protocol.js';
+import type { DirectoryEntry, EditorMode, TransportKind } from '../../shared/protocol.js';
 import { getShortcutLabels } from '../../shared/displayPaths.js';
 import { HeaderRightCluster } from './HeaderRightCluster.js';
 import { useI18n } from '../i18n.js';
@@ -17,6 +17,8 @@ interface TopToolbarProps {
   title: string;
   filePath: string | null;
   isExternalPath?: boolean;
+  isArtifactFile?: boolean;
+  sessionArtifacts?: DirectoryEntry[];
   revision: string;
   dirty: boolean;
   saving: boolean;
@@ -31,6 +33,7 @@ interface TopToolbarProps {
   onOptimizeCjk: () => void;
   onRollbackCjk: () => void;
   onBackToWorkspace: () => void;
+  onOpenFile?: (filePath: string) => void;
   onSaveCopy: (targetPath: string) => void;
 }
 
@@ -38,6 +41,8 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   title,
   filePath,
   isExternalPath = false,
+  isArtifactFile = false,
+  sessionArtifacts = [],
   revision,
   dirty,
   saving,
@@ -52,6 +57,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   onOptimizeCjk,
   onRollbackCjk,
   onBackToWorkspace,
+  onOpenFile,
   onSaveCopy,
 }) => {
   const { m, fmt } = useI18n();
@@ -110,6 +116,18 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           >
             <FileText size={13} style={{ flexShrink: 0 }} />
             <span className="vmark-doc-name">{title}</span>
+            {isArtifactFile && (
+              <span
+                className="vmark-pill-tag"
+                title={
+                  filePath
+                    ? fmt(m.toolbar.artifactMountedTitle, { path: filePath })
+                    : m.toolbar.artifactTag
+                }
+              >
+                {m.toolbar.artifactTag}
+              </span>
+            )}
             {isExternalPath && (
               <span
                 className="vmark-pill-tag"
@@ -203,6 +221,35 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
                   <FolderOpen size={13} />
                   <span>{m.toolbar.backAndOpenMenu}</span>
                 </button>
+                {onOpenFile && sessionArtifacts.length > 0 && (
+                  <>
+                    <div className="vmark-dropdown-sep" />
+                    <div className="vmark-dropdown-meta">{m.home.sessionArtifactsHeading}</div>
+                    {sessionArtifacts.slice(0, 6).map((art) => (
+                      <button
+                        key={art.path}
+                        type="button"
+                        className="vmark-dropdown-item"
+                        title={fmt(m.home.sessionArtifactTip, { path: art.path })}
+                        onClick={() => {
+                          setMenuOpen(false);
+                          onOpenFile(art.path);
+                        }}
+                      >
+                        <Sparkles size={12} />
+                        <span
+                          style={{
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {art.name}
+                        </span>
+                      </button>
+                    ))}
+                  </>
+                )}
                 <div className="vmark-dropdown-sep" />
                 <div className="vmark-dropdown-meta">
                   {statusLabel} · {revision}
