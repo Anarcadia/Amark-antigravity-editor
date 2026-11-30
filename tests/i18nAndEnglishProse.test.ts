@@ -210,10 +210,10 @@ describe('Multilingual i18n Pack (zh-CN / en + ja/ko Roadmap) & English Prose Ty
     }
   });
 
-  it('adapts Roundtrip Guard notices and PreInvocation / SessionStart hook blocks to English when locale=en', () => {
-    const mdWithFootnote = 'An essay with a footnote[^1].\n\n[^1]: Citation note.\n';
-    expect(assessWysiwygCompatibility(mdWithFootnote, 'zh-CN').reason).toContain('脚注');
-    expect(assessWysiwygCompatibility(mdWithFootnote, 'en').reason).toContain('footnotes');
+  it('adapts PreInvocation / SessionStart hook blocks and executable-script guard notices to English when locale=en', () => {
+    const mdWithScript = 'Paragraph\n\n<script>alert(1)</script>\n';
+    expect(assessWysiwygCompatibility(mdWithScript, 'zh-CN').reason).toContain('HTML');
+    expect(assessWysiwygCompatibility(mdWithScript, 'en').reason).toContain('HTML');
 
     const dataDir = mkTemp('amark-i18n-hook-');
     const wsDir = mkTemp('amark-i18n-hook-ws-');

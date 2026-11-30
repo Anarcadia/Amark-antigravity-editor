@@ -95,8 +95,12 @@ describe('Japanese Edition (`ja` UI, `ja-standard` JTF, `ja-novel` JIS/Pixiv & N
     const roundtripped = htmlToMarkdownBody(html);
     expect(roundtripped).toBe(md);
 
-    // Unsafe raw `<script>` or unbalanced `<ruby>` still triggers localized Japanese Source Guard
-    const unsafeReport = assessWysiwygCompatibility('危険<ruby>未閉鎖<rt>みへいさ', 'ja');
+    // Unbalanced `<ruby>` is losslessly encapsulated as passthrough, while raw `<script>` still triggers Japanese guard
+    const unbalancedRuby = '危険<ruby>未閉鎖<rt>みへいさ\n';
+    expect(assessWysiwygCompatibility(unbalancedRuby, 'ja').safe).toBe(true);
+    expect(htmlToMarkdownBody(markdownBodyToHtml(unbalancedRuby))).toBe(unbalancedRuby);
+
+    const unsafeReport = assessWysiwygCompatibility('<script>evil()</script>', 'ja');
     expect(unsafeReport.safe).toBe(false);
     expect(unsafeReport.reason).toContain('HTML');
   });

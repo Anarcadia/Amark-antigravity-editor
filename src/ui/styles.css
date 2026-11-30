@@ -2085,3 +2085,78 @@ body,
   gap: 8px;
   padding-top: 2px;
 }
+
+/* Lossless Raw Markdown Passthrough Capsules (Math, Footnotes, HTML Blocks, Comments, Obsidian Embeds) */
+.vmark-raw-block {
+  position: relative;
+  margin: 10px 0;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-secondary);
+  user-select: all;
+}
+
+.vmark-raw-block.is-html_block:has(img) {
+  padding: 4px;
+  background: transparent;
+  border: none;
+}
+
+.vmark-raw-badge {
+  display: inline-block;
+  margin-bottom: 4px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text-tertiary);
+  background: var(--bg-tertiary);
+}
+
+.vmark-raw-pre {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+.vmark-raw-inline {
+  display: inline-block;
+  padding: 0 5px;
+  margin: 0 1px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-secondary);
+  color: var(--text-secondary);
+  vertical-align: baseline;
+}
+
+.vmark-raw-inline.is-footnote_ref {
+  font-size: 0.76em;
+  vertical-align: super;
+  color: var(--accent-primary);
+}
+
+.vmark-raw-inline.is-ref_link {
+  font-family: inherit;
+  font-size: inherit;
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: var(--accent-primary);
+  text-decoration: underline;
+}
+
+.vmark-raw-inline.is-obsidian_embed:has(img) {
+  display: block;
+  padding: 0;
+  margin: 6px 0;
+  background: transparent;
+  border: none;
+}

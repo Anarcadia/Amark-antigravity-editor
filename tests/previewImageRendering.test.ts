@@ -10,7 +10,12 @@ import { WsBridgeServer } from '../src/server/wsBridge.js';
 import { createAmarkMcpServer } from '../src/server/mcpServer.js';
 import { isPrivateOrBlockedIp, resolvePreviewMedia } from '../src/server/mediaResolver.js';
 import { MarkdownImage, buildLoopbackMediaUrl } from '../src/ui/extensions/markdownImage.js';
-import { htmlToMarkdownBody, markdownBodyToHtml } from '../src/shared/markdownCodec.js';
+import { RawMarkdownBlock, RawMarkdownInline } from '../src/ui/extensions/markdownPassthrough.js';
+import {
+  assessWysiwygCompatibility,
+  htmlToMarkdownBody,
+  markdownBodyToHtml,
+} from '../src/shared/markdownCodec.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 
@@ -208,6 +213,71 @@ describe('WYSIWYG Preview Local & External Image Rendering + Lossless Roundtrip'
       expect(serializedMd).toContain('![Image](images/2026-11-29/x-2106325488105082910/01.png)');
       expect(serializedMd).not.toContain('127.0.0.1');
       expect(serializedMd).not.toContain('amark-media');
+    } finally {
+      editor.destroy();
+    }
+  });
+
+  it('preserves mixed-case bare URLs (http://Claude.md), math, footnotes, HTML comments/blocks, ref links, and Obsidian embeds byte-for-byte through TipTap Editor', () => {
+    const complexArticle = [
+      '# Agent是什么',
+      '',
+      '大家最常见的就是 http://Claude.md，依托文件的形式记忆上下文信息。',
+      '',
+      '行内公式 $x_1 * x_2 + \\alpha_i$ 与价格 $100 and $200 共存，外加脚注[^fn1]与引用[论文][ref-paper]。',
+      '',
+      '![[images/arch.png|480]]',
+      '',
+      '<!-- 内部批注：切勿丢失此注释 -->',
+      '',
+      '$$',
+      '\\mathcal{L}(\\theta) = \\sum_{i=1}^N (y_i - f_\\theta(x_i))^2',
+      '$$',
+      '',
+      '<details><summary>展开详细推导</summary>这里是折叠块内部文字</details>',
+      '',
+      '<a href="https://x.com/post/1"><img src="images/statement.png" width="1200" alt="Statement" /></a>',
+      '',
+      '[ref-paper]: https://arxiv.org/abs/2401.00001',
+      '',
+      '[^fn1]: 这是脚注的完整原文内容。',
+      '',
+    ].join('\n');
+
+    expect(assessWysiwygCompatibility(complexArticle, 'zh-CN').safe).toBe(true);
+
+    const hostEl = document.createElement('div');
+    const editor = new Editor({
+      element: hostEl,
+      extensions: [
+        StarterKit,
+        MarkdownImage,
+        RawMarkdownBlock.configure({
+          getMediaContext: () => ({
+            wsPort: 54321,
+            wsToken: 'tok_abc',
+            filePath: '/Users/test/Clippings/post.md',
+          }),
+        }),
+        RawMarkdownInline.configure({
+          getMediaContext: () => ({
+            wsPort: 54321,
+            wsToken: 'tok_abc',
+            filePath: '/Users/test/Clippings/post.md',
+          }),
+        }),
+      ],
+      content: markdownBodyToHtml(complexArticle),
+    });
+
+    try {
+      // Visual preview renders live `<img>` for both `![[images/arch.png|480]]` AND `<a ...><img .../></a>`!
+      const imgs = hostEl.querySelectorAll('img.vmark-inline-img');
+      expect(imgs.length).toBe(2);
+
+      // Serialization back to Markdown is 100% byte-for-byte lossless!
+      const savedMd = htmlToMarkdownBody(editor.getHTML());
+      expect(savedMd).toBe(complexArticle);
     } finally {
       editor.destroy();
     }

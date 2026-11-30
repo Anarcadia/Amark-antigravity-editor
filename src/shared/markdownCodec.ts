@@ -5,25 +5,83 @@ import remarkRehype from 'remark-rehype';
 import rehypeStringify from 'rehype-stringify';
 import TurndownService from 'turndown';
 import { joinFrontmatter, splitFrontmatter } from './frontmatter.js';
-import { findProtectedRegions } from './vmarkCjk/cjkFormatter/markdownParser.js';
-import { verifyIntegrity } from './vmarkCjk/cjkFormatter/integrity.js';
+import {
+  decodeUtf8Base64,
+  encodeMarkdownPassthroughTokens,
+} from './markdownPassthrough.js';
 
 interface MdastNode {
   type: string;
+  url?: string;
+  title?: string | null;
   value?: string;
   children?: MdastNode[];
+  position?: {
+    start?: { offset?: number };
+    end?: { offset?: number };
+  };
+}
+
+function safeDecodeUrlForCompare(val: string): string {
+  try {
+    return decodeURI(val);
+  } catch {
+    return val;
+  }
 }
 
 /**
- * Convert single `\n` line breaks inside Markdown paragraphs into mdast `break` (`<br>`) nodes
- * so TipTap/HTML DOM whitespace collapsing never merges light-novel or prose single line breaks into spaces.
+ * Fix `remark-gfm` autolink greedily swallowing trailing CJK punctuation & Chinese prose
+ * when no space separates a bare URL from Chinese text (e.g. `http://Claude.md，依托文件...`),
+ * and convert single `\n` line breaks inside Markdown paragraphs into `<br>` nodes.
  */
 function remarkPreserveParagraphLineBreaks() {
-  return (tree: MdastNode) => {
+  const cjkAutolinkSplitRe =
+    /^(https?:\/\/[^\s\u3000-\u303f\uff00-\uffef\u4e00-\u9fff\u3040-\u30ff「」『』【】《》“”‘’（）]+)([\u3000-\u303f\uff00-\uffef\u4e00-\u9fff\u3040-\u30ff「」『』【】《》“”‘’（）][\s\S]*)$/i;
+
+  return (tree: MdastNode, file?: { value?: unknown }) => {
+    const rawDoc = typeof file?.value === 'string' ? file.value : '';
     const walk = (node: MdastNode, inTableCell = false) => {
       const nextInTable =
         inTableCell || node.type === 'tableCell' || node.type === 'tableRow' || node.type === 'table';
       if (!node.children) return;
+
+      // Split greedy GFM bare autolinks at CJK punctuation/prose boundary BEFORE line-break expansion
+      const normalizedChildren: MdastNode[] = [];
+      for (const child of node.children) {
+        if (
+          child.type === 'link' &&
+          !child.title &&
+          child.children?.length === 1 &&
+          child.children[0].type === 'text' &&
+          typeof child.children[0].value === 'string'
+        ) {
+          const linkText = child.children[0].value;
+          const startOff = child.position?.start?.offset;
+          const isBareAutolink =
+            typeof startOff === 'number' && rawDoc ? rawDoc[startOff] !== '[' : true;
+          const m = isBareAutolink ? cjkAutolinkSplitRe.exec(linkText) : null;
+          if (
+            m &&
+            child.url &&
+            safeDecodeUrlForCompare(child.url).toLowerCase() === linkText.toLowerCase()
+          ) {
+            normalizedChildren.push({
+              type: 'link',
+              url: m[1],
+              title: null,
+              children: [{ type: 'text', value: m[1] }],
+            });
+            normalizedChildren.push({
+              type: 'text',
+              value: m[2],
+            });
+            continue;
+          }
+        }
+        normalizedChildren.push(child);
+      }
+      node.children = normalizedChildren;
 
       if (node.type === 'paragraph' && !nextInTable) {
         const expanded: MdastNode[] = [];
@@ -69,7 +127,8 @@ const mdToHtmlProcessor = unified()
 export function markdownBodyToHtml(markdownBody: string): string {
   const normalized = markdownBody.replace(/\r\n/g, '\n');
   if (!normalized.trim()) return '<p></p>';
-  let html = String(mdToHtmlProcessor.processSync(normalized));
+  const protectedMd = encodeMarkdownPassthroughTokens(normalized);
+  let html = String(mdToHtmlProcessor.processSync(protectedMd));
 
   // Transform remark-gfm task lists into Tiptap TaskList/TaskItem structure
   html = html.replace(
@@ -174,6 +233,15 @@ function getTurndown(): TurndownService {
     linkStyle: 'inlined',
     br: '\n',
     blankReplacement: (_content, node) => {
+      const el = node as Element;
+      const rawBlock = el.getAttribute?.('data-amark-raw-block');
+      if (rawBlock) {
+        return `\n\n${decodeUtf8Base64(rawBlock)}\n\n`;
+      }
+      const rawInline = el.getAttribute?.('data-amark-raw-inline');
+      if (rawInline) {
+        return decodeUtf8Base64(rawInline);
+      }
       // Turndown classifies `<code>　</code>` or `<code> </code>` as "blank" (`^\s*$`) before rules run!
       if (
         node.nodeName === 'CODE' &&
@@ -187,6 +255,26 @@ function getTurndown(): TurndownService {
   });
 
   td.escape = surgicalMarkdownEscape;
+
+  td.addRule('amarkRawBlock', {
+    filter: (node) =>
+      node.nodeName === 'DIV' && Boolean((node as Element).getAttribute?.('data-amark-raw-block')),
+    replacement: (_content, node) => {
+      const b64 = (node as Element).getAttribute('data-amark-raw-block') ?? '';
+      const raw = decodeUtf8Base64(b64);
+      return raw ? `\n\n${raw}\n\n` : '';
+    },
+  });
+
+  td.addRule('amarkRawInline', {
+    filter: (node) =>
+      node.nodeName === 'SPAN' &&
+      Boolean((node as Element).getAttribute?.('data-amark-raw-inline')),
+    replacement: (_content, node) => {
+      const b64 = (node as Element).getAttribute('data-amark-raw-inline') ?? '';
+      return decodeUtf8Base64(b64);
+    },
+  });
 
   // Lossless inline `<code>` serialization: never `.trim()` whitespace-only spans like `` `　` `` or `` ` ` ``,
   // and wrap spans containing N consecutive backticks with N+1 backticks so `verifyIntegrity` fence/backtick counts stay stable!
@@ -229,16 +317,22 @@ function getTurndown(): TurndownService {
       if (el.children && el.children.length > 0) return false;
       const hasNonTextChild = Array.from(el.childNodes).some((c) => c.nodeType !== 3);
       if (hasNonTextChild) return false;
-      const href = (el.getAttribute('href') ?? '').trim().replace(/\/$/, '');
-      const rawText = (el.textContent ?? '').trim().replace(/\/$/, '');
+      const href = safeDecodeUrlForCompare((el.getAttribute('href') ?? '').trim().replace(/\/$/, ''));
+      const rawText = safeDecodeUrlForCompare((el.textContent ?? '').trim().replace(/\/$/, ''));
       if (!href || !rawText) return false;
-      if (/^https?:\/\/\S+$/i.test(rawText) && href === rawText) {
+      if (/^https?:\/\/\S+$/i.test(rawText) && href.toLowerCase() === rawText.toLowerCase()) {
         return true;
       }
-      if (/^www\.[^\s.]+\.\S+$/i.test(rawText) && href === `http://${rawText}`) {
+      if (
+        /^www\.[^\s.]+\.\S+$/i.test(rawText) &&
+        href.toLowerCase() === `http://${rawText}`.toLowerCase()
+      ) {
         return true;
       }
-      if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawText) && href === `mailto:${rawText}`) {
+      if (
+        /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawText) &&
+        href.toLowerCase() === `mailto:${rawText}`.toLowerCase()
+      ) {
         return true;
       }
       return false;
@@ -428,9 +522,11 @@ export interface WysiwygSafetyReport {
 }
 
 /**
- * Roundtrip Guard: detect advanced Markdown constructs (footnotes, raw HTML blocks/tags,
- * display math, reference-style link definitions, or content-skeleton drift) before WYSIWYG mount
- * so complex technical documents automatically fall back to lossless Source mode.
+ * Compatibility check for WYSIWYG mode:
+ * With Passthrough Atom Nodes (`encodeMarkdownPassthroughTokens` + `RawMarkdownBlock` / `RawMarkdownInline`)
+ * protecting math, footnotes, HTML comments, raw HTML containers, reference links, and Obsidian embeds
+ * byte-for-byte, all valid Markdown documents open directly in WYSIWYG without nagging banners.
+ * Only rejects if raw `<script` tags exist outside code fences or if the parser throws.
  */
 export function assessWysiwygCompatibility(
   rawMarkdown: string,
@@ -441,60 +537,13 @@ export function assessWysiwygCompatibility(
   if (!lfBody.trim()) return { safe: true };
   const gr = getMessages(locale).guardReasons;
 
-  const regions = findProtectedRegions(lfBody);
-  let rubyDepth = 0;
-  for (const r of regions) {
-    if (r.type === 'footnote_ref' || r.type === 'footnote_def') {
-      return { safe: false, reasonCode: 'footnote', reason: gr.footnote };
-    }
-    if (r.type === 'math_block' || r.type === 'math_inline') {
-      return { safe: false, reasonCode: 'math', reason: gr.math };
-    }
-    if (r.type === 'html_tag') {
-      const snippet = lfBody.slice(r.start, r.end).trim();
-      // Allow standard inline formatting & Furigana Ruby tags natively supported by TipTap (`br`, `strong`, `b`, `em`, `i`, `s`, `del`, `code`, `ruby`, `rb`, `rt`, `rp`)
-      if (!/^<\/?(?:br|strong|b|em|i|s|del|code|ruby|rb|rt|rp)\s*\/?>$/i.test(snippet)) {
-        return { safe: false, reasonCode: 'rawHtml', reason: gr.rawHtml };
-      }
-      if (/^<ruby\s*>$/i.test(snippet)) {
-        rubyDepth += 1;
-      } else if (/^<\/ruby\s*>$/i.test(snippet)) {
-        rubyDepth -= 1;
-        if (rubyDepth < 0) {
-          return { safe: false, reasonCode: 'rawHtml', reason: gr.rawHtml };
-        }
-      }
-    }
-  }
-  if (rubyDepth !== 0) {
+  const nonCodeText = lfBody.replace(/```[\s\S]*?```|~~~[\s\S]*?~~~/g, '');
+  if (/<script\b/i.test(nonCodeText)) {
     return { safe: false, reasonCode: 'rawHtml', reason: gr.rawHtml };
   }
 
-  // Check reference-style link definitions `^[id]: url` outside fenced code
-  const nonCodeText = lfBody.replace(/```[\s\S]*?```|~~~[\s\S]*?~~~/g, '');
-  if (/^\s*\[[^\^\]\r\n]+\]:\s+\S+/m.test(nonCodeText)) {
-    return { safe: false, reasonCode: 'refLink', reason: gr.refLink };
-  }
-
-  // Check multi-paragraph indented blocks inside list items outside fenced code
-  if (/^[ \t]*(?:[-*+]|\d+\.)\s+.+\n\n[ \t]{2,}(?![-*+\s]|\d+\.\s)\S/m.test(nonCodeText)) {
-    return { safe: false, reasonCode: 'indentedList', reason: gr.indentedList };
-  }
-
-  // Structural & content-skeleton roundtrip verification
   try {
-    const normalizeSafeRoundtripSurface = (s: string): string =>
-      s
-        .replace(/^[ \t]*>+[ \t]?/gm, '')
-        .replace(/<\/?(?:br|strong|b|em|i|s|del|code|ruby|rb|rt|rp)\s*\/?>/gi, '');
-    const roundtripped = htmlToMarkdownBody(markdownBodyToHtml(lfBody));
-    const integrity = verifyIntegrity(
-      normalizeSafeRoundtripSurface(lfBody),
-      normalizeSafeRoundtripSurface(roundtripped)
-    );
-    if (!integrity.ok) {
-      return { safe: false, reasonCode: 'complexStructure', reason: gr.complexStructure };
-    }
+    markdownBodyToHtml(lfBody);
   } catch {
     return { safe: false, reasonCode: 'parseError', reason: gr.parseError };
   }

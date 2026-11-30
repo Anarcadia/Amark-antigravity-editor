@@ -6,6 +6,7 @@ import TaskList from '@tiptap/extension-task-list';
 import TaskItem from '@tiptap/extension-task-item';
 import { CJKLetterSpacing } from '../extensions/cjkLetterSpacing/plugin.js';
 import { MarkdownImage, type MediaPreviewRuntimeContext } from '../extensions/markdownImage.js';
+import { RawMarkdownBlock, RawMarkdownInline } from '../extensions/markdownPassthrough.js';
 import { JapaneseRuby } from '../extensions/japaneseRuby.js';
 import {
   computeMarkdownSelectionLines,
@@ -105,6 +106,12 @@ export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
     extensions: [
       StarterKit,
       MarkdownImage.configure({
+        getMediaContext: () => mediaContextRef.current,
+      }),
+      RawMarkdownBlock.configure({
+        getMediaContext: () => mediaContextRef.current,
+      }),
+      RawMarkdownInline.configure({
         getMediaContext: () => mediaContextRef.current,
       }),
       JapaneseRuby,

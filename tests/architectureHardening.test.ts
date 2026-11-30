@@ -77,15 +77,17 @@ describe('P0-1: Lossless WYSIWYG codec, table idempotence & Roundtrip Guard', ()
     expect(rt2).toBe(rt1);
   });
 
-  it('triggers Roundtrip Guard for footnotes, raw HTML tags, math blocks, and reference links', () => {
-    expect(assessWysiwygCompatibility('正文带脚注[^1]\n\n[^1]: 注释内容\n').safe).toBe(false);
-    expect(assessWysiwygCompatibility('正文带折叠块\n\n<details><summary>展开</summary>内容</details>\n').safe).toBe(
-      false
-    );
-    expect(assessWysiwygCompatibility('公式：\n\n$$E = mc^2$$\n').safe).toBe(false);
-    expect(assessWysiwygCompatibility('参考[链接][ref]\n\n[ref]: https://example.com\n').safe).toBe(
-      false
-    );
+  it('opens footnotes, raw HTML blocks, math blocks, and reference links directly in WYSIWYG with 100% lossless passthrough', () => {
+    const samples = [
+      '正文带脚注[^1]\n\n[^1]: 注释内容\n',
+      '正文带折叠块\n\n<details><summary>展开</summary>内容</details>\n',
+      '公式：\n\n$$E = mc^2$$\n',
+      '参考[链接][ref]\n\n[ref]: https://example.com\n',
+    ];
+    for (const s of samples) {
+      expect(assessWysiwygCompatibility(s).safe).toBe(true);
+      expect(replaceBodyFromHtml(s, markdownBodyToHtml(s))).toBe(s);
+    }
   });
 
   it('maps WYSIWYG selection text to accurate 1-based Markdown file lines including frontmatter', () => {
