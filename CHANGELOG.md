@@ -2,6 +2,13 @@
 
 All notable changes to **Amark** (`Amark-antigravity-editor`) are documented in this file.
 
+## [0.3.0-beta.8] - 2026-11-30
+
+### Changed
+- **Button-Locked `amark_edit` Writeback Suffix & Pure User Prompt Presets**:
+  - Decoupled tool-routing instructions from user-facing prompt presets across `zh-CN`, `en`, and `ja`: `deAiDefaultPrompt`, `expandDefaultPrompt`, and all 3 `reformatPresets` now contain 100% pure literary and layout instructions without `amark_edit` boilerplate.
+  - Permanently locked button-specific execution tails in `buildQuickAiChatMessage()` (`de_ai` / `expand` / `reformat` enforce direct in-place `amark_edit` replacement; `ask` applies conditional `amark_edit` on edits while allowing direct Q&A replies), with automatic deduplicating migration (`stripLegacyAmarkEditTail`) for previously saved custom presets.
+
 ## [0.3.0-beta.7] - 2026-11-30
 
 ### Added
