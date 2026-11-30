@@ -5,6 +5,7 @@ import {
   getMessages,
   getReformatPreset,
   resolveEffectiveLocale,
+  stripLegacyAmarkEditTail,
   type AmarkMessages,
   type ReformatPresetEntry,
 } from '../shared/i18n/index.js';
@@ -62,8 +63,10 @@ export const I18nProvider: React.FC<{
       rawLocale: locale,
       m: msgs,
       fmt: formatMsg,
-      effectiveDeAiPrompt: deAiPrompt.trim() || msgs.floatingAi.deAiDefaultPrompt,
-      effectiveExpandPrompt: expandPrompt.trim() || msgs.floatingAi.expandDefaultPrompt,
+      effectiveDeAiPrompt:
+        stripLegacyAmarkEditTail(deAiPrompt) || msgs.floatingAi.deAiDefaultPrompt,
+      effectiveExpandPrompt:
+        stripLegacyAmarkEditTail(expandPrompt) || msgs.floatingAi.expandDefaultPrompt,
       effectiveReformatPreset: getReformatPreset(effective, reformatPresetId),
     };
   }, [effective, locale, deAiPrompt, expandPrompt, reformatPresetId]);

@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { LayoutList, MessageSquarePlus, Pin, Send, Sparkles, Wand2 } from 'lucide-react';
-import type { SelectionInfo } from '../../shared/protocol.js';
+import type { QuickAiActionKind, SelectionInfo } from '../../shared/protocol.js';
 import { useI18n } from '../i18n.js';
 
 interface SelectionBubbleBarProps {
@@ -9,7 +9,11 @@ interface SelectionBubbleBarProps {
   selection: SelectionInfo;
   justPinned: boolean;
   onPin: () => void;
-  onAiAction: (promptPrefix: string, selection: SelectionInfo) => void;
+  onAiAction: (
+    actionKind: QuickAiActionKind,
+    promptPrefix: string,
+    selection: SelectionInfo
+  ) => void;
 }
 
 export const SelectionBubbleBar: React.FC<SelectionBubbleBarProps> = ({
@@ -41,7 +45,7 @@ export const SelectionBubbleBar: React.FC<SelectionBubbleBarProps> = ({
     e.preventDefault();
     const q = askInput.trim();
     if (!q) return;
-    onAiAction(q, selection);
+    onAiAction('ask', q, selection);
     setAskOpen(false);
     setAskInput('');
   };
@@ -70,7 +74,7 @@ export const SelectionBubbleBar: React.FC<SelectionBubbleBarProps> = ({
             type="button"
             className="vmark-btn"
             onMouseDown={(e) => e.preventDefault()}
-            onClick={() => onAiAction(effectiveDeAiPrompt, selection)}
+            onClick={() => onAiAction('de_ai', effectiveDeAiPrompt, selection)}
             title={m.floatingAi.deAiTitle}
           >
             <Wand2 size={12} />
@@ -80,7 +84,7 @@ export const SelectionBubbleBar: React.FC<SelectionBubbleBarProps> = ({
             type="button"
             className="vmark-btn"
             onMouseDown={(e) => e.preventDefault()}
-            onClick={() => onAiAction(effectiveExpandPrompt, selection)}
+            onClick={() => onAiAction('expand', effectiveExpandPrompt, selection)}
             title={m.floatingAi.expandTitle}
           >
             <Sparkles size={12} />
@@ -90,7 +94,7 @@ export const SelectionBubbleBar: React.FC<SelectionBubbleBarProps> = ({
             type="button"
             className="vmark-btn"
             onMouseDown={(e) => e.preventDefault()}
-            onClick={() => onAiAction(effectiveReformatPreset.prompt, selection)}
+            onClick={() => onAiAction('reformat', effectiveReformatPreset.prompt, selection)}
             title={fmt(m.floatingAi.reformatTitle, { preset: effectiveReformatPreset.name })}
           >
             <LayoutList size={12} />

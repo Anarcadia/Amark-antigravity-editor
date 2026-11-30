@@ -34,6 +34,8 @@ export type TypographyTemplateId =
 
 export type ReformatPresetId = 'unicode-plain' | 'markdown-repair' | 'obsidian-syntax';
 
+export type QuickAiActionKind = 'de_ai' | 'expand' | 'reformat' | 'ask';
+
 export interface AmarkSettings {
   locale: LocaleId;
   themeMode: ThemeMode;

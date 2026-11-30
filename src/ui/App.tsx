@@ -14,10 +14,17 @@ import {
   type EditorMode,
   type HostFileDescriptor,
   type LocaleId,
+  type QuickAiActionKind,
   type SelectionInfo,
   type TransportKind,
 } from '../shared/protocol.js';
-import { formatMsg, getMessages } from '../shared/i18n/index.js';
+import {
+  buildQuickAiChatMessage,
+  formatMsg,
+  getMessages,
+  resolveActionLockedSuffix,
+  stripLegacyAmarkEditTail,
+} from '../shared/i18n/index.js';
 import { I18nProvider } from './i18n.js';
 import {
   AdaptiveEditorTransport,
@@ -677,18 +684,22 @@ export const AppRoot: React.FC<AppRootProps> = ({
   }, []);
 
   const handleQuickAiAction = useCallback(
-    (promptPrefix: string, sel: SelectionInfo) => {
+    (actionKind: QuickAiActionKind, promptPrefix: string, sel: SelectionInfo) => {
       const cur = snapshotRef.current;
-      const msgDict = getMessages(cur?.settings?.locale);
+      const curLocale = cur?.settings?.locale;
+      const msgDict = getMessages(curLocale);
       const docLabel = cur?.filePath ?? cur?.title ?? msgDict.app.currentDocFallback;
-      // Scheme B: user chat message carries ONLY the concise instruction + file/line pointer;
-      // the selected passage itself is injected ONCE via the background PreInvocation hook!
-      const msg = formatMsg(msgDict.app.quickAiMessage, {
-        prompt: promptPrefix,
+      // Scheme B + Locked Button Tail:
+      // User prompt presets stay 100% pure literary/layout instructions; the `amark_edit` writeback
+      // routing tail is non-customizable and automatically appended based on `actionKind`!
+      const msg = buildQuickAiChatMessage({
+        actionKind,
+        promptPrefix,
         doc: docLabel,
-        from: sel.fromLine,
-        to: sel.toLine,
-        rev: cur?.revision ?? 'rev-1',
+        fromLine: sel.fromLine,
+        toLine: sel.toLine,
+        revision: cur?.revision ?? 'rev-1',
+        locale: curLocale,
       });
 
       if (caps.canMessage) {
@@ -712,12 +723,16 @@ export const AppRoot: React.FC<AppRootProps> = ({
       // Global full-screen mode (outside an active conversation):
       // Queue seamless handoff so opening a new (or existing) conversation on the left
       // automatically injects the request and pops this exact document into the right side pane!
+      const handoffPrompt = `${stripLegacyAmarkEditTail(promptPrefix)} ${resolveActionLockedSuffix(
+        actionKind,
+        cur?.settings?.locale
+      )}`.trim();
       try {
-        void navigator.clipboard?.writeText(promptPrefix);
+        void navigator.clipboard?.writeText(handoffPrompt);
       } catch {
         // clipboard optional
       }
-      void transportRef.current?.queueGlobalHandoff(promptPrefix, sel);
+      void transportRef.current?.queueGlobalHandoff(handoffPrompt, sel);
     },
     [caps.canMessage, caps.canContext, mcpApp]
   );

@@ -1,4 +1,4 @@
-import type { LocaleId, ReformatPresetId } from '../protocol.js';
+import type { LocaleId, QuickAiActionKind, ReformatPresetId } from '../protocol.js';
 import { ZH_CN_MESSAGES, type AmarkMessages } from './zh-CN.js';
 import { EN_MESSAGES } from './en.js';
 import { JA_MESSAGES } from './ja.js';
@@ -74,5 +74,58 @@ export function formatMsg(
   return template.replace(/\{([a-zA-Z0-9_]+)\}/g, (_match, key: string) => {
     const val = vars[key];
     return val === undefined || val === null ? '' : String(val);
+  });
+}
+
+/**
+ * Strip legacy `amark_edit` boilerplate from previously saved user custom presets so
+ * migrating users never see or send duplicated writeback tails.
+ */
+export function stripLegacyAmarkEditTail(rawPrompt: string): string {
+  if (!rawPrompt) return '';
+  const cleaned = rawPrompt
+    .replace(
+      /[，,；;。.\s]*(?:并)?(?:完成后请|请)?(?:直接)?调用\s*`?amark_edit`?[^。\r\n]*[。.]?\s*$/iu,
+      ''
+    )
+    .replace(
+      /[,;.\s]*(?:and\s+)?call\s+`?amark_edit`?\s+directly\s+to\s+update\s+the\s+right-pane\s+document\s+in\s+place\.?\s*$/iu,
+      ''
+    )
+    .replace(
+      /[、。.\s]*完了後[、\s]*ただちに\s*`?amark_edit`?\s*を呼び出して右側の本文を直接置換してください[。.]?\s*$/iu,
+      ''
+    )
+    .trim();
+  return cleaned || rawPrompt.trim();
+}
+
+export function resolveActionLockedSuffix(
+  actionKind: QuickAiActionKind,
+  locale?: LocaleId | string | null
+): string {
+  const m = getMessages(locale);
+  return actionKind === 'ask' ? m.app.quickAiAskSuffix : m.app.quickAiRewriteSuffix;
+}
+
+export function buildQuickAiChatMessage(params: {
+  actionKind: QuickAiActionKind;
+  promptPrefix: string;
+  doc: string;
+  fromLine: number;
+  toLine: number;
+  revision: string;
+  locale?: LocaleId | string | null;
+}): string {
+  const m = getMessages(params.locale);
+  const cleanPrompt = stripLegacyAmarkEditTail(params.promptPrefix);
+  const suffix = resolveActionLockedSuffix(params.actionKind, params.locale);
+  return formatMsg(m.app.quickAiMessage, {
+    prompt: cleanPrompt,
+    suffix,
+    doc: params.doc,
+    from: params.fromLine,
+    to: params.toLine,
+    rev: params.revision,
   });
 }

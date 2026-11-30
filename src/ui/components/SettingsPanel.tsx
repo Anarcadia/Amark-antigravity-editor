@@ -24,7 +24,11 @@ import type {
   TransportKind,
   TypographyTemplateId,
 } from '../../shared/protocol.js';
-import { LOCALE_OPTIONS, getReformatPresetList } from '../../shared/i18n/index.js';
+import {
+  LOCALE_OPTIONS,
+  getReformatPresetList,
+  stripLegacyAmarkEditTail,
+} from '../../shared/i18n/index.js';
 import { getShortcutLabels } from '../../shared/displayPaths.js';
 import { HeaderRightCluster } from './HeaderRightCluster.js';
 import { useI18n } from '../i18n.js';
@@ -54,51 +58,49 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   const s = m.settings;
   const isSystemFollow = (settings.themeMode ?? 'system') === 'system';
 
-  const hasCustomDeAi = Boolean((settings.deAiPrompt ?? '').trim());
-  const hasCustomExpand = Boolean((settings.expandPrompt ?? '').trim());
+  const cleanSavedDeAi = stripLegacyAmarkEditTail(settings.deAiPrompt ?? '');
+  const cleanSavedExpand = stripLegacyAmarkEditTail(settings.expandPrompt ?? '');
+  const hasCustomDeAi = Boolean(cleanSavedDeAi);
+  const hasCustomExpand = Boolean(cleanSavedExpand);
 
   const [deAiDraft, setDeAiDraft] = useState<string>(
-    (settings.deAiPrompt ?? '').trim() || m.floatingAi.deAiDefaultPrompt
+    cleanSavedDeAi || m.floatingAi.deAiDefaultPrompt
   );
   const [expandDraft, setExpandDraft] = useState<string>(
-    (settings.expandPrompt ?? '').trim() || m.floatingAi.expandDefaultPrompt
+    cleanSavedExpand || m.floatingAi.expandDefaultPrompt
   );
 
   useEffect(() => {
-    setDeAiDraft((settings.deAiPrompt ?? '').trim() || m.floatingAi.deAiDefaultPrompt);
-  }, [settings.deAiPrompt, m.floatingAi.deAiDefaultPrompt]);
+    setDeAiDraft(cleanSavedDeAi || m.floatingAi.deAiDefaultPrompt);
+  }, [cleanSavedDeAi, m.floatingAi.deAiDefaultPrompt]);
 
   useEffect(() => {
-    setExpandDraft((settings.expandPrompt ?? '').trim() || m.floatingAi.expandDefaultPrompt);
-  }, [settings.expandPrompt, m.floatingAi.expandDefaultPrompt]);
+    setExpandDraft(cleanSavedExpand || m.floatingAi.expandDefaultPrompt);
+  }, [cleanSavedExpand, m.floatingAi.expandDefaultPrompt]);
 
   const commitDeAiPreset = (raw: string) => {
-    const trimmed = raw.trim();
+    const trimmed = stripLegacyAmarkEditTail(raw);
     const nextVal = !trimmed || trimmed === m.floatingAi.deAiDefaultPrompt ? '' : trimmed;
     if (nextVal !== (settings.deAiPrompt ?? '')) {
       onUpdateSettings({ deAiPrompt: nextVal });
     }
-    if (!nextVal) {
-      setDeAiDraft(m.floatingAi.deAiDefaultPrompt);
-    }
+    setDeAiDraft(nextVal || m.floatingAi.deAiDefaultPrompt);
   };
 
   const commitExpandPreset = (raw: string) => {
-    const trimmed = raw.trim();
+    const trimmed = stripLegacyAmarkEditTail(raw);
     const nextVal = !trimmed || trimmed === m.floatingAi.expandDefaultPrompt ? '' : trimmed;
     if (nextVal !== (settings.expandPrompt ?? '')) {
       onUpdateSettings({ expandPrompt: nextVal });
     }
-    if (!nextVal) {
-      setExpandDraft(m.floatingAi.expandDefaultPrompt);
-    }
+    setExpandDraft(nextVal || m.floatingAi.expandDefaultPrompt);
   };
 
   const deAiDirty =
-    deAiDraft.trim() !== ((settings.deAiPrompt ?? '').trim() || m.floatingAi.deAiDefaultPrompt);
+    stripLegacyAmarkEditTail(deAiDraft) !== (cleanSavedDeAi || m.floatingAi.deAiDefaultPrompt);
   const expandDirty =
-    expandDraft.trim() !==
-    ((settings.expandPrompt ?? '').trim() || m.floatingAi.expandDefaultPrompt);
+    stripLegacyAmarkEditTail(expandDraft) !==
+    (cleanSavedExpand || m.floatingAi.expandDefaultPrompt);
 
   const reformatPresets = getReformatPresetList(locale);
   const activeReformatId = settings.reformatPresetId ?? 'unicode-plain';
@@ -498,6 +500,11 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                 onChange={(e) => setExpandDraft(e.target.value)}
                 onBlur={() => commitExpandPreset(expandDraft)}
               />
+            </div>
+
+            <div className="vmark-readonly-prompt-head" style={{ padding: '2px 2px 0' }}>
+              <Lock size={11} />
+              <span>{s.aiPresetLockedTailNote}</span>
             </div>
           </div>
         </section>

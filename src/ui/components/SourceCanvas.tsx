@@ -6,7 +6,7 @@ import { searchKeymap, highlightSelectionMatches } from '@codemirror/search';
 import { markdown } from '@codemirror/lang-markdown';
 import { languages } from '@codemirror/language-data';
 import { syntaxHighlighting, defaultHighlightStyle } from '@codemirror/language';
-import type { SelectionInfo } from '../../shared/protocol.js';
+import type { QuickAiActionKind, SelectionInfo } from '../../shared/protocol.js';
 import { SelectionBubbleBar } from './SelectionBubbleBar.js';
 
 interface SourceCanvasProps {
@@ -15,7 +15,11 @@ interface SourceCanvasProps {
   onFullChange: (nextMarkdown: string) => void;
   onSelectionChange: (selection: SelectionInfo) => void;
   onPinSelection: (selection: SelectionInfo) => void;
-  onQuickAiAction: (promptPrefix: string, selection: SelectionInfo) => void;
+  onQuickAiAction: (
+    actionKind: QuickAiActionKind,
+    promptPrefix: string,
+    selection: SelectionInfo
+  ) => void;
 }
 
 export const SourceCanvas: React.FC<SourceCanvasProps> = ({

@@ -74,11 +74,11 @@ export const ZH_CN_MESSAGES = {
     deAiBtn: '去AI味',
     deAiTitle: '抹除翻译腔与 AI 套话，还原真人自然语感（可在设置页调整预设提示词）',
     deAiDefaultPrompt:
-      '请对以下选中段落进行「去AI味」改写：删去生硬连接词、工整排比、空洞套话与翻译腔，贴合上下文原有的叙事语气与呼吸节奏，用自然、克制、有真人语感的文字重写，并直接调用 amark_edit 在右侧正文中原位替换',
+      '请对以下选中段落进行「去AI味」改写：删去生硬连接词、工整排比、空洞套话与翻译腔，贴合上下文原有的叙事语气与呼吸节奏，用自然、克制、有真人语感的文字重写。',
     expandBtn: '扩写',
     expandTitle: '顺着上下文脉络补充细节画面或推演层次（可在设置页调整预设提示词）',
     expandDefaultPrompt:
-      '请顺着上下文的文风与脉络，对以下选中段落进行自然「扩写」：补充具象细节、动作画面、感官层次或逻辑推演，严禁注水堆砌形容词与 AI 套话，并直接调用 amark_edit 在右侧正文中原位替换',
+      '请顺着上下文的文风与脉络，对以下选中段落进行自然「扩写」：补充具象细节、动作画面、感官层次或逻辑推演，严禁注水堆砌形容词与 AI 套话。',
     reformatBtn: '转排版',
     reformatTitle: '按设置页选定的转排版模式转换（当前：{preset}）',
     reformatPresets: {
@@ -86,19 +86,19 @@ export const ZH_CN_MESSAGES = {
         name: 'unicode纯文本排版',
         desc: '将 Markdown 格式转换为 Unicode 符号、标准字符与空行呼吸感组合的纯文本视觉排版。',
         prompt:
-          '请在不删改原文核心信息与语气的前提下，将以下选中段落从 Markdown 格式转换为「unicode纯文本排版」：去除 #、**、*、>、-、``` 等裸露 Markdown 语法标记，改用精选 Unicode 标准符号与字符层级（如「」/『』、▍/▏引言线、◆/▸/• 列表符、①②③ 序号、───/═══ 分隔线、【】/〖〗小标题框）配合恰当的空行来模拟丰富的排版效果；完成后请直接调用 amark_edit 在右侧正文中原位更新',
+          '请在不删改原文核心信息与语气的前提下，将以下选中段落从 Markdown 格式转换为「unicode纯文本排版」：去除 #、**、*、>、-、``` 等裸露 Markdown 语法标记，改用精选 Unicode 标准符号与字符层级（如「」/『』、▍/▏引言线、◆/▸/• 列表符、①②③ 序号、───/═══ 分隔线、【】/〖〗小标题框）配合恰当的空行来模拟丰富的排版效果。',
       },
       markdownRepair: {
         name: '综合markdown修复',
         desc: '不改文意修复错乱 Markdown：重点根治中文 ** 强调因前后字符/标点空格关系导致的错位、失效与溢出，并修复错误分段、丢失分段与过多空行。',
         prompt:
-          '请严格遵循「只修排版与标记、绝不改写作者原意与语气」原则，对以下选中段落执行「综合markdown修复」：（1）重点修复中文易出错的 **...** 强调符号——消除 ** 内部首尾多余空格，还原误转义的 \\*\\*...\\*\\*，修正因 ** 与前后中文标点（引号/括号/冒号）及汉字紧贴空格关系不当引发的强调失效、范围错位与跨句漏出（如将卡在 ** 边缘导致解析失效的「」/“”/（）移至外侧，或在 **标签：** 与紧贴后文之间补空格，必要时对易溢出的段首标签改用 <strong>...</strong> 精确锁界，严禁误把整段加粗）；（2）酌情修复其他异常排版状态——合并句中被硬回车打断的错误分段、为粘连成团的文字恢复丢失的合理分段、将异常过多的连续空行收敛为标准空行，并修复标题/列表缺失空格，保护代码块、链接与图片引用完好；完成后请直接调用 amark_edit 在右侧正文中原位更新',
+          '请严格遵循「只修排版与标记、绝不改写作者原意与语气」原则，对以下选中段落执行「综合markdown修复」：（1）重点修复中文易出错的 **...** 强调符号——消除 ** 内部首尾多余空格，还原误转义的 \\*\\*...\\*\\*，修正因 ** 与前后中文标点（引号/括号/冒号）及汉字紧贴空格关系不当引发的强调失效、范围错位与跨句漏出（如将卡在 ** 边缘导致解析失效的「」/“”/（）移至外侧，或在 **标签：** 与紧贴后文之间补空格，必要时对易溢出的段首标签改用 <strong>...</strong> 精确锁界，严禁误把整段加粗）；（2）酌情修复其他异常排版状态——合并句中被硬回车打断的错误分段、为粘连成团的文字恢复丢失的合理分段、将异常过多的连续空行收敛为标准空行，并修复标题/列表缺失空格，保护代码块、链接与图片引用完好。',
       },
       obsidianSyntax: {
         name: 'obsidian语法转换',
         desc: '将圈选文字的任意杂乱格式统一转换并修复为 Obsidian 标准 Markdown（Callout、双链、任务列表、公式与高亮等）。',
         prompt:
-          '请在不改变原文内容含义的前提下，将以下选中段落的任何格式按照「Obsidian 标准 Markdown（Obsidian Flavored Markdown）」规范进行转换修复：统一标准 ATX 标题、GFM 列表/任务列表（- [ ] / - [x]）与表格，将提示/引述块规范化为 Obsidian Callout 语法（> [!note] / > [!tip] / > [!warning] 等），规范代码块语言标记、行内/块级公式（$...$ / $$...$$）、高亮（==...==）与标准脚注（[^1]），保留并修复内部双链（[[...]]）与嵌入引用（![[...]]），清理不兼容的杂乱 HTML 或错位强调符号；完成后请直接调用 amark_edit 在右侧正文中原位更新',
+          '请在不改变原文内容含义的前提下，将以下选中段落的任何格式按照「Obsidian 标准 Markdown（Obsidian Flavored Markdown）」规范进行转换修复：统一标准 ATX 标题、GFM 列表/任务列表（- [ ] / - [x]）与表格，将提示/引述块规范化为 Obsidian Callout 语法（> [!note] / > [!tip] / > [!warning] 等），规范代码块语言标记、行内/块级公式（$...$ / $$...$$）、高亮（==...==）与标准脚注（[^1]），保留并修复内部双链（[[...]]）与嵌入引用（![[...]]），清理不兼容的杂乱 HTML 或错位强调符号。',
       },
     },
     askBtn: '提问',
@@ -118,7 +118,11 @@ export const ZH_CN_MESSAGES = {
     connectingWorkspace: '正在连接 Amark 工作区...',
     readHostFileError: '读取文件资源失败：{error}',
     currentDocFallback: '当前文档',
-    quickAiMessage: '{prompt}（文档：{doc}，第 {from}-{to} 行，版本：{rev}）',
+    quickAiMessage: '{prompt} {suffix}（文档：{doc}，第 {from}-{to} 行，版本：{rev}）',
+    quickAiRewriteSuffix:
+      '请直接调用 amark_edit 在右侧编辑器中原位替换该选区（不要只贴在聊天框，也不要使用 edit_file）。',
+    quickAiAskSuffix:
+      '若涉及修改正文请调用 amark_edit 在右侧原位生效；若仅提问分析则直接回答。',
     pinnedContextBlock: '📌 Amark 引用 #{index} · {doc} (L{from}-L{to}, {rev})\n\n{text}',
     pinnedStripHead: '对话框引用 ({count})',
     pinnedStripTitle: '已作为固定引用塞入左侧对话框（发消息后自动清空）',
@@ -201,7 +205,9 @@ export const ZH_CN_MESSAGES = {
     aiPresetSaveBtn: '保存修改',
     aiPresetSavedHint: '已保存',
     aiPresetResetBtn: '恢复默认',
-    aiPresetPlaceholder: '输入点击该按钮时发送给左侧 Agent 的提示词要求…',
+    aiPresetPlaceholder: '仅需输入纯粹的文风或改写要求（底层写回指令由按钮自动附加）…',
+    aiPresetLockedTailNote:
+      '底层已按按钮类型自动追加「调用 amark_edit 原位替换」后置指令，上方仅需填写纯写作要求，不可也无需手动编辑工具指令。',
     // Reformat immutable presets section
     reformatCardTitle: '划词「转排版」预置模式切换',
     reformatCardTag: '内置锁定 · 3 选 1',

@@ -5,11 +5,13 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   LOCALE_OPTIONS,
   REFORMAT_PRESET_IDS,
+  buildQuickAiChatMessage,
   formatMsg,
   getMessages,
   getReformatPreset,
   getReformatPresetList,
   resolveEffectiveLocale,
+  stripLegacyAmarkEditTail,
 } from '../src/shared/i18n/index.js';
 import { ZH_CN_MESSAGES } from '../src/shared/i18n/zh-CN.js';
 import { EN_MESSAGES } from '../src/shared/i18n/en.js';
@@ -107,6 +109,42 @@ describe('Multilingual i18n Pack (zh-CN / en + ja/ko Roadmap) & English Prose Ty
     expect(ZH_CN_MESSAGES.app.quickAiMessage).not.toContain('{quote}');
     expect(EN_MESSAGES.app.quickAiMessage).not.toContain('{quote}');
     expect(JA_MESSAGES.app.quickAiMessage).not.toContain('{quote}');
+
+    // User-facing preset templates must stay 100% free of `amark_edit` tool boilerplate across all 3 locales,
+    // while `buildQuickAiChatMessage` automatically locks and appends the right suffix per button action!
+    for (const dict of [ZH_CN_MESSAGES, EN_MESSAGES, JA_MESSAGES]) {
+      expect(dict.floatingAi.deAiDefaultPrompt).not.toContain('amark_edit');
+      expect(dict.floatingAi.expandDefaultPrompt).not.toContain('amark_edit');
+      expect(dict.floatingAi.reformatPresets.unicodePlain.prompt).not.toContain('amark_edit');
+      expect(dict.floatingAi.reformatPresets.markdownRepair.prompt).not.toContain('amark_edit');
+      expect(dict.floatingAi.reformatPresets.obsidianSyntax.prompt).not.toContain('amark_edit');
+    }
+
+    const deAiMsg = buildQuickAiChatMessage({
+      actionKind: 'de_ai',
+      promptPrefix: '用冷峻白描重写，并直接调用 amark_edit 在右侧正文中原位替换',
+      doc: 'draft.md',
+      fromLine: 3,
+      toLine: 8,
+      revision: 'rev-2',
+      locale: 'zh-CN',
+    });
+    expect(stripLegacyAmarkEditTail('用冷峻白描重写，并直接调用 amark_edit 在右侧正文中原位替换')).toBe(
+      '用冷峻白描重写'
+    );
+    expect(deAiMsg.match(/amark_edit/g)?.length).toBe(1);
+    expect(deAiMsg).toContain('原位替换');
+
+    const askMsgJa = buildQuickAiChatMessage({
+      actionKind: 'ask',
+      promptPrefix: 'この段落の論理構造は自然ですか？',
+      doc: 'draft.md',
+      fromLine: 1,
+      toLine: 4,
+      revision: 'rev-1',
+      locale: 'ja',
+    });
+    expect(askMsgJa).toContain('質問への回答のみの場合はそのまま返答');
   });
 
   it('defaults to zh-CN and persists one-click locale switching while keeping typography template independent', () => {

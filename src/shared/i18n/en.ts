@@ -78,11 +78,11 @@ export const EN_MESSAGES: AmarkMessages = {
     deAiBtn: 'De-AI',
     deAiTitle: 'Strip AI-isms, robotic symmetry, and hollow filler (customizable in Settings)',
     deAiDefaultPrompt:
-      'Rewrite the selected passage to remove AI-isms: strip formulaic transitions, hollow filler, and robotic symmetry; match the surrounding voice and cadence with natural, grounded human prose, and call amark_edit directly to update the right-pane document in place',
+      'Rewrite the selected passage to remove AI-isms: strip formulaic transitions, hollow filler, and robotic symmetry; match the surrounding voice and cadence with natural, grounded human prose.',
     expandBtn: 'Expand',
     expandTitle: 'Enrich with concrete details, sensory texture, or logical depth (customizable in Settings)',
     expandDefaultPrompt:
-      'Naturally expand the selected passage in the surrounding voice and flow: add concrete details, sensory texture, or logical depth without fluff or AI clichés, and call amark_edit directly to update the right-pane document in place',
+      'Naturally expand the selected passage in the surrounding voice and flow: add concrete details, sensory texture, or logical depth without fluff or AI clichés.',
     reformatBtn: 'Reformat',
     reformatTitle: 'Convert layout using the selected built-in preset (Active: {preset})',
     reformatPresets: {
@@ -90,19 +90,19 @@ export const EN_MESSAGES: AmarkMessages = {
         name: 'Unicode Plain-Text Layout',
         desc: 'Converts Markdown syntax into rich plain-text visual layout using standard Unicode symbols, dividers, and blank-line spacing.',
         prompt:
-          'Without altering the core meaning or tone, convert the selected passage from Markdown into a rich "Unicode Plain-Text Layout": strip raw Markdown markers (#, **, *, >, -, backticks) and simulate visual hierarchy using clean standard Unicode characters (such as 「」/『』, ▍/▏ quote bars, ◆/▸/• bullets, ①②③ numerals, ───/═══ dividers, 【】/〖〗 section frames) and intentional blank lines; call amark_edit directly to update the right-pane document in place',
+          'Without altering the core meaning or tone, convert the selected passage from Markdown into a rich "Unicode Plain-Text Layout": strip raw Markdown markers (#, **, *, >, -, backticks) and simulate visual hierarchy using clean standard Unicode characters (such as 「」/『』, ▍/▏ quote bars, ◆/▸/• bullets, ①②③ numerals, ───/═══ dividers, 【】/〖〗 section frames) and intentional blank lines.',
       },
       markdownRepair: {
         name: 'Comprehensive Markdown Repair',
         desc: 'Fixes broken Markdown without rewriting content: resolves CJK ** emphasis boundary shifts/leaks, broken or missing paragraph breaks, and excessive blank lines.',
         prompt:
-          'Strictly preserving the author’s exact meaning and voice, perform a "Comprehensive Markdown Repair" on the selected passage: (1) fix broken, shifted, or leaking **...** bold/emphasis spans (trim inner spaces inside **, unescape unintended \\*\\*...\\*\\*, fix CommonMark CJK delimiter collisions between ** and quotes/brackets/colons/CJK chars by moving outer punctuation or adding boundary spacing, or using <strong>...</strong> on lead-in labels to prevent bleed — never bolding whole paragraphs by mistake); (2) repair layout anomalies such as accidental mid-sentence line wraps, missing paragraph breaks in dense walls of text, excessive consecutive blank lines, and missing heading/list spaces while keeping code blocks, links, and images intact; call amark_edit directly to update the right-pane document in place',
+          'Strictly preserving the author’s exact meaning and voice, perform a "Comprehensive Markdown Repair" on the selected passage: (1) fix broken, shifted, or leaking **...** bold/emphasis spans (trim inner spaces inside **, unescape unintended \\*\\*...\\*\\*, fix CommonMark CJK delimiter collisions between ** and quotes/brackets/colons/CJK chars by moving outer punctuation or adding boundary spacing, or using <strong>...</strong> on lead-in labels to prevent bleed — never bolding whole paragraphs by mistake); (2) repair layout anomalies such as accidental mid-sentence line wraps, missing paragraph breaks in dense walls of text, excessive consecutive blank lines, and missing heading/list spaces while keeping code blocks, links, and images intact.',
       },
       obsidianSyntax: {
         name: 'Obsidian Syntax Conversion',
         desc: 'Converts and normalizes any formatting in the selection into clean Obsidian Flavored Markdown (Callouts, wikilinks, task lists, math, highlights).',
         prompt:
-          'Without changing the original meaning, convert and repair all formatting in the selected passage to standard "Obsidian Flavored Markdown": standardize ATX headings, GFM lists/task items (- [ ] / - [x]) and tables, convert callout/admonition blocks into Obsidian Callouts (> [!note] / > [!tip] / > [!warning]), normalize code fence language tags, math ($...$ / $$...$$), highlights (==...==), and footnotes ([^1]), preserve/repair [[wikilinks]] and ![[embeds]], and clean up incompatible raw HTML or broken emphasis markers; call amark_edit directly to update the right-pane document in place',
+          'Without changing the original meaning, convert and repair all formatting in the selected passage to standard "Obsidian Flavored Markdown": standardize ATX headings, GFM lists/task items (- [ ] / - [x]) and tables, convert callout/admonition blocks into Obsidian Callouts (> [!note] / > [!tip] / > [!warning]), normalize code fence language tags, math ($...$ / $$...$$), highlights (==...==), and footnotes ([^1]), preserve/repair [[wikilinks]] and ![[embeds]], and clean up incompatible raw HTML or broken emphasis markers.',
       },
     },
     askBtn: 'Ask AI',
@@ -122,7 +122,11 @@ export const EN_MESSAGES: AmarkMessages = {
     connectingWorkspace: 'Connecting to Amark workspace...',
     readHostFileError: 'Failed to read host file resource: {error}',
     currentDocFallback: 'Current Document',
-    quickAiMessage: '{prompt} (Document: {doc}, Lines {from}-{to}, Rev: {rev})',
+    quickAiMessage: '{prompt} {suffix} (Document: {doc}, Lines {from}-{to}, Rev: {rev})',
+    quickAiRewriteSuffix:
+      'Apply the result directly in the right-pane editor via amark_edit (do not only paste in chat or use edit_file).',
+    quickAiAskSuffix:
+      'If editing the text, apply changes in place via amark_edit; if answering a question, reply directly.',
     pinnedContextBlock: '📌 Amark Quote #{index} · {doc} (L{from}-L{to}, {rev})\n\n{text}',
     pinnedStripHead: 'Chat Quotes ({count})',
     pinnedStripTitle: 'Attached to the chat composer (auto-cleared after sending a message)',
@@ -210,7 +214,9 @@ export const EN_MESSAGES: AmarkMessages = {
     aiPresetSaveBtn: 'Save Preset',
     aiPresetSavedHint: 'Saved',
     aiPresetResetBtn: 'Reset Default',
-    aiPresetPlaceholder: 'Enter the prompt instruction sent to the Agent…',
+    aiPresetPlaceholder: 'Enter pure prose/style instructions only (writeback routing is appended automatically)…',
+    aiPresetLockedTailNote:
+      'In-place amark_edit writeback instructions are automatically locked and appended by button type — enter pure writing instructions only.',
     // Reformat immutable presets section
     reformatCardTitle: '"Reformat" Built-in Preset Switcher',
     reformatCardTag: 'Locked · Choose 1 of 3',

@@ -12,7 +12,7 @@ import {
   htmlToMarkdownBody,
   markdownBodyToHtml,
 } from '../../shared/markdownCodec.js';
-import type { SelectionInfo } from '../../shared/protocol.js';
+import type { QuickAiActionKind, SelectionInfo } from '../../shared/protocol.js';
 import { SelectionBubbleBar } from './SelectionBubbleBar.js';
 
 interface WysiwygCanvasProps {
@@ -23,7 +23,11 @@ interface WysiwygCanvasProps {
   onBodyChange: (nextBodyMarkdown: string) => void;
   onSelectionChange: (selection: SelectionInfo) => void;
   onPinSelection: (selection: SelectionInfo) => void;
-  onQuickAiAction: (promptPrefix: string, selection: SelectionInfo) => void;
+  onQuickAiAction: (
+    actionKind: QuickAiActionKind,
+    promptPrefix: string,
+    selection: SelectionInfo
+  ) => void;
 }
 
 export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
