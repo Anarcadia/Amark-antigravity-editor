@@ -2,6 +2,20 @@
 
 All notable changes to **Amark** (`Amark-antigravity-editor`) are documented in this file.
 
+## [0.3.0-beta.7] - 2026-11-30
+
+### Added
+- **Session Artifacts Direct Mount (`brain/<conversation-id>/*.md`)**:
+  - Automatically discovers active conversation `.md` Artifacts via hook `artifactDirectoryPath` and `brain/<cid>/` resolution (filtering `.system_generated` & `.resolved`), surfacing a one-click **`✦ 本对话 Artifacts 方案与产物`** section on Amark Home and in the top-right `⋯` quick-switch menu (`zh-CN` / `en` / `ja`).
+- **Workspace Config & Skill Directory Support (`.agents` / `.claude` / `.gemini` / `.github`)**:
+  - Allowlisted standard workspace skill/rule dot-directories in the file browser while keeping `.git` and dot-files (`.env`, `.gitignore`) strictly hidden, and expanded `antigravity-file://` local disk path resolution to 6 directory levels (including symlink traversal with cycle protection + `~/.agents/skills` and `~/.gemini/config/skills` exact SHA-256 matching).
+
+### Fixed
+- **`amark_file_viewer` Cold-Start Event Gap & Session Handshake Race**:
+  - Added reactive pre-`connect()` `BootstrapBridge` (`bootstrapBridge.ts`) so one-shot `tool-input` / `tool-result` notifications arriving before React mounts `useEffect` are never lost, coalescing duplicate `resourceUri` triggers and preventing stale `defaultSessionId` WebSocket snapshots or empty workspace snapshots from overwriting newly opened `.md` links.
+- **Rich Plan & Artifact WYSIWYG Roundtrip Guard**:
+  - Preserved whitespace-only inline code spans (such as `` `　` `` `U+3000` and `` ` ` ``) across Turndown's blank-node filter, stabilized multi-backtick inline code (```` ```` ``` ```` ````), scoped `<ruby>` balance checks outside inline code, and normalized blockquote-list separator lines so complex plan Artifacts open directly in Visual mode.
+
 ## [0.3.0-beta.6] - 2026-11-30
 
 ### Added
