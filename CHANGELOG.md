@@ -2,6 +2,21 @@
 
 All notable changes to **Amark** (`Amark-antigravity-editor`) are documented in this file.
 
+## [0.3.0-beta.12] - 2026-11-30
+
+### Added
+- **Dual-Button Translation Suite (`快速翻译` & Dual-Entry Cascading `精翻`)**:
+  - **Quick Translate (`快速翻译`)**: One-click selection translation whose target language automatically follows Amark's active UI locale (`zh-CN` / `en` / `ja`) via an invisible, session-bound `PreInvocation` hook `<SYSTEM_MESSAGE>` (`focus/directive_<cid>.json` with atomic `fs.renameSync` claim and `invocationNum <= 1` first-step gating).
+  - **Refined Translate (`精翻`)**: Available in both the floating selection bar and the top-right `⋯` menu (directly beneath Typography Format/Undo), featuring a narrow-pane-safe cascading menu (`Level 2: Target Language` with `简体中文` live and `en`/`ja`/`ko` reserved → `Level 3: 9 baoyu-translate Chinese Style Presets`), a 3-choice confirmation modal (`是 [覆盖]` / `生成新文档 [同目录译名新建并打开]` / `否`), optional Settings custom glossary, dual-track execution (single-turn inline polish for selections vs. bundled `skills/amark-translate/` 5-step pipeline for full documents), and a cross-platform zero-`bun` pure-Node Markdown chunker (`bin/chunk.mjs`).
+- **WYSIWYG Local & External Image Preview Gateway (`/amark-media` + `resourceDomains` + `blob:` Fallback)**:
+  - Upgraded `WsBridgeServer` with an authenticated loopback HTTP media gateway (dedicated read-only `mediaToken`, `Cross-Origin-Resource-Policy: cross-origin`, `ETag 304`, SVG sandbox CSP) and `_meta.ui.csp.resourceDomains`, plus `amark_app_read_media` RPC `blob:` fallback, enabling relative local images (including cross-workspace `Clippings/images/...` & CJK/space paths) and public `https://` images to render directly in Visual mode while preserving 100% unmodified Markdown `src` paths on save.
+- **Lossless Passthrough Atom Capsules Replacing Intrusive Source Guard**:
+  - Replaced the aggressive Source Guard kick-to-source flow with AST-aware base64 passthrough capsules (`markdownPassthrough.ts`, `RawMarkdownBlock`, `RawMarkdownInline`) preserving LaTeX math (`$...$` / `$$...$$`), footnotes (`[^1]` / `[^1]: ...`), HTML comments & balanced nested HTML containers (`<div>`, `<details>`, `<a ...><img .../></a>`), reference-style links, Obsidian embeds (`![[img.png|480]]`), and escaped `\$` byte-for-byte through TipTap roundtrips—plus CJK autolink boundary splitting (`http://Claude.md，...`).
+
+### Security & Hardening (Claude Opus 5.5 Adversarial Audit)
+- **SSRF & Local Path Hardening**: Byte-level IPv4/IPv6 SSRF classifier covering hex-normalized IPv4-mapped (`::ffff:7f00:1`), NAT64 (`64:ff9b::`), 6to4, Teredo, and Clash Fake-IP (`198.18.0.0/15`), DNS-pinned `http/https` image fetches, pre-stat Windows UNC/device/`/net/` rejection, uniform `404` responses, `$HOME` root scoping, and read-only session context lookup.
+- **Concurrency & Data Integrity**: Atomic `directive_<cid>.json` claiming preventing subagent/mid-turn directive theft, `diskConflict`/`pendingProposal` guards and `expectedRevision` stale-revision downgrade to diff review on full-document `精翻`, isolated `.amark-translate-runs/` Trash cleanup, `spec.leafText` support for accurate selection replacement across formulas/footnotes, and nested-fence preservation in `bin/chunk.mjs` (12 suites / 60 tests passing).
+
 ## [0.3.0-beta.8] - 2026-11-30
 
 ### Changed
