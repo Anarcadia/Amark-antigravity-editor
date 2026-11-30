@@ -12,29 +12,38 @@ import type {
   SelectionInfo,
   TranslateTargetLang,
 } from '../../shared/protocol.js';
+import type { TocJumpRequest } from './WysiwygCanvas.js';
 import { SelectionBubbleBar } from './SelectionBubbleBar.js';
 
 interface SourceCanvasProps {
   docId: string;
   fullMarkdown: string;
+  jumpRequest?: TocJumpRequest | null;
+  onJumpHandled?: () => void;
+  onViewportLineChange?: (line: number) => void;
   onFullChange: (nextMarkdown: string) => void;
   onSelectionChange: (selection: SelectionInfo) => void;
   onPinSelection: (selection: SelectionInfo) => void;
   onQuickAiAction: (
     actionKind: QuickAiActionKind,
     promptPrefix: string,
-    selection: SelectionInfo
+    selection: SelectionInfo,
+    forceNewConversation?: boolean
   ) => void;
   onRequestRefinedSelection: (
     targetLang: TranslateTargetLang,
     styleId: RefinedStyleId,
-    selection: SelectionInfo
+    selection: SelectionInfo,
+    forceNewConversation?: boolean
   ) => void;
 }
 
 export const SourceCanvas: React.FC<SourceCanvasProps> = ({
   docId,
   fullMarkdown,
+  jumpRequest = null,
+  onJumpHandled,
+  onViewportLineChange,
   onFullChange,
   onSelectionChange,
   onPinSelection,
@@ -43,6 +52,12 @@ export const SourceCanvas: React.FC<SourceCanvasProps> = ({
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
+  const lastJumpSeqRef = useRef<number>(jumpRequest?.seq ?? 0);
+  const lastViewportLineRef = useRef<number>(-1);
+  const onJumpHandledRef = useRef(onJumpHandled);
+  onJumpHandledRef.current = onJumpHandled;
+  const onViewportLineChangeRef = useRef(onViewportLineChange);
+  onViewportLineChangeRef.current = onViewportLineChange;
   const isApplyingExternal = useRef(false);
   const hasDeferredExternalRef = useRef(false);
   const latestSourcePropsRef = useRef({ docId, fullMarkdown });
@@ -123,6 +138,10 @@ export const SourceCanvas: React.FC<SourceCanvasProps> = ({
         };
         onSelectionChangeRef.current(selInfo);
         setJustPinned(false);
+        if (!update.docChanged && fromLine !== lastViewportLineRef.current) {
+          lastViewportLineRef.current = fromLine;
+          onViewportLineChangeRef.current?.(fromLine);
+        }
 
         if (!isEmpty) {
           const coords = update.view.coordsAtPos(main.from);
@@ -153,7 +172,26 @@ export const SourceCanvas: React.FC<SourceCanvasProps> = ({
     const view = new EditorView({ state, parent: hostRef.current });
     viewRef.current = view;
 
+    let rafId: number | null = null;
+    const onScroll = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        if (!viewRef.current) return;
+        const v = viewRef.current;
+        const topBlock = v.lineBlockAtHeight(v.scrollDOM.scrollTop + 32);
+        const topLine = v.state.doc.lineAt(topBlock.from).number;
+        if (topLine !== lastViewportLineRef.current) {
+          lastViewportLineRef.current = topLine;
+          onViewportLineChangeRef.current?.(topLine);
+        }
+      });
+    };
+    view.scrollDOM.addEventListener('scroll', onScroll, { passive: true });
+
     return () => {
+      view.scrollDOM.removeEventListener('scroll', onScroll);
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
       view.destroy();
       viewRef.current = null;
     };
@@ -199,6 +237,32 @@ export const SourceCanvas: React.FC<SourceCanvasProps> = ({
       isApplyingExternal.current = false;
     }
   }, [docId, fullMarkdown]);
+
+  useEffect(() => {
+    if (!jumpRequest || jumpRequest.seq === lastJumpSeqRef.current) return;
+    if (jumpRequest.docId !== docId) {
+      lastJumpSeqRef.current = jumpRequest.seq;
+      onJumpHandledRef.current?.();
+      return;
+    }
+    const view = viewRef.current;
+    if (!view) return;
+    lastJumpSeqRef.current = jumpRequest.seq;
+
+    const clampedLine = Math.min(
+      Math.max(1, jumpRequest.item.lineNumber),
+      view.state.doc.lines
+    );
+    const lineObj = view.state.doc.line(clampedLine);
+    view.dispatch({
+      selection: { anchor: lineObj.from },
+      effects: EditorView.scrollIntoView(lineObj.from, { y: 'start', yMargin: 20 }),
+    });
+    view.focus();
+    lastViewportLineRef.current = clampedLine;
+    onViewportLineChangeRef.current?.(clampedLine);
+    onJumpHandledRef.current?.();
+  }, [docId, jumpRequest]);
 
   return (
     <div style={{ position: 'relative', height: '100%', width: '100%' }}>

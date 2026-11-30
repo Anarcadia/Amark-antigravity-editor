@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUp,
   ChevronRight,
@@ -8,6 +8,7 @@ import {
   FileText,
   Folder,
   Lock,
+  MessageSquarePlus,
   Search,
   Sparkles,
 } from 'lucide-react';
@@ -39,6 +40,14 @@ interface WorkspaceHomeProps {
   onOpenFile: (filePath: string) => void;
   onReopenHostFile: (hostFile: HostFileDescriptor) => void;
   onCreateFile: (fileName: string, dirPath?: string) => void;
+  onRequestStartChat?: (filePath: string, fileName: string) => void;
+}
+
+interface FileContextMenuState {
+  x: number;
+  y: number;
+  filePath: string;
+  fileName: string;
 }
 
 export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
@@ -56,10 +65,42 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
   onOpenFile,
   onReopenHostFile,
   onCreateFile,
+  onRequestStartChat,
 }) => {
   const { m, fmt } = useI18n();
   const [newFileName, setNewFileName] = useState('');
   const [filterText, setFilterText] = useState('');
+  const [ctxMenu, setCtxMenu] = useState<FileContextMenuState | null>(null);
+  const ctxMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!ctxMenu) return;
+    const onDocDown = (e: MouseEvent) => {
+      if (ctxMenuRef.current && !ctxMenuRef.current.contains(e.target as Node)) {
+        setCtxMenu(null);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setCtxMenu(null);
+    };
+    document.addEventListener('mousedown', onDocDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onDocDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [ctxMenu]);
+
+  const openFileContextMenu = (e: React.MouseEvent, filePath: string, fileName: string) => {
+    if (!onRequestStartChat) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const menuWidth = 188;
+    const menuHeight = 82;
+    const safeX = Math.max(8, Math.min(e.clientX, Math.max(8, window.innerWidth - menuWidth)));
+    const safeY = Math.max(8, Math.min(e.clientY, Math.max(8, window.innerHeight - menuHeight)));
+    setCtxMenu({ x: safeX, y: safeY, filePath, fileName });
+  };
 
   const filteredEntries = useMemo(() => {
     const q = filterText.trim().toLowerCase();
@@ -142,6 +183,7 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
                   className="vmark-recent-chip"
                   title={fmt(m.home.sessionArtifactTip, { path: art.path })}
                   onClick={() => onOpenFile(art.path)}
+                  onContextMenu={(e) => openFileContextMenu(e, art.path, art.name)}
                 >
                   ✦ {art.name}
                 </button>
@@ -172,6 +214,7 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
               )}
               {externalRecentFiles.slice(0, 4).map((f) => {
                 const shortLabel = formatShortPathTail(f, 2);
+                const baseName = f.split(/[\\/]/).pop() || shortLabel;
                 return (
                   <button
                     key={f}
@@ -179,6 +222,7 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
                     className="vmark-recent-chip"
                     title={fmt(m.home.externalPathTitle, { path: f })}
                     onClick={() => onOpenFile(f)}
+                    onContextMenu={(e) => openFileContextMenu(e, f, baseName)}
                   >
                     🔗 {shortLabel}
                   </button>
@@ -200,6 +244,7 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
             <div className="vmark-recent-list">
               {recentFiles.slice(0, 6).map((f) => {
                 const rel = formatWorkspaceRelativePath(f, workspace.workspaceRoot);
+                const baseName = f.split(/[\\/]/).pop() || rel;
                 return (
                   <button
                     key={f}
@@ -207,6 +252,7 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
                     className="vmark-recent-chip"
                     title={f}
                     onClick={() => onOpenFile(f)}
+                    onContextMenu={(e) => openFileContextMenu(e, f, baseName)}
                   >
                     {rel}
                   </button>
@@ -248,9 +294,10 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
               <div className="vmark-empty-dir">{m.home.emptyDirHint}</div>
             ) : (
               filteredEntries.map((entry) => (
-                <button
+                <div
                   key={entry.path}
-                  type="button"
+                  role="button"
+                  tabIndex={0}
                   className="vmark-entry-row"
                   onClick={() => {
                     if (entry.kind === 'directory') {
@@ -259,6 +306,22 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
                       onOpenFile(entry.path);
                     }
                   }}
+                  onKeyDown={(e) => {
+                    if (e.target !== e.currentTarget) return;
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      if (entry.kind === 'directory') {
+                        onBrowseDir(entry.path);
+                      } else {
+                        onOpenFile(entry.path);
+                      }
+                    }
+                  }}
+                  onContextMenu={
+                    entry.kind === 'file'
+                      ? (e) => openFileContextMenu(e, entry.path, entry.name)
+                      : undefined
+                  }
                 >
                   <span className="vmark-entry-left">
                     {entry.kind === 'directory' ? (
@@ -268,7 +331,20 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
                     )}
                     <span className="vmark-entry-name">{entry.name}</span>
                   </span>
-                  <span className="vmark-entry-right">
+                  <span className="vmark-entry-right" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    {entry.kind === 'file' && onRequestStartChat && (
+                      <button
+                        type="button"
+                        className="vmark-entry-chat-btn"
+                        title={fmt(m.startChat.rowQuickStartTip, { name: entry.name })}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onRequestStartChat(entry.path, entry.name);
+                        }}
+                      >
+                        <MessageSquarePlus size={12} />
+                      </button>
+                    )}
                     {entry.kind === 'directory' ? (
                       <ChevronRight size={13} />
                     ) : entry.size !== undefined ? (
@@ -279,12 +355,54 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
                       </span>
                     ) : null}
                   </span>
-                </button>
+                </div>
               ))
             )}
           </div>
         </div>
       </div>
+
+      {ctxMenu && onRequestStartChat && (
+        <div
+          ref={ctxMenuRef}
+          className="vmark-dropdown"
+          role="menu"
+          style={{
+            position: 'fixed',
+            top: ctxMenu.y,
+            left: ctxMenu.x,
+            right: 'auto',
+            minWidth: 176,
+            zIndex: 120,
+          }}
+        >
+          <button
+            type="button"
+            className="vmark-dropdown-item"
+            onClick={() => {
+              const { filePath, fileName } = ctxMenu;
+              setCtxMenu(null);
+              onRequestStartChat(filePath, fileName);
+            }}
+          >
+            <MessageSquarePlus size={13} />
+            <span>{m.startChat.contextMenuStartChat}</span>
+          </button>
+          <div className="vmark-dropdown-sep" />
+          <button
+            type="button"
+            className="vmark-dropdown-item"
+            onClick={() => {
+              const { filePath } = ctxMenu;
+              setCtxMenu(null);
+              onOpenFile(filePath);
+            }}
+          >
+            <FileText size={13} />
+            <span>{m.startChat.contextMenuOpenFile}</span>
+          </button>
+        </div>
+      )}
     </div>
   );
 };

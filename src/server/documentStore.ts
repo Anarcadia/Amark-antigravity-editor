@@ -22,6 +22,7 @@ import {
 } from './fsPlatform.js';
 import { mergeThreeWay } from './threeWayMerge.js';
 import { PluginUpdater } from './pluginUpdater.js';
+import { ConversationBridge } from './conversationBridge.js';
 import {
   DEFAULT_AMARK_SETTINGS,
   type AmarkSettings,
@@ -35,6 +36,8 @@ import {
   type PluginUpdateStatus,
   type ReviewProposal,
   type SelectionInfo,
+  type StartConversationResult,
+  type WorkspaceProjectPreview,
   type WorkspaceState,
 } from '../shared/protocol.js';
 
@@ -48,6 +51,7 @@ export interface DocumentStoreOptions {
   pluginRootDir?: string | null;
   loopbackUpdateOrigin?: string;
   runningVersion?: string;
+  env?: NodeJS.ProcessEnv;
 }
 
 interface InternalDoc {
@@ -279,8 +283,16 @@ export class DocumentStore {
   private recentFiles: string[] = [];
   private settings: AmarkSettings = { ...DEFAULT_AMARK_SETTINGS };
   private pendingGlobalHandoff: GlobalChatHandoff | null = null;
+  private readonly recentConvRequests = new Map<
+    string,
+    {
+      expiresAt: number;
+      promise: Promise<{ result: StartConversationResult; snapshot: DocumentSnapshot }>;
+    }
+  >();
   private sessionsWatcher?: fs.FSWatcher;
   private readonly updater: PluginUpdater;
+  private readonly conversationBridge: ConversationBridge;
 
   constructor(options: DocumentStoreOptions) {
     this.dataDir = normalizeCanonicalPath(options.dataDir);
@@ -297,6 +309,12 @@ export class DocumentStore {
     fs.mkdirSync(this.draftsDir, { recursive: true });
     fs.mkdirSync(this.sessionsDir, { recursive: true });
     fs.mkdirSync(this.focusDir, { recursive: true });
+
+    this.conversationBridge = new ConversationBridge({
+      dataDir: this.dataDir,
+      sessionsDir: this.sessionsDir,
+      env: options.env,
+    });
 
     this.updater = new PluginUpdater({
       dataDir: this.dataDir,
@@ -380,6 +398,8 @@ export class DocumentStore {
             name.endsWith('.preload.json') ||
             name.endsWith('.consumed.json') ||
             name.endsWith('.injected.json') ||
+            name.startsWith('handoff_') ||
+            name.startsWith('directive_') ||
             name.endsWith('.tmp') ||
             name.includes('.claim.')
           ) {
@@ -429,6 +449,7 @@ export class DocumentStore {
             const preload = JSON.parse(fs.readFileSync(preloadPath, 'utf8')) as {
               filePath?: string;
               workspaceRoot?: string;
+              forceReplace?: boolean;
             };
             try {
               fs.unlinkSync(preloadPath);
@@ -440,7 +461,8 @@ export class DocumentStore {
             }
             if (preload.filePath && fs.existsSync(preload.filePath)) {
               const sess = this.ensureSession(sid);
-              if (!sess.activeDocId) {
+              if (!sess.activeDocId || preload.forceReplace) {
+                this.flushAllDirtyToDisk();
                 this.openFile(preload.filePath, { sessionId: sid, allowOutsideWorkspace: true });
               }
             }
@@ -1075,6 +1097,7 @@ export class DocumentStore {
         fs.existsSync(p)
     );
     const activeHandoff = this.getActiveGlobalHandoff();
+    const bridgeDiag = this.conversationBridge.getBridgeDiagnostics();
 
     if (!doc) {
       return {
@@ -1099,6 +1122,10 @@ export class DocumentStore {
         pendingProposal: null,
         lastAiEdit: null,
         pendingGlobalHandoff: activeHandoff,
+        activeDocWorkspace: null,
+        canCreateConversation: bridgeDiag.ready,
+        bridgeSource: bridgeDiag.source,
+        knownProjectsCount: bridgeDiag.knownProjectsCount,
         recentFiles,
         externalRecentFiles,
         sessionArtifacts,
@@ -1116,6 +1143,13 @@ export class DocumentStore {
     );
     const isExternalPath =
       !isArtifactFile && (isOpaqueHostOnly || !isWithinRoot(doc.filePath, session.workspaceRoot));
+    const activeDocWorkspace = isOpaqueHostOnly
+      ? null
+      : this.conversationBridge.resolveWorkspaceSync(
+          doc.filePath,
+          session.workspaceRoot,
+          isArtifactFile
+        );
 
     return {
       sessionId: session.sessionId,
@@ -1139,6 +1173,10 @@ export class DocumentStore {
       pendingProposal: doc.pendingProposal,
       lastAiEdit: doc.lastAiEdit ?? null,
       pendingGlobalHandoff: activeHandoff,
+      activeDocWorkspace,
+      canCreateConversation: bridgeDiag.ready,
+      bridgeSource: bridgeDiag.source,
+      knownProjectsCount: bridgeDiag.knownProjectsCount,
       recentFiles,
       externalRecentFiles,
       sessionArtifacts,
@@ -2600,6 +2638,309 @@ export class DocumentStore {
 
   startBackgroundUpdateCheck(delayMs = 4500): void {
     this.updater.startQuietBackgroundCheck(delayMs);
+    setTimeout(() => {
+      void this.conversationBridge.syncProjectsFromLanguageServer().catch(() => undefined);
+    }, 1200).unref?.();
+  }
+
+  private assertAuthorizedConversationTargetFile(
+    rawPath: string,
+    session: SessionView
+  ): { canonPath: string; isArtifactFile: boolean } {
+    if (!rawPath || rawPath.startsWith('antigravity-file://')) {
+      throw new Error('Cannot start a workspace conversation on an unmapped opaque file URI.');
+    }
+    if (/^(?:\\\\|\/\/)/.test(rawPath) || /^\/(?:net|Network)(?:\/|$)/i.test(rawPath)) {
+      throw new Error('Network UNC/autofs paths are not permitted.');
+    }
+    const logicalPath = normalizeCanonicalPath(rawPath);
+    assertEditableDocumentPath(logicalPath);
+
+    let canonPath = logicalPath;
+    try {
+      const realFn = fs.realpathSync.native ?? fs.realpathSync;
+      canonPath = normalizeCanonicalPath(realFn(logicalPath));
+    } catch {
+      throw new Error('Target path does not exist on disk.');
+    }
+    assertEditableDocumentPath(canonPath);
+    if (/[\\/](?:\.ssh|\.gnupg|\.aws|\.kube)(?:[\\/]|$)/i.test(canonPath)) {
+      throw new Error('Refusing to access sensitive credential directories.');
+    }
+
+    const artifactDir = this.resolveSessionArtifactDir(session.sessionId);
+    const isArtifactFile = Boolean(artifactDir && isWithinRoot(canonPath, artifactDir));
+    const homeDir = normalizeCanonicalPath(os.homedir());
+    const allowed =
+      isWithinRoot(canonPath, session.workspaceRoot) ||
+      isArtifactFile ||
+      this.conversationBridge.isWithinKnownWorkspace(canonPath) ||
+      (session.externalGrantedFiles ?? []).some((p) => isSameFsPath(p, canonPath)) ||
+      this.recentFiles.some((p) => isSameFsPath(p, canonPath)) ||
+      isWithinRoot(canonPath, homeDir);
+    if (!allowed) {
+      throw new Error('Target document is outside authorized workspace and user directories.');
+    }
+    const st = fs.statSync(canonPath);
+    if (!st.isFile()) {
+      throw new Error('Target path is not a regular Markdown/text file.');
+    }
+    return { canonPath, isArtifactFile };
+  }
+
+  async previewConversationWorkspace(
+    filePath: string,
+    sessionId?: string
+  ): Promise<WorkspaceProjectPreview> {
+    const session = this.ensureSession(sessionId);
+    const { canonPath, isArtifactFile } = this.assertAuthorizedConversationTargetFile(
+      filePath,
+      session
+    );
+    return this.conversationBridge.resolveWorkspaceAsync(
+      canonPath,
+      session.workspaceRoot,
+      session.sessionId,
+      isArtifactFile
+    );
+  }
+
+  async startConversationForFile(params: {
+    idempotencyKey?: string;
+    sessionId?: string;
+    filePath?: string;
+    prompt?: string;
+    title?: string;
+    model?: string;
+    selection?: SelectionInfo | null;
+    pendingDirective?: PendingHookDirective | null;
+  }): Promise<{ result: StartConversationResult; snapshot: DocumentSnapshot }> {
+    const now = Date.now();
+    for (const [k, entry] of this.recentConvRequests.entries()) {
+      if (entry.expiresAt <= now) {
+        this.recentConvRequests.delete(k);
+      }
+    }
+    const idemKey = params.idempotencyKey?.trim();
+    if (idemKey && /^[A-Za-z0-9._-]{4,128}$/.test(idemKey)) {
+      const existing = this.recentConvRequests.get(idemKey);
+      if (existing) {
+        return existing.promise;
+      }
+      const p = this.executeStartConversationForFile(params);
+      this.recentConvRequests.set(idemKey, { expiresAt: now + 30_000, promise: p });
+      p.catch(() => {
+        this.recentConvRequests.delete(idemKey);
+      });
+      return p;
+    }
+    return this.executeStartConversationForFile(params);
+  }
+
+  private async executeStartConversationForFile(params: {
+    sessionId?: string;
+    filePath?: string;
+    prompt?: string;
+    title?: string;
+    model?: string;
+    selection?: SelectionInfo | null;
+    pendingDirective?: PendingHookDirective | null;
+  }): Promise<{ result: StartConversationResult; snapshot: DocumentSnapshot }> {
+    this.flushAllDirtyToDisk();
+    const session = this.ensureSession(params.sessionId);
+    const activeDoc = session.activeDocId ? (this.docs.get(session.activeDocId) ?? null) : null;
+
+    const rawTarget = params.filePath?.trim() || activeDoc?.filePath || '';
+    const { canonPath, isArtifactFile } = this.assertAuthorizedConversationTargetFile(
+      rawTarget,
+      session
+    );
+
+    // Ensure document record is checked BEFORE network RPC so unresolved diskConflict is caught immediately
+    let targetDoc: InternalDoc | null =
+      activeDoc && !activeDoc.filePath.startsWith('antigravity-file://') && isSameFsPath(activeDoc.filePath, canonPath)
+        ? activeDoc
+        : null;
+    if (!targetDoc) {
+      for (const d of this.docs.values()) {
+        if (!d.filePath.startsWith('antigravity-file://') && isSameFsPath(d.filePath, canonPath)) {
+          targetDoc = d;
+          break;
+        }
+      }
+    }
+
+    const loc = this.settings.locale;
+    if (targetDoc?.diskConflict) {
+      throw new Error(
+        loc === 'en'
+          ? 'Please resolve the external disk conflict on this document before starting a new conversation.'
+          : loc === 'ja'
+            ? '新規チャットを開始する前に、この原稿の外部ディスク競合を解決してください。'
+            : '当前文档存在未解决的磁盘冲突，请先保留本地或重新加载后再发起新对话。'
+      );
+    }
+
+    const resolved = await this.conversationBridge.resolveWorkspaceAsync(
+      canonPath,
+      session.workspaceRoot,
+      session.sessionId,
+      isArtifactFile
+    );
+
+    const docTitle = targetDoc?.title ?? path.basename(canonPath);
+    const initialRevision = targetDoc ? `rev-${targetDoc.revisionNum}` : 'rev-1';
+    const cleanPrompt = params.prompt?.trim() ?? '';
+    const isIdleOnly = cleanPrompt.length === 0;
+    const sel = params.selection ?? null;
+    const lineCount = targetDoc
+      ? Math.max(1, targetDoc.content.split('\n').length)
+      : 1;
+
+    const sanitizedDirective = this.sanitizePendingDirective(
+      params.pendingDirective,
+      session.sessionId,
+      initialRevision
+    );
+
+    const convTitle =
+      params.title?.trim() ||
+      (isIdleOnly ? docTitle.replace(/\.[^.]+$/, '') : undefined);
+
+    const created = await this.conversationBridge.createConversation({
+      projectId: resolved.projectId,
+      title: convTitle,
+      promptText: cleanPrompt || undefined,
+      model: params.model,
+    });
+
+    // Flush any edits made while `createConversation` was in flight and refresh revision
+    this.flushAllDirtyToDisk();
+    const finalRevision = targetDoc ? `rev-${targetDoc.revisionNum}` : initialRevision;
+
+    const handoff: GlobalChatHandoff = {
+      id: `handoff_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+      filePath: canonPath,
+      docTitle,
+      workspaceRoot: resolved.workspaceRoot,
+      revision: finalRevision,
+      selectedText: sel?.text?.trim() ?? '',
+      fromLine: sel?.fromLine ?? 1,
+      toLine: sel?.toLine ?? lineCount,
+      promptPrefix: cleanPrompt || docTitle,
+      ...(sanitizedDirective
+        ? { pendingDirective: { ...sanitizedDirective, baseRevision: finalRevision } }
+        : {}),
+      autoActivated: created.ok,
+      promptAlreadySubmitted: created.ok && !isIdleOnly,
+      idlePreloadOnly: isIdleOnly,
+      createdAt: new Date().toISOString(),
+    };
+
+    if (!created.ok) {
+      // Bridge unavailable: ONLY now write `_global_handoff.json` so manual New Conversation picks it up!
+      const globalHandoffPath = path.join(this.focusDir, '_global_handoff.json');
+      atomicWriteFileSyncCrossPlatform(globalHandoffPath, JSON.stringify(handoff, null, 2));
+      this.pendingGlobalHandoff = handoff;
+      this.emitSessionChange(session.sessionId);
+      const fallbackMsg =
+        loc === 'en'
+          ? `Queued handoff for "${resolved.workspaceName}" (ConversationService offline — click New Conversation in the left sidebar to resume).`
+          : loc === 'ja'
+            ? `「${resolved.workspaceName}」向けの連携指示を待機キューに保存しました（左サイドバーの「新しいチャット」から開始できます）。`
+            : `已为「${resolved.workspaceName}」排队写作指令（当前宿主未开放直连创建接口，点击左侧栏「新建对话」即可自动接力）。`;
+      return {
+        result: {
+          ok: false,
+          workspaceRoot: resolved.workspaceRoot,
+          workspaceName: resolved.workspaceName,
+          projectId: resolved.projectId,
+          mode: 'fallback_handoff',
+          message: fallbackMsg,
+        },
+        snapshot: this.getSnapshot(session.sessionId),
+      };
+    }
+
+    const newCid = created.conversationId;
+
+    // Write session-targeted `focus/handoff_<newCid>.json` directly (never touching `_global_handoff.json`!)
+    // so concurrent conversations or swarm workers in the same workspace can NEVER steal it!
+    atomicWriteFileSyncCrossPlatform(
+      path.join(this.focusDir, `handoff_${newCid}.json`),
+      JSON.stringify(handoff, null, 2)
+    );
+
+    // Bind new session -> workspaceRoot + preload file immediately on disk & in memory
+    atomicWriteFileSyncCrossPlatform(
+      path.join(this.sessionsDir, `${newCid}.json`),
+      JSON.stringify(
+        {
+          conversationId: newCid,
+          workspaceRoot: resolved.workspaceRoot,
+          ...(resolved.projectId ? { projectId: resolved.projectId } : {}),
+          updatedAt: new Date().toISOString(),
+        },
+        null,
+        2
+      )
+    );
+    atomicWriteFileSyncCrossPlatform(
+      path.join(this.sessionsDir, `${newCid}.preload.json`),
+      JSON.stringify({
+        filePath: canonPath,
+        workspaceRoot: resolved.workspaceRoot,
+      })
+    );
+    // Optional zero-coupling signal file for outer theme routers (auto-ignored if no listener exists)
+    atomicWriteFileSyncCrossPlatform(
+      path.join(this.focusDir, '_activated_chat.json'),
+      JSON.stringify({
+        conversationId: newCid,
+        workspaceRoot: resolved.workspaceRoot,
+        filePath: canonPath,
+        createdAt: new Date().toISOString(),
+      })
+    );
+
+    try {
+      this.bindSessionWorkspace(newCid, resolved.workspaceRoot);
+      this.openFile(canonPath, { sessionId: newCid, allowOutsideWorkspace: true });
+      if (sel && !sel.isEmpty) {
+        const newSess = this.ensureSession(newCid);
+        newSess.liveSelection = sel;
+        newSess.selectionUpdatedAt = new Date().toISOString();
+        const newDoc = newSess.activeDocId ? (this.docs.get(newSess.activeDocId) ?? null) : null;
+        this.writeSessionFocusFile(newSess, newDoc);
+      }
+    } catch {
+      // non-fatal prewarm
+    }
+
+    const okMsg = isIdleOnly
+      ? loc === 'en'
+        ? `Created new conversation in "${resolved.workspaceName}" with ${docTitle} mounted — click the top conversation in the left sidebar to chat.`
+        : loc === 'ja'
+          ? `ワークスペース「${resolved.workspaceName}」で新規チャットを作成し「${docTitle}」をマウントしました —— 左サイドバー先頭のチャットをクリックして開始できます。`
+          : `已在「${resolved.workspaceName}」工作区创建新对话并挂载《${docTitle}》—— 点击左侧会话栏置顶的新对话即可直接开聊。`
+      : loc === 'en'
+        ? `Activated new conversation in "${resolved.workspaceName}" — Agent is running on ${docTitle} (click the top conversation in the left sidebar to view).`
+        : loc === 'ja'
+          ? `ワークスペース「${resolved.workspaceName}」で新規チャットを起動し実行を開始しました —— 左サイドバー先頭のチャットをクリックして確認できます。`
+          : `已在「${resolved.workspaceName}」工作区激活新对话并开始执行 —— 点击左侧会话栏置顶的新对话即可切入查看。`;
+
+    return {
+      result: {
+        ok: true,
+        conversationId: newCid,
+        workspaceRoot: resolved.workspaceRoot,
+        workspaceName: resolved.workspaceName,
+        projectId: resolved.projectId,
+        mode: isIdleOnly ? 'idle' : 'running',
+        message: okMsg,
+      },
+      snapshot: this.getSnapshot(session.sessionId),
+    };
   }
 
   getUpdateStatus(): PluginUpdateStatus {

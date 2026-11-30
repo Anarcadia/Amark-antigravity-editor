@@ -43,12 +43,26 @@ import { WorkspaceHome } from './components/WorkspaceHome.js';
 import { SettingsPanel } from './components/SettingsPanel.js';
 import { FrontmatterBar } from './components/FrontmatterBar.js';
 import { ReviewBanner } from './components/ReviewBanner.js';
-import { WysiwygCanvas } from './components/WysiwygCanvas.js';
+import { WysiwygCanvas, type TocJumpRequest } from './components/WysiwygCanvas.js';
 import { SourceCanvas } from './components/SourceCanvas.js';
+import { TocOutlinePanel } from './components/TocOutlinePanel.js';
+import { EditorStatusBar } from './components/EditorStatusBar.js';
+import {
+  computeDocumentStats,
+  countTextUnits,
+  extractMarkdownToc,
+  findActiveTocIndexByLine,
+  type DocumentStats,
+  type TocHeadingItem,
+} from '../shared/documentStatsAndToc.js';
 import {
   TranslateConfirmModal,
   type PendingRefinedRequest,
 } from './components/TranslateConfirmModal.js';
+import {
+  StartConversationModal,
+  type StartConversationTarget,
+} from './components/StartConversationModal.js';
 
 function decodeBase64Utf8(b64: string): string {
   const bin = atob(b64);
@@ -135,8 +149,35 @@ export const AppRoot: React.FC<AppRootProps> = ({
     afterContent: string;
   } | null>(null);
   const [pendingRefinedModal, setPendingRefinedModal] = useState<
-    (PendingRefinedRequest & { docId?: string; selection?: SelectionInfo }) | null
+    (PendingRefinedRequest & {
+      docId?: string;
+      selection?: SelectionInfo;
+      forceNewConversation?: boolean;
+    }) | null
   >(null);
+  const [startChatTarget, setStartChatTarget] = useState<StartConversationTarget | null>(null);
+  const [startingChat, setStartingChat] = useState(false);
+  const [activatedChatBanner, setActivatedChatBanner] = useState<string | null>(null);
+  const [tocOpen, setTocOpen] = useState(false);
+  const [tocPinned, setTocPinned] = useState(false);
+  const [tocJumpRequest, setTocJumpRequest] = useState<TocJumpRequest | null>(null);
+  const [wysiwygActiveHeadingIdx, setWysiwygActiveHeadingIdx] = useState<number>(-1);
+  const [sourceViewportLine, setSourceViewportLine] = useState<number>(1);
+  const [derivedDocMeta, setDerivedDocMeta] = useState<{
+    docId: string;
+    stats: DocumentStats;
+    toc: TocHeadingItem[];
+  }>(() => ({
+    docId: initialSnapshot?.docId ?? '',
+    stats: computeDocumentStats(initialSnapshot?.content ?? ''),
+    toc: extractMarkdownToc(initialSnapshot?.content ?? ''),
+  }));
+
+  const tocPinnedRef = useRef<boolean>(tocPinned);
+  tocPinnedRef.current = tocPinned;
+  const tocJumpSeqRef = useRef<number>(0);
+  const lastStatsDocIdRef = useRef<string>(initialSnapshot?.docId ?? '');
+  const startingChatInFlightRef = useRef<boolean>(false);
 
   const transportRef = useRef<AdaptiveEditorTransport | null>(null);
   const snapshotRef = useRef<DocumentSnapshot | null>(snapshot);
@@ -583,11 +624,58 @@ export const AppRoot: React.FC<AppRootProps> = ({
       if (e.altKey && e.shiftKey && e.code === 'KeyF') {
         e.preventDefault();
         handleOptimizeCjk();
+        return;
+      }
+
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.code === 'KeyO') {
+        e.preventDefault();
+        setTocOpen((v) => !v);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [handleOptimizeCjk]);
+
+  // Zero-typing-lag stats & TOC computation: immediate on doc switch, 180ms debounced during edits
+  useEffect(() => {
+    if (!snapshot?.hasActiveDocument) return;
+    const curDocId = snapshot.docId;
+    if (lastStatsDocIdRef.current !== curDocId) {
+      lastStatsDocIdRef.current = curDocId;
+      setDerivedDocMeta({
+        docId: curDocId,
+        stats: computeDocumentStats(localContent),
+        toc: extractMarkdownToc(localContent),
+      });
+      setWysiwygActiveHeadingIdx(-1);
+      setSourceViewportLine(1);
+      setTocJumpRequest(null);
+      if (!tocPinnedRef.current) {
+        setTocOpen(false);
+      }
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      setDerivedDocMeta({
+        docId: curDocId,
+        stats: computeDocumentStats(localContent),
+        toc: extractMarkdownToc(localContent),
+      });
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [snapshot?.hasActiveDocument, snapshot?.docId, localContent]);
+
+  const handleSelectTocHeading = useCallback((item: TocHeadingItem) => {
+    const curDocId = snapshotRef.current?.docId ?? '';
+    if (!curDocId) return;
+    tocJumpSeqRef.current += 1;
+    setTocJumpRequest({ seq: tocJumpSeqRef.current, docId: curDocId, item });
+  }, []);
+
+  const handleTocJumpHandled = useCallback(() => {
+    setTocJumpRequest(null);
+  }, []);
 
   const fmSplit = useMemo(() => splitFrontmatter(localContent), [localContent]);
 
@@ -696,9 +784,82 @@ export const AppRoot: React.FC<AppRootProps> = ({
     void transportRef.current?.updateSettings(patch);
   }, []);
 
+  const handleOpenStartChatModal = useCallback((filePath: string, fileName: string) => {
+    const cur = snapshotRef.current;
+    if (cur?.hasActiveDocument && cur.filePath === filePath && cur.diskConflict) {
+      setErrorBanner(cur.diskConflict.message);
+      return;
+    }
+    setStartChatTarget({ filePath, fileName, preview: null });
+    void transportRef.current
+      ?.previewConversationWorkspace(filePath)
+      .then((preview) => {
+        if (!preview) return;
+        setStartChatTarget((prev) =>
+          prev && prev.filePath === filePath ? { ...prev, preview } : prev
+        );
+      })
+      .catch(() => undefined);
+  }, []);
+
+  const notifyOuterConversationActivated = useCallback((conversationId?: string) => {
+    if (!conversationId) return;
+    const payload = {
+      type: 'amark:activated-conversation',
+      conversationId,
+    };
+    try {
+      window.parent?.postMessage(payload, '*');
+    } catch {
+      // ignore sandbox postMessage restriction
+    }
+    try {
+      if (window.top && window.top !== window.parent) {
+        window.top.postMessage(payload, '*');
+      }
+    } catch {
+      // ignore sandbox postMessage restriction
+    }
+  }, []);
+
+  const handleSubmitStartChatModal = useCallback(
+    (filePath: string, prompt: string) => {
+      if (startingChatInFlightRef.current) return;
+      startingChatInFlightRef.current = true;
+      setStartingChat(true);
+      void (async () => {
+        try {
+          const res = await transportRef.current?.startConversation({ filePath, prompt });
+          setStartChatTarget(null);
+          if (res?.ok && res.conversationId) {
+            notifyOuterConversationActivated(res.conversationId);
+          }
+          if (res?.message) {
+            setActivatedChatBanner(res.message);
+          }
+        } catch (err) {
+          setErrorBanner(err instanceof Error ? err.message : String(err));
+        } finally {
+          startingChatInFlightRef.current = false;
+          setStartingChat(false);
+        }
+      })();
+    },
+    [notifyOuterConversationActivated]
+  );
+
   const handleQuickAiAction = useCallback(
-    (actionKind: QuickAiActionKind, promptPrefix: string, sel: SelectionInfo) => {
+    (
+      actionKind: QuickAiActionKind,
+      promptPrefix: string,
+      sel: SelectionInfo,
+      forceNewConversation?: boolean
+    ) => {
       const cur = snapshotRef.current;
+      if (cur?.diskConflict) {
+        setErrorBanner(cur.diskConflict.message);
+        return;
+      }
       const curLocale = cur?.settings?.locale ?? 'zh-CN';
       const msgDict = getMessages(curLocale);
       const docLabel = cur?.filePath ?? cur?.title ?? msgDict.app.currentDocFallback;
@@ -724,7 +885,13 @@ export const AppRoot: React.FC<AppRootProps> = ({
         locale: curLocale,
       });
 
-      if (caps.canMessage) {
+      const reverseActivate = Boolean(
+        forceNewConversation ||
+          !caps.canMessage ||
+          (cur?.activeDocWorkspace?.isCrossWorkspace && !cur?.isArtifactFile)
+      );
+
+      if (!reverseActivate && caps.canMessage) {
         void (async () => {
           if (cur && cur.hasActiveDocument && cur.docId) {
             transportRef.current?.scheduleSync({
@@ -743,7 +910,6 @@ export const AppRoot: React.FC<AppRootProps> = ({
         return;
       }
 
-      // Global full-screen mode (outside an active conversation):
       const handoffPrompt =
         actionKind === 'quick_translate'
           ? msg
@@ -751,6 +917,43 @@ export const AppRoot: React.FC<AppRootProps> = ({
               actionKind,
               curLocale
             )}`.trim();
+
+      // Reverse-activate a workspace-matched new conversation if document has a real filePath
+      if (cur?.filePath) {
+        if (startingChatInFlightRef.current) return;
+        startingChatInFlightRef.current = true;
+        void (async () => {
+          try {
+            if (cur.hasActiveDocument && cur.docId) {
+              transportRef.current?.scheduleSync({
+                docId: cur.docId,
+                content: localContentRef.current,
+                expectedRevision: cur.revision,
+                selection: sel,
+                nativeContextActive: caps.canContext,
+              });
+              await transportRef.current?.flushPendingSync();
+            }
+            const res = await transportRef.current?.startConversation({
+              filePath: cur.filePath!,
+              prompt: handoffPrompt,
+              selection: sel,
+              pendingDirective: quickTranslateDirective,
+            });
+            if (res?.ok && res.conversationId) {
+              notifyOuterConversationActivated(res.conversationId);
+            }
+            if (res?.message) {
+              setActivatedChatBanner(res.message);
+            }
+          } finally {
+            startingChatInFlightRef.current = false;
+          }
+        })().catch((err) => setErrorBanner(err instanceof Error ? err.message : String(err)));
+        return;
+      }
+
+      // Unmapped virtual buffer fallback:
       try {
         void navigator.clipboard?.writeText(handoffPrompt);
       } catch {
@@ -758,11 +961,16 @@ export const AppRoot: React.FC<AppRootProps> = ({
       }
       void transportRef.current?.queueGlobalHandoff(handoffPrompt, sel, quickTranslateDirective);
     },
-    [caps.canMessage, caps.canContext, mcpApp]
+    [caps.canMessage, caps.canContext, mcpApp, notifyOuterConversationActivated]
   );
 
   const handleRequestRefinedSelection = useCallback(
-    (targetLang: TranslateTargetLang, styleId: RefinedStyleId, sel: SelectionInfo) => {
+    (
+      targetLang: TranslateTargetLang,
+      styleId: RefinedStyleId,
+      sel: SelectionInfo,
+      forceNewConversation?: boolean
+    ) => {
       const cur = snapshotRef.current;
       if (cur?.diskConflict || cur?.pendingProposal) {
         setErrorBanner(
@@ -778,6 +986,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
         styleId,
         docId: cur?.docId,
         selection: sel,
+        forceNewConversation,
       });
     },
     []
@@ -848,7 +1057,13 @@ export const AppRoot: React.FC<AppRootProps> = ({
         uiLocale: curLocale,
       });
 
-      if (caps.canMessage) {
+      const reverseActivate = Boolean(
+        req.forceNewConversation ||
+          !caps.canMessage ||
+          (cur.activeDocWorkspace?.isCrossWorkspace && !cur.isArtifactFile)
+      );
+
+      if (!reverseActivate && caps.canMessage) {
         void (async () => {
           if (cur && cur.hasActiveDocument && cur.docId) {
             transportRef.current?.scheduleSync({
@@ -875,6 +1090,41 @@ export const AppRoot: React.FC<AppRootProps> = ({
         toLine: Math.max(1, localContentRef.current.split('\n').length),
         mode,
       };
+
+      if (cur.filePath) {
+        if (startingChatInFlightRef.current) return;
+        startingChatInFlightRef.current = true;
+        void (async () => {
+          try {
+            if (cur.hasActiveDocument && cur.docId) {
+              transportRef.current?.scheduleSync({
+                docId: cur.docId,
+                content: localContentRef.current,
+                expectedRevision: cur.revision,
+                ...(req.scope === 'selection' && sel ? { selection: sel } : {}),
+                nativeContextActive: caps.canContext,
+              });
+              await transportRef.current?.flushPendingSync();
+            }
+            const res = await transportRef.current?.startConversation({
+              filePath: cur.filePath!,
+              prompt: msg,
+              selection: fallbackSel,
+              pendingDirective: directive,
+            });
+            if (res?.ok && res.conversationId) {
+              notifyOuterConversationActivated(res.conversationId);
+            }
+            if (res?.message) {
+              setActivatedChatBanner(res.message);
+            }
+          } finally {
+            startingChatInFlightRef.current = false;
+          }
+        })().catch((err) => setErrorBanner(err instanceof Error ? err.message : String(err)));
+        return;
+      }
+
       try {
         void navigator.clipboard?.writeText(msg);
       } catch {
@@ -882,7 +1132,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
       }
       void transportRef.current?.queueGlobalHandoff(msg, fallbackSel, directive);
     },
-    [pendingRefinedModal, caps.canMessage, caps.canContext, mcpApp, mode]
+    [pendingRefinedModal, caps.canMessage, caps.canContext, mcpApp, mode, notifyOuterConversationActivated]
   );
 
   const handleBackToWorkspace = useCallback(() => {
@@ -909,6 +1159,52 @@ export const AppRoot: React.FC<AppRootProps> = ({
 
   const pinnedQuotes = snapshot?.pinnedQuotes ?? [];
   const hasLiveSelection = Boolean(selection && !selection.isEmpty && selection.text.trim());
+
+  const currentSyncedDocMeta = useMemo(() => {
+    const activeDocId = snapshot?.hasActiveDocument ? snapshot.docId : '';
+    if (!activeDocId) {
+      return { stats: computeDocumentStats(''), toc: [] as TocHeadingItem[] };
+    }
+    if (derivedDocMeta.docId === activeDocId) {
+      return { stats: derivedDocMeta.stats, toc: derivedDocMeta.toc };
+    }
+    // Zero-frame-flash fallback on the initial render of a newly opened document
+    return {
+      stats: computeDocumentStats(localContent),
+      toc: extractMarkdownToc(localContent),
+    };
+  }, [snapshot?.hasActiveDocument, snapshot?.docId, derivedDocMeta, localContent]);
+
+  const liveStats = useMemo<DocumentStats>(() => {
+    if (!selection || selection.isEmpty || !selection.text.trim()) {
+      return currentSyncedDocMeta.stats;
+    }
+    const cappedSel =
+      selection.text.length > 200_000 ? selection.text.slice(0, 200_000) : selection.text;
+    const selCounts = countTextUnits(cappedSel);
+    return {
+      ...currentSyncedDocMeta.stats,
+      selectionUnits: selCounts.totalUnits,
+      selectionNonWhitespaceChars: selCounts.nonWhitespaceChars,
+    };
+  }, [currentSyncedDocMeta.stats, selection]);
+
+  const tocItems = currentSyncedDocMeta.toc;
+  const activeTocIndex = useMemo(() => {
+    if (tocItems.length === 0) return -1;
+    if (mode === 'wysiwyg') {
+      if (wysiwygActiveHeadingIdx >= 0 && wysiwygActiveHeadingIdx < tocItems.length) {
+        return wysiwygActiveHeadingIdx;
+      }
+      if (selection && !selection.isEmpty && selection.fromLine > 1) {
+        return findActiveTocIndexByLine(tocItems, selection.fromLine);
+      }
+      return -1;
+    }
+    return findActiveTocIndexByLine(tocItems, sourceViewportLine);
+  }, [tocItems, mode, wysiwygActiveHeadingIdx, selection, sourceViewportLine]);
+
+  const activeHeadingText = activeTocIndex >= 0 ? tocItems[activeTocIndex]?.text ?? null : null;
 
   const activeSettings: AmarkSettings = snapshot?.settings ?? DEFAULT_AMARK_SETTINGS;
   const m = getMessages(activeSettings.locale);
@@ -1016,6 +1312,21 @@ export const AppRoot: React.FC<AppRootProps> = ({
       >
         <div className="vmark-shell" data-font-size={activeSettings.editorFontSize}>
           {errorBanner && <div className="vmark-alert-warn">⚠️ {errorBanner}</div>}
+          {activatedChatBanner && (
+            <div className="vmark-global-handoff-banner">
+              <div style={{ minWidth: 0 }}>
+                <span>✦ {activatedChatBanner}</span>
+              </div>
+              <button
+                type="button"
+                className="vmark-btn"
+                style={{ height: 22, fontSize: 11, flexShrink: 0 }}
+                onClick={() => setActivatedChatBanner(null)}
+              >
+                <X size={11} />
+              </button>
+            </div>
+          )}
           <WorkspaceHome
             workspace={snapshot.workspace}
             recentFiles={snapshot.recentFiles}
@@ -1033,6 +1344,13 @@ export const AppRoot: React.FC<AppRootProps> = ({
             onCreateFile={(fileName, dirPath) =>
               void transportRef.current?.createFile(fileName, dirPath)
             }
+            onRequestStartChat={handleOpenStartChatModal}
+          />
+          <StartConversationModal
+            target={startChatTarget}
+            submitting={startingChat}
+            onSubmit={handleSubmitStartChatModal}
+            onCancel={() => setStartChatTarget(null)}
           />
           {renderPinnedBar()}
         </div>
@@ -1074,9 +1392,30 @@ export const AppRoot: React.FC<AppRootProps> = ({
           onSaveCopy={(targetPath) =>
             void transportRef.current?.saveCopy(snapshot.docId, targetPath)
           }
+          onRequestStartChat={
+            snapshot.filePath
+              ? () => handleOpenStartChatModal(snapshot.filePath!, snapshot.title)
+              : undefined
+          }
+          onToggleToc={() => setTocOpen((v) => !v)}
         />
 
         {errorBanner && <div className="vmark-alert-warn">⚠️ {errorBanner}</div>}
+        {activatedChatBanner && (
+          <div className="vmark-global-handoff-banner">
+            <div style={{ minWidth: 0 }}>
+              <span>✦ {activatedChatBanner}</span>
+            </div>
+            <button
+              type="button"
+              className="vmark-btn"
+              style={{ height: 22, fontSize: 11, flexShrink: 0 }}
+              onClick={() => setActivatedChatBanner(null)}
+            >
+              <X size={11} />
+            </button>
+          </div>
+        )}
         {roundtripGuardNotice && (
           <div className="vmark-guard-banner">
             <span>{formatMsg(m.app.guardBannerPrefix, { reason: roundtripGuardNotice })}</span>
@@ -1237,6 +1576,10 @@ export const AppRoot: React.FC<AppRootProps> = ({
               fullMarkdown={localContent}
               bodyMarkdown={fmSplit.body}
               cjkVisualSpacing={activeSettings.cjkVisualSpacing}
+              tocItems={tocItems}
+              jumpRequest={tocJumpRequest}
+              onJumpHandled={handleTocJumpHandled}
+              onActiveHeadingIndexChange={setWysiwygActiveHeadingIdx}
               onReadMediaFallback={(params) =>
                 transportRef.current
                   ? transportRef.current.readMediaFallback(params)
@@ -1252,6 +1595,9 @@ export const AppRoot: React.FC<AppRootProps> = ({
             <SourceCanvas
               docId={snapshot.docId}
               fullMarkdown={localContent}
+              jumpRequest={tocJumpRequest}
+              onJumpHandled={handleTocJumpHandled}
+              onViewportLineChange={setSourceViewportLine}
               onFullChange={handleFullContentUpdate}
               onSelectionChange={handleSelectionChange}
               onPinSelection={handlePinSelection}
@@ -1261,10 +1607,27 @@ export const AppRoot: React.FC<AppRootProps> = ({
           )}
         </div>
 
+        <TocOutlinePanel
+          open={tocOpen}
+          pinned={tocPinned}
+          items={tocItems}
+          activeIndex={activeTocIndex}
+          onTogglePin={() => setTocPinned((v) => !v)}
+          onClose={() => setTocOpen(false)}
+          onSelectHeading={handleSelectTocHeading}
+        />
+
         <TranslateConfirmModal
           request={pendingRefinedModal}
           onConfirm={handleConfirmRefinedTranslate}
           onCancel={() => setPendingRefinedModal(null)}
+        />
+
+        <StartConversationModal
+          target={startChatTarget}
+          submitting={startingChat}
+          onSubmit={handleSubmitStartChatModal}
+          onCancel={() => setStartChatTarget(null)}
         />
 
         {renderPinnedBar()}
@@ -1298,6 +1661,14 @@ export const AppRoot: React.FC<AppRootProps> = ({
             </div>
           </div>
         )}
+
+        <EditorStatusBar
+          stats={liveStats}
+          tocCount={tocItems.length}
+          tocOpen={tocOpen}
+          activeHeadingText={activeHeadingText}
+          onToggleToc={() => setTocOpen((v) => !v)}
+        />
       </div>
     </I18nProvider>
   );

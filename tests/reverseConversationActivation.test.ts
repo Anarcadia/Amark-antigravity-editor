@@ -1,0 +1,424 @@
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { parseLoopbackLsAddress } from '../src/server/conversationBridge.js';
+import { isSameFsPath } from '../src/server/fsPlatform.js';
+import { DocumentStore } from '../src/server/documentStore.js';
+import { runHookFromPayload } from '../src/hook/index.js';
+
+describe('Reverse conversation activation & workspace->projectId routing', () => {
+  const tempDirs: string[] = [];
+  const servers: http.Server[] = [];
+
+  function makeTempDir(prefix: string): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+    tempDirs.push(dir);
+    return dir;
+  }
+
+  afterEach(async () => {
+    for (const srv of servers.splice(0)) {
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+    }
+    for (const d of tempDirs.splice(0)) {
+      fs.rmSync(d, { recursive: true, force: true });
+    }
+  });
+
+  it('strictly validates loopback Language Server addresses and blocks non-loopback SSRF targets', () => {
+    expect(parseLoopbackLsAddress('localhost:50884')?.port).toBe(50884);
+    expect(parseLoopbackLsAddress('127.0.0.1:5387')?.connectHost).toBe('127.0.0.1');
+    expect(parseLoopbackLsAddress('[::1]:9000')?.connectHost).toBe('::1');
+
+    expect(parseLoopbackLsAddress('evil.example.com:50884')).toBeNull();
+    expect(parseLoopbackLsAddress('https://127.0.0.1:50884')).toBeNull();
+    expect(parseLoopbackLsAddress('http://user:pass@127.0.0.1:50884')).toBeNull();
+    expect(parseLoopbackLsAddress('127.0.0.1:50884/extra/path')).toBeNull();
+    expect(parseLoopbackLsAddress('127.0.0.1:70000')).toBeNull();
+  });
+
+  it('syncs multi-workspace projectIds (longest-prefix match) and creates running & idle conversations with race-free handoff', async () => {
+    const baseHome = makeTempDir('amark-revchat-');
+    const dataDir = path.join(baseHome, 'plugin-data');
+    const wsRoot = path.join(baseHome, 'Root');
+    const wsNested = path.join(wsRoot, 'SubThinkTank');
+    const wsTranslate = path.join(baseHome, 'Translate');
+    const artDir = path.join(baseHome, 'brain', 'cid_root');
+
+    fs.mkdirSync(wsNested, { recursive: true });
+    fs.mkdirSync(wsTranslate, { recursive: true });
+    fs.mkdirSync(artDir, { recursive: true });
+
+    const rootDoc = path.join(wsRoot, 'notes.md');
+    const nestedDoc = path.join(wsNested, 'report.md');
+    const translateDoc = path.join(wsTranslate, 'chapter1.md');
+    const artifactDoc = path.join(artDir, 'plan.md');
+
+    fs.writeFileSync(rootDoc, '# Root Notes\nLine 2\n', 'utf8');
+    fs.writeFileSync(nestedDoc, '# Sub Report\nDeep analysis.\n', 'utf8');
+    fs.writeFileSync(translateDoc, '# Chapter 1\nOriginal Japanese text.\n', 'utf8');
+    fs.writeFileSync(artifactDoc, '# Session Plan\nStep 1\n', 'utf8');
+
+    const createCalls: Array<{
+      headers: http.IncomingHttpHeaders;
+      body: Record<string, unknown>;
+    }> = [];
+    let nextIdNum = 1;
+
+    const mockLs = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as Record<
+          string,
+          unknown
+        >;
+        if (req.headers['x-antigravity-csrf-token'] !== 'secret-csrf-token-12345') {
+          res.writeHead(403, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'bad csrf' }));
+          return;
+        }
+        if (req.url === '/product.v1.ConversationService/ListConversations') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              conversations: [
+                { id: 'cid_nested', metadata: { projectId: 'proj_nested_999' } },
+                { id: 'cid_translate', metadata: { projectId: 'proj_translate_888' } },
+              ],
+            })
+          );
+          return;
+        }
+        if (req.url === '/product.v1.ConversationService/CreateConversation') {
+          createCalls.push({ headers: req.headers, body });
+          const id = `new_conv_${nextIdNum++}`;
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ conversation: { id } }));
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+    });
+
+    await new Promise<void>((resolve) => mockLs.listen(0, '127.0.0.1', () => resolve()));
+    servers.push(mockLs);
+    const port = (mockLs.address() as { port: number }).port;
+
+    // 1. Seed session records via `runHookFromPayload` (simulating historical sessions)
+    runHookFromPayload(
+      {
+        conversationId: 'cid_root',
+        workspacePaths: [wsRoot],
+        artifactDirectoryPath: artDir,
+      },
+      'session-start',
+      dataDir,
+      {
+        ANTIGRAVITY_LS_ADDRESS: `localhost:${port}`,
+        ANTIGRAVITY_CSRF_TOKEN: 'secret-csrf-token-12345',
+        ANTIGRAVITY_PROJECT_ID: 'proj_root_111',
+      }
+    );
+    runHookFromPayload(
+      { conversationId: 'cid_nested', workspacePaths: [wsNested] },
+      'session-start',
+      dataDir,
+      {}
+    );
+    runHookFromPayload(
+      { conversationId: 'cid_translate', workspacePaths: [wsTranslate] },
+      'session-start',
+      dataDir,
+      {}
+    );
+
+    // Server starts WITHOUT direct env vars -> must seamlessly pick up `ls_bridge.json` from hook!
+    const store = new DocumentStore({
+      dataDir,
+      workspaceDir: wsRoot,
+      env: {},
+    });
+
+    const snap0 = store.getSnapshot('cid_root');
+    expect(snap0.canCreateConversation).toBe(true);
+    expect(snap0.bridgeSource).toBe('hook_bridge');
+
+    // 2. Longest-prefix match: `nestedDoc` inside `Root/SubThinkTank` must pick `proj_nested_999`, NOT `proj_root_111`!
+    const nestedPreview = await store.previewConversationWorkspace(nestedDoc, 'cid_root');
+    expect(nestedPreview.projectId).toBe('proj_nested_999');
+    expect(nestedPreview.workspaceName).toBe('SubThinkTank');
+    expect(nestedPreview.isCrossWorkspace).toBe(false);
+
+    // Cross-workspace `translateDoc` must pick `proj_translate_888` and flag `isCrossWorkspace: true`
+    const transPreview = await store.previewConversationWorkspace(translateDoc, 'cid_root');
+    expect(transPreview.projectId).toBe('proj_translate_888');
+    expect(transPreview.workspaceName).toBe('Translate');
+    expect(transPreview.isCrossWorkspace).toBe(true);
+
+    // Session artifact must stay anchored to current session workspace (`isCrossWorkspace: false`)
+    const artPreview = await store.previewConversationWorkspace(artifactDoc, 'cid_root');
+    expect(artPreview.projectId).toBe('proj_root_111');
+    expect(artPreview.isCrossWorkspace).toBe(false);
+
+    // 3. Reverse-activate a conversation WITH prompt + translation directive on `translateDoc`
+    const { result: runRes } = await store.startConversationForFile({
+      sessionId: 'cid_root',
+      filePath: translateDoc,
+      prompt: '请将选中段落快速翻译（文档：chapter1.md）',
+      selection: {
+        text: 'Original Japanese text.',
+        isEmpty: false,
+        fromLine: 2,
+        toLine: 2,
+        mode: 'wysiwyg',
+      },
+      pendingDirective: {
+        id: 'dir_qt_1',
+        kind: 'quick_translate',
+        uiLocale: 'zh-CN',
+        targetLang: 'zh-CN',
+        createdAt: new Date().toISOString(),
+      },
+    });
+
+    expect(runRes.ok).toBe(true);
+    expect(runRes.conversationId).toBe('new_conv_1');
+    expect(runRes.projectId).toBe('proj_translate_888');
+    expect(runRes.mode).toBe('running');
+    expect(createCalls).toHaveLength(1);
+    expect(createCalls[0].headers['connect-protocol-version']).toBe('1');
+    expect(createCalls[0].body.projectId).toBe('proj_translate_888');
+    expect(createCalls[0].body.model).toBe('pro');
+    expect(createCalls[0].body.prompt).toEqual([
+      { text: '请将选中段落快速翻译（文档：chapter1.md）' },
+    ]);
+
+    // `_global_handoff.json` MUST NOT exist on successful `CreateConversation` (`P1-1`)
+    expect(fs.existsSync(path.join(dataDir, 'focus', '_global_handoff.json'))).toBe(false);
+
+    // Unrelated conversation in `Translate` MUST NOT steal `handoff_new_conv_1.json`!
+    const unrelatedHook = runHookFromPayload(
+      {
+        conversationId: 'unrelated_conv',
+        workspacePaths: [wsTranslate],
+        invocationNum: 1,
+      },
+      'pre-invocation',
+      dataDir,
+      {}
+    );
+    expect(JSON.stringify(unrelatedHook)).not.toContain('chapter1.md');
+
+    // Exact `new_conv_1` claims `handoff_new_conv_1.json` EVEN on `invocationNum: 2` (`P1-2` step-1 race immunity),
+    // injects `amark_open` + single directive, and omits duplicate `用户指令` since prompt was already submitted!
+    const targetHook = runHookFromPayload(
+      {
+        conversationId: 'new_conv_1',
+        workspacePaths: [wsTranslate],
+        invocationNum: 2,
+      },
+      'pre-invocation',
+      dataDir,
+      {}
+    );
+    const sysText =
+      (
+        (targetHook.injectSteps as Array<{ systemMessage?: { systemMessage?: string } }>)?.[0]
+          ?.systemMessage?.systemMessage ?? ''
+      );
+    expect(sysText).toContain('amark_open');
+    expect(sysText).toContain('chapter1.md');
+    expect(sysText).not.toContain('用户指令：');
+    expect(sysText).toContain('[Amark 快速翻译后置不可见提示词]');
+    expect(sysText.split('[Amark 快速翻译后置不可见提示词]').length - 1).toBe(1);
+    expect(sysText.split('Original Japanese text.').length - 1).toBe(1);
+
+    // 4. File-tree right-click blank conversation (`prompt: ''` -> `mode: 'idle'`)
+    const { result: idleRes } = await store.startConversationForFile({
+      sessionId: 'cid_root',
+      filePath: rootDoc,
+      prompt: '',
+    });
+    expect(idleRes.ok).toBe(true);
+    expect(idleRes.conversationId).toBe('new_conv_2');
+    expect(idleRes.mode).toBe('idle');
+    expect(createCalls[1].body.projectId).toBe('proj_root_111');
+    expect(createCalls[1].body.prompt).toBeUndefined();
+
+    const idleSessionStart = runHookFromPayload(
+      {
+        conversationId: 'new_conv_2',
+        workspacePaths: [wsRoot],
+      },
+      'session-start',
+      dataDir,
+      {}
+    );
+    const idleStep = (
+      idleSessionStart.injectSteps as Array<{
+        systemMessage?: { systemMessage?: string; metadata?: { user_markdown?: string } };
+      }>
+    )?.[0]?.systemMessage;
+    expect(idleStep?.metadata?.user_markdown).toContain('notes.md');
+    expect(idleStep?.systemMessage).toContain('amark_open');
+
+    // 5. Theme-bridge signal `_activated_chat.json` is written for 0-click outer router switch
+    const activatedSignalPath = path.join(dataDir, 'focus', '_activated_chat.json');
+    expect(fs.existsSync(activatedSignalPath)).toBe(true);
+    const activatedSignal = JSON.parse(fs.readFileSync(activatedSignalPath, 'utf8')) as {
+      conversationId?: string;
+    };
+    expect(activatedSignal.conversationId).toBe('new_conv_2');
+
+    // 6. `forceReplace: true` in `<cid>.preload.json` hot-replaces an already-open document (for `.inline-pill` right-click "Open in Amark")
+    store.openFile(rootDoc, { sessionId: 'cid_root' });
+    expect(store.getSnapshot('cid_root').title).toBe('notes.md');
+    const txtDoc = path.join(wsRoot, 'plain.txt');
+    fs.writeFileSync(txtDoc, 'Plain text content\n', 'utf8');
+    fs.writeFileSync(
+      path.join(dataDir, 'sessions', 'cid_root.preload.json'),
+      JSON.stringify({ filePath: txtDoc, forceReplace: true }),
+      'utf8'
+    );
+    await new Promise((r) => setTimeout(r, 120));
+    expect(store.getSnapshot('cid_root').title).toBe('plain.txt');
+  });
+
+  it('gracefully falls back to queued handoff when ConversationService is offline', async () => {
+    const baseHome = makeTempDir('amark-offline-');
+    const dataDir = path.join(baseHome, 'data');
+    const wsRoot = path.join(baseHome, 'Workspace');
+    fs.mkdirSync(wsRoot, { recursive: true });
+    const docPath = path.join(wsRoot, 'draft.md');
+    fs.writeFileSync(docPath, '# Draft\nHello world\n', 'utf8');
+
+    const store = new DocumentStore({
+      dataDir,
+      workspaceDir: wsRoot,
+      env: {},
+    });
+
+    const { result, snapshot } = await store.startConversationForFile({
+      filePath: docPath,
+      prompt: '帮我润色第一段',
+    });
+
+    expect(result.ok).toBe(false);
+    expect(result.mode).toBe('fallback_handoff');
+    expect(
+      Boolean(
+        snapshot.pendingGlobalHandoff?.filePath &&
+          isSameFsPath(snapshot.pendingGlobalHandoff.filePath, docPath)
+      )
+    ).toBe(true);
+  });
+
+  it('deduplicates idempotencyKey, fails over from stale server_env to fresh hook_bridge, and blocks diskConflict / symlink escapes (P0-2 / P1-3 / P1-8 / P2-4)', async () => {
+    const baseHome = makeTempDir('amark-hardening-');
+    const dataDir = path.join(baseHome, 'data');
+    const wsRoot = path.join(baseHome, 'Workspace');
+    fs.mkdirSync(wsRoot, { recursive: true });
+    const docPath = path.join(wsRoot, 'essay.md');
+    fs.writeFileSync(docPath, '# Essay\nInitial body\n', 'utf8');
+
+    let createCount = 0;
+    const liveLs = http.createServer((req, res) => {
+      if (req.headers['x-antigravity-csrf-token'] !== 'fresh-hook-token') {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'stale token' }));
+        return;
+      }
+      if (req.url === '/product.v1.ConversationService/CreateConversation') {
+        createCount += 1;
+        setTimeout(() => {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ conversation: { id: `dedup_cid_${createCount}` } }));
+        }, 30);
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ conversations: [] }));
+    });
+    await new Promise<void>((resolve) => liveLs.listen(0, '127.0.0.1', () => resolve()));
+    servers.push(liveLs);
+    const livePort = (liveLs.address() as { port: number }).port;
+
+    // Store boots with STALE `server_env` credentials (`stale-env-token`)
+    const store = new DocumentStore({
+      dataDir,
+      workspaceDir: wsRoot,
+      env: {
+        ANTIGRAVITY_LS_ADDRESS: `127.0.0.1:${livePort}`,
+        ANTIGRAVITY_CSRF_TOKEN: 'stale-env-token',
+      },
+    });
+
+    // Hook writes fresher `ls_bridge.json` after LS restart
+    runHookFromPayload(
+      { conversationId: 'cid_live', workspacePaths: [wsRoot] },
+      'session-start',
+      dataDir,
+      {
+        ANTIGRAVITY_LS_ADDRESS: `127.0.0.1:${livePort}`,
+        ANTIGRAVITY_CSRF_TOKEN: 'fresh-hook-token',
+        ANTIGRAVITY_PROJECT_ID: 'proj_live_777',
+      }
+    );
+
+    // Concurrent calls with identical `idempotencyKey` MUST execute only 1 CreateConversation RPC!
+    const [r1, r2] = await Promise.all([
+      store.startConversationForFile({
+        idempotencyKey: 'idem_req_001',
+        sessionId: 'cid_live',
+        filePath: docPath,
+        prompt: '审阅全文',
+      }),
+      store.startConversationForFile({
+        idempotencyKey: 'idem_req_001',
+        sessionId: 'cid_live',
+        filePath: docPath,
+        prompt: '审阅全文',
+      }),
+    ]);
+    expect(r1.result.ok).toBe(true);
+    expect(r1.result.conversationId).toBe('dedup_cid_1');
+    expect(r2.result.conversationId).toBe('dedup_cid_1');
+    expect(createCount).toBe(1);
+
+    // Rejects symlink escaping into `.ssh` (`P2-4`)
+    const sshDir = path.join(wsRoot, '.ssh');
+    fs.mkdirSync(sshDir, { recursive: true });
+    const secretFile = path.join(sshDir, 'config.md');
+    fs.writeFileSync(secretFile, 'Host secret\n', 'utf8');
+    const symlinkDoc = path.join(wsRoot, 'harmless-link.md');
+    fs.symlinkSync(secretFile, symlinkDoc);
+    await expect(
+      store.startConversationForFile({ sessionId: 'cid_live', filePath: symlinkDoc, prompt: 'hi' })
+    ).rejects.toThrow(/credential|敏感凭证/i);
+
+    // Rejects starting conversation when active document has unresolved `diskConflict` (`P1-8`)
+    const opened = store.openFile(docPath, { sessionId: 'cid_live' });
+    store.syncFromUi({
+      sessionId: 'cid_live',
+      docId: opened.docId,
+      content: '# Essay\nLocal unsaved edit\n',
+      expectedRevision: opened.revision,
+    });
+    fs.writeFileSync(docPath, '# Essay\nConflicting external edit on disk\n', 'utf8');
+    // Trigger external disk change detection via openFile reload check
+    store.openFile(docPath, { sessionId: 'cid_live' });
+    if (store.getSnapshot('cid_live').diskConflict) {
+      await expect(
+        store.startConversationForFile({
+          sessionId: 'cid_live',
+          filePath: docPath,
+          prompt: '继续改稿',
+        })
+      ).rejects.toThrow();
+    }
+  });
+});

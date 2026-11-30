@@ -5,7 +5,9 @@ import type {
   DocumentSnapshot,
   PendingHookDirective,
   SelectionInfo,
+  StartConversationResult,
   TransportKind,
+  WorkspaceProjectPreview,
   WsClientMessage,
   WsServerMessage,
 } from '../shared/protocol.js';
@@ -48,6 +50,10 @@ export class AdaptiveEditorTransport {
 
   private readonly lastKnownRevisions = new Map<string, string>();
   private readonly pendingWsAckResolvers = new Map<string, () => void>();
+  private readonly pendingWsRpcResolvers = new Map<
+    string,
+    { resolve: (val: unknown) => void; reject: (err: Error) => void }
+  >();
   private rpcSyncInFlight = false;
   private rpcSyncPromise: Promise<void> | null = null;
   private pendingSyncArgs: {
@@ -265,12 +271,41 @@ export class AdaptiveEditorTransport {
             }
             return;
           }
+          if (msg.type === 'workspace_preview') {
+            if (msg.requestId) {
+              const p = this.pendingWsRpcResolvers.get(msg.requestId);
+              if (p) {
+                this.pendingWsRpcResolvers.delete(msg.requestId);
+                p.resolve(msg.preview);
+              }
+            }
+            return;
+          }
+          if (msg.type === 'conversation_started') {
+            if (msg.snapshot) {
+              this.deliverSnapshot(msg.snapshot, { isSelfEcho: false });
+            }
+            if (msg.requestId) {
+              const p = this.pendingWsRpcResolvers.get(msg.requestId);
+              if (p) {
+                this.pendingWsRpcResolvers.delete(msg.requestId);
+                p.resolve(msg.result);
+              }
+            }
+            return;
+          }
           if (msg.type === 'error') {
             if (msg.requestId) {
               const resolveAck = this.pendingWsAckResolvers.get(msg.requestId);
               if (resolveAck) {
                 this.pendingWsAckResolvers.delete(msg.requestId);
                 resolveAck();
+              }
+              const pendingRpc = this.pendingWsRpcResolvers.get(msg.requestId);
+              if (pendingRpc) {
+                this.pendingWsRpcResolvers.delete(msg.requestId);
+                pendingRpc.reject(new Error(msg.message));
+                return;
               }
             }
             this.cb.onError(msg.message);
@@ -775,6 +810,130 @@ export class AdaptiveEditorTransport {
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
+  }
+
+  async previewConversationWorkspace(filePath: string): Promise<WorkspaceProjectPreview | null> {
+    if (this.destroyed) return null;
+    if (this.wsReady && this.ws && this.ws.readyState === WebSocket.OPEN) {
+      const requestId = `req_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+      try {
+        return await new Promise<WorkspaceProjectPreview>((resolve, reject) => {
+          const timer = setTimeout(() => {
+            this.pendingWsRpcResolvers.delete(requestId);
+            reject(new Error('Workspace preview timed out'));
+          }, 4000);
+          this.pendingWsRpcResolvers.set(requestId, {
+            resolve: (val) => {
+              clearTimeout(timer);
+              resolve(val as WorkspaceProjectPreview);
+            },
+            reject: (err) => {
+              clearTimeout(timer);
+              reject(err);
+            },
+          });
+          if (
+            !this.sendWs({
+              type: 'preview_conversation_workspace',
+              requestId,
+              sessionId: this.sessionId,
+              filePath,
+            })
+          ) {
+            clearTimeout(timer);
+            this.pendingWsRpcResolvers.delete(requestId);
+            reject(new Error('WS send failed'));
+          }
+        });
+      } catch {
+        // Fall through to RPC tool fallback
+      }
+    }
+
+    const res = await this.callAppTool<{ preview?: WorkspaceProjectPreview }>(
+      'amark_app_conversation',
+      { action: 'preview', filePath }
+    );
+    return res?.preview ?? null;
+  }
+
+  async startConversation(params: {
+    filePath?: string;
+    prompt?: string;
+    title?: string;
+    model?: string;
+    selection?: SelectionInfo | null;
+    pendingDirective?: PendingHookDirective | null;
+  }): Promise<StartConversationResult | null> {
+    if (this.destroyed) return null;
+    await this.flushPendingSync();
+
+    const idempotencyKey = `conv_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+
+    if (this.wsReady && this.ws && this.ws.readyState === WebSocket.OPEN) {
+      let wsTransmitted = false;
+      try {
+        return await new Promise<StartConversationResult>((resolve, reject) => {
+          const timer = setTimeout(() => {
+            this.pendingWsRpcResolvers.delete(idempotencyKey);
+            reject(new Error('Conversation creation timed out'));
+          }, 28_000);
+          this.pendingWsRpcResolvers.set(idempotencyKey, {
+            resolve: (val) => {
+              clearTimeout(timer);
+              resolve(val as StartConversationResult);
+            },
+            reject: (err) => {
+              clearTimeout(timer);
+              reject(err);
+            },
+          });
+          if (
+            this.sendWs({
+              type: 'start_conversation',
+              requestId: idempotencyKey,
+              idempotencyKey,
+              sessionId: this.sessionId,
+              ...(params.filePath ? { filePath: params.filePath } : {}),
+              ...(params.prompt !== undefined ? { prompt: params.prompt } : {}),
+              ...(params.title ? { title: params.title } : {}),
+              ...(params.model ? { model: params.model } : {}),
+              ...(params.selection ? { selection: params.selection } : {}),
+              ...(params.pendingDirective ? { pendingDirective: params.pendingDirective } : {}),
+            })
+          ) {
+            wsTransmitted = true;
+          } else {
+            clearTimeout(timer);
+            this.pendingWsRpcResolvers.delete(idempotencyKey);
+            reject(new Error('WS send failed'));
+          }
+        });
+      } catch (err) {
+        // NEVER blindly retry a mutating `create` over RPC if WS already transmitted the request!
+        if (wsTransmitted) {
+          throw err;
+        }
+      }
+    }
+
+    const res = await this.callAppTool<{
+      result?: StartConversationResult;
+      snapshot?: DocumentSnapshot;
+    }>('amark_app_conversation', {
+      action: 'create',
+      idempotencyKey,
+      ...(params.filePath ? { filePath: params.filePath } : {}),
+      ...(params.prompt !== undefined ? { prompt: params.prompt } : {}),
+      ...(params.title ? { title: params.title } : {}),
+      ...(params.model ? { model: params.model } : {}),
+      ...(params.selection ? { selection: params.selection } : {}),
+      ...(params.pendingDirective ? { pendingDirective: params.pendingDirective } : {}),
+    });
+    if (res?.snapshot && res.snapshot.workspace) {
+      this.deliverSnapshot(res.snapshot);
+    }
+    return res?.result ?? null;
   }
 
   destroy(): void {

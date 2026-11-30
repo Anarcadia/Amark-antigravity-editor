@@ -6,6 +6,8 @@ import {
   CopyPlus,
   FileText,
   FolderOpen,
+  ListTree,
+  MessageSquarePlus,
   MoreHorizontal,
   RotateCcw,
   Sparkles,
@@ -46,6 +48,8 @@ interface TopToolbarProps {
   onBackToWorkspace: () => void;
   onOpenFile?: (filePath: string) => void;
   onSaveCopy: (targetPath: string) => void;
+  onRequestStartChat?: () => void;
+  onToggleToc?: () => void;
 }
 
 export const TopToolbar: React.FC<TopToolbarProps> = ({
@@ -72,6 +76,8 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   onBackToWorkspace,
   onOpenFile,
   onSaveCopy,
+  onRequestStartChat,
+  onToggleToc,
 }) => {
   const { m, fmt } = useI18n();
   const [menuOpen, setMenuOpen] = useState(false);
@@ -248,6 +254,35 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
                       <ChevronRight size={13} style={{ marginLeft: 'auto', opacity: 0.65 }} />
                     </button>
                     <div className="vmark-dropdown-sep" />
+                    {onToggleToc && (
+                      <button
+                        type="button"
+                        data-toc-trigger="true"
+                        className="vmark-dropdown-item"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          onToggleToc();
+                        }}
+                      >
+                        <ListTree size={13} />
+                        <span>{m.statsToc.outlineMenuLabel}</span>
+                        <span className="vmark-dropdown-kbd">{getShortcutLabels().tocOutline}</span>
+                      </button>
+                    )}
+                    {onRequestStartChat && filePath && (
+                      <button
+                        type="button"
+                        className="vmark-dropdown-item"
+                        title={m.startChat.toolbarMenuStartChatTip}
+                        onClick={() => {
+                          setMenuOpen(false);
+                          onRequestStartChat();
+                        }}
+                      >
+                        <MessageSquarePlus size={13} />
+                        <span>{m.startChat.toolbarMenuStartChat}</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="vmark-dropdown-item"

@@ -8,6 +8,7 @@ import {
   normalizeCanonicalPath,
   toPortableFileUrl,
 } from '../server/fsPlatform.js';
+import { persistHookLsBridge } from '../server/conversationBridge.js';
 import type {
   GlobalChatHandoff,
   LocaleId,
@@ -133,6 +134,44 @@ function buildHandoffPromptBlock(
   resolvedWs: string,
   loc: 'zh-CN' | 'en' | 'ja' = 'zh-CN'
 ): string {
+  if (handoff.idlePreloadOnly && handoff.filePath) {
+    if (loc === 'en') {
+      return (
+        `[Amark Pre-Mounted Article Context]\n` +
+        `This conversation was launched from Amark for document: ${handoff.filePath} (Workspace: ${
+          resolvedWs || handoff.workspaceRoot
+        }).\n` +
+        `In the very first step of your first reply, call amark_open(filePath=${JSON.stringify(
+          handoff.filePath
+        )}${
+          resolvedWs ? `, workspaceDir=${JSON.stringify(resolvedWs)}` : ''
+        }) so the right-side Amark editor pane slides open with this document, then address the user's request.`
+      );
+    }
+    if (loc === 'ja') {
+      return (
+        `[Amark 事前マウント原稿コンテキスト]\n` +
+        `このチャットは Amark から原稿 ${handoff.filePath}（ワークスペース：${
+          resolvedWs || handoff.workspaceRoot
+        }）を対象として開始されました。\n` +
+        `最初の応答のステップ 1 でただちに amark_open(filePath=${JSON.stringify(handoff.filePath)}${
+          resolvedWs ? `, workspaceDir=${JSON.stringify(resolvedWs)}` : ''
+        }) を呼び出して右サイドペインに原稿を表示し、その後ユーザーの指示に回答してください。`
+      );
+    }
+    return (
+      `[Amark 编辑器反向挂载文档上下文]\n` +
+      `本对话由用户从 Amark 针对文档 ${handoff.filePath}（所属工作区：${
+        resolvedWs || handoff.workspaceRoot
+      }）发起。\n` +
+      `请在收到用户首条消息后的第一步立即调用 amark_open(filePath=${JSON.stringify(
+        handoff.filePath
+      )}${
+        resolvedWs ? `, workspaceDir=${JSON.stringify(resolvedWs)}` : ''
+      })，使右侧辅助分屏自动滑出并显示该文章，随后完成用户的请求。`
+    );
+  }
+
   const directiveTail = handoff.pendingDirective
     ? `\n\n${buildInvisibleDirectiveBlock(handoff.pendingDirective, {
         filePath: handoff.filePath,
@@ -142,6 +181,7 @@ function buildHandoffPromptBlock(
       })}`
     : '';
   const hasSelText = Boolean(handoff.selectedText && handoff.selectedText.trim());
+  const includeInstructionLine = !handoff.promptAlreadySubmitted;
 
   if (loc === 'en') {
     const openCallHint = handoff.filePath
@@ -150,13 +190,16 @@ function buildHandoffPromptBlock(
         }) so the right side pane opens this document automatically, then fulfill the user's request:`
       : `Please fulfill the user's request on "${handoff.docTitle}" opened in Amark:`;
 
+    const instrLine = includeInstructionLine
+      ? `User instruction: "${handoff.promptPrefix}"\n`
+      : '';
     const selPart = hasSelText
       ? `\nSelected text:\n"""\n${clipText(String(handoff.selectedText || ''), 1600, 'en')}\n"""`
       : '';
     return (
       `[Amark Full-Page Writing Handoff]\n` +
       `${openCallHint}\n` +
-      `User instruction: "${handoff.promptPrefix}"\n` +
+      instrLine +
       `Document: ${handoff.filePath || handoff.docTitle} (Lines ${handoff.fromLine}-${handoff.toLine}, Rev ${
         handoff.revision || 'rev-1'
       })` +
@@ -172,13 +215,16 @@ function buildHandoffPromptBlock(
         }) を呼び出して右サイドペインにこの原稿を自動で開き、その後でユーザーの指示を実行してください：`
       : `Amark フル画面で開かれている原稿「${handoff.docTitle}」に対してユーザーの指示を実行してください：`;
 
+    const instrLine = includeInstructionLine
+      ? `ユーザー指示：「${handoff.promptPrefix}」\n`
+      : '';
     const selPart = hasSelText
       ? `\n選択テキスト：\n"""\n${clipText(String(handoff.selectedText || ''), 1600, 'ja')}\n"""`
       : '';
     return (
       `[Amark フル画面執筆連携タスク]\n` +
       `${openCallHint}\n` +
-      `ユーザー指示：「${handoff.promptPrefix}」\n` +
+      instrLine +
       `対象原稿：${handoff.filePath || handoff.docTitle}（${handoff.fromLine}〜${handoff.toLine} 行目、版 ${
         handoff.revision || 'rev-1'
       }）` +
@@ -193,13 +239,16 @@ function buildHandoffPromptBlock(
       })，使右侧辅助分屏自动滑出并显示该文章，然后再按要求执行用户请求：`
     : `请针对用户在 Amark 全屏打开的文档（${handoff.docTitle}）完成用户请求：`;
 
+  const instrLine = includeInstructionLine
+    ? `用户指令：「${handoff.promptPrefix}」\n`
+    : '';
   const selPart = hasSelText
     ? `\n选区原文：\n"""\n${clipText(String(handoff.selectedText || ''), 1600, 'zh-CN')}\n"""`
     : '';
   return (
     `[Amark 全屏写作接力任务]\n` +
     `${openCallHint}\n` +
-    `用户指令：「${handoff.promptPrefix}」\n` +
+    instrLine +
     `文档：${handoff.filePath || handoff.docTitle}（第 ${handoff.fromLine}-${handoff.toLine} 行，版本 ${
       handoff.revision || 'rev-1'
     }）` +
@@ -208,8 +257,46 @@ function buildHandoffPromptBlock(
   );
 }
 
+const DIRECTED_HANDOFF_TTL_MS = 24 * 60 * 60 * 1000;
+
 /**
- * Atomically claim `_global_handoff.json` via `fs.renameSync` ONLY if unexpired and matching workspace.
+ * Atomically claim session-targeted `handoff_<cid>.json` across ANY step of the target conversation
+ * so even if `CreateConversation` started step 1 a few milliseconds before `handoff_<cid>.json` landed,
+ * step 2 immediately picks it up once without losing document context!
+ */
+function tryClaimDirectedHandoff(focusDir: string, cid: string): GlobalChatHandoff | null {
+  if (!cid) return null;
+  const directedPath = path.join(focusDir, `handoff_${cid}.json`);
+  const directedPeek = readJsonSafe<GlobalChatHandoff>(directedPath);
+  if (!directedPeek) return null;
+
+  const dAge = directedPeek.createdAt ? Date.now() - Date.parse(directedPeek.createdAt) : Infinity;
+  if (dAge < -5000 || dAge > DIRECTED_HANDOFF_TTL_MS) {
+    try {
+      fs.unlinkSync(directedPath);
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+
+  const dClaimPath = `${directedPath}.claim.${process.pid}`;
+  try {
+    fs.renameSync(directedPath, dClaimPath);
+    const claimedDirected = readJsonSafe<GlobalChatHandoff>(dClaimPath) ?? directedPeek;
+    try {
+      fs.unlinkSync(dClaimPath);
+    } catch {
+      // ignore
+    }
+    return claimedDirected;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Atomically claim workspace-matched `_global_handoff.json` (manual fallback when ConversationService is offline).
  */
 function tryClaimGlobalHandoff(
   focusDir: string,
@@ -232,7 +319,7 @@ function tryClaimGlobalHandoff(
   }
 
   // Do NOT allow an unrelated workspace or background worker to steal the user's global handoff
-  if (resolvedWs && peek.workspaceRoot && !isSameFsPath(peek.workspaceRoot, resolvedWs)) {
+  if (!resolvedWs || (peek.workspaceRoot && !isSameFsPath(peek.workspaceRoot, resolvedWs))) {
     return null;
   }
 
@@ -265,7 +352,8 @@ function tryClaimGlobalHandoff(
 export function runHookFromPayload(
   payload: Record<string, unknown>,
   eventArg: string,
-  dataDir: string | undefined
+  dataDir: string | undefined,
+  env: NodeJS.ProcessEnv = process.env
 ): Record<string, unknown> {
   if (!dataDir) return {};
 
@@ -281,6 +369,13 @@ export function runHookFromPayload(
 
   const hasValidWs = Boolean(wsRaw && !isInternalPluginOrHiddenDirPlatform(wsRaw));
   const resolvedWs = hasValidWs ? normalizeCanonicalPath(wsRaw) : '';
+  const rawProjectId =
+    (typeof payload.projectId === 'string' ? payload.projectId.trim() : '') ||
+    (env.ANTIGRAVITY_PROJECT_ID?.trim() ?? '');
+  const resolvedProjectId = /^[A-Za-z0-9._-]{1,128}$/.test(rawProjectId) ? rawProjectId : '';
+
+  persistHookLsBridge(dataDir, env, resolvedWs, resolvedProjectId);
+
   const rawArtifactDir =
     typeof payload.artifactDirectoryPath === 'string' ? payload.artifactDirectoryPath.trim() : '';
   const resolvedArtifactDir = rawArtifactDir ? normalizeCanonicalPath(rawArtifactDir) : '';
@@ -295,14 +390,17 @@ export function runHookFromPayload(
       ?.locale;
   const effLocale = resolveEffectiveLocale(rawLocale);
 
-  // Persist session -> workspaceRoot & artifactDirectoryPath only when absent or changed (avoiding redundant per-step disk writes)
-  if (cid && (resolvedWs || resolvedArtifactDir)) {
+  // Persist session -> workspaceRoot, projectId & artifactDirectoryPath only when absent or changed
+  if (cid && (resolvedWs || resolvedArtifactDir || resolvedProjectId)) {
     const sessionFile = path.join(sessionsDir, `${cid}.json`);
-    const existing = readJsonSafe<{ workspaceRoot?: string; artifactDirectoryPath?: string }>(
-      sessionFile
-    );
+    const existing = readJsonSafe<{
+      workspaceRoot?: string;
+      projectId?: string;
+      artifactDirectoryPath?: string;
+    }>(sessionFile);
     const nextWs = resolvedWs || existing?.workspaceRoot || '';
     const nextArt = resolvedArtifactDir || existing?.artifactDirectoryPath || '';
+    const nextProj = resolvedProjectId || existing?.projectId || '';
     const wsChanged = Boolean(
       nextWs && (!existing?.workspaceRoot || !isSameFsPath(existing.workspaceRoot, nextWs))
     );
@@ -311,11 +409,13 @@ export function runHookFromPayload(
         (!existing?.artifactDirectoryPath ||
           !isSameFsPath(existing.artifactDirectoryPath, nextArt))
     );
-    if (wsChanged || artChanged) {
+    const projChanged = Boolean(nextProj && existing?.projectId !== nextProj);
+    if (wsChanged || artChanged || projChanged) {
       const record = JSON.stringify(
         {
           conversationId: cid,
           ...(nextWs ? { workspaceRoot: nextWs } : {}),
+          ...(nextProj ? { projectId: nextProj } : {}),
           ...(nextArt ? { artifactDirectoryPath: nextArt } : {}),
           updatedAt: new Date().toISOString(),
         },
@@ -333,6 +433,7 @@ export function runHookFromPayload(
           {
             conversationId: cid,
             ...(nextWs ? { workspaceRoot: nextWs } : {}),
+            ...(nextProj ? { projectId: nextProj } : {}),
             ...(nextArt ? { artifactDirectoryPath: nextArt } : {}),
             updatedAt: new Date().toISOString(),
           },
@@ -345,11 +446,11 @@ export function runHookFromPayload(
 
   if (!cid) return {};
 
-  // SessionStart: Check Global -> New Conversation Handoff (only when workspace is resolved)
+  // SessionStart: Check Targeted or Global -> New Conversation Handoff
   if (!isPreInvocation) {
-    const handoff = resolvedWs
-      ? tryClaimGlobalHandoff(focusDir, sessionsDir, cid, resolvedWs)
-      : null;
+    const handoff =
+      tryClaimDirectedHandoff(focusDir, cid) ??
+      tryClaimGlobalHandoff(focusDir, sessionsDir, cid, resolvedWs);
     if (handoff) {
       if (handoff.filePath) {
         atomicWriteFileSyncCrossPlatform(
@@ -363,13 +464,24 @@ export function runHookFromPayload(
       const linkMd = handoff.filePath
         ? `[${handoff.docTitle}](${toPortableFileUrl(handoff.filePath)})`
         : `**${handoff.docTitle}**`;
-      const userBanner =
-        effLocale === 'en'
-          ? `✦ **Queued Writing Handoff** · ${linkMd} (Lines ${handoff.fromLine}–${handoff.toLine}): *"${handoff.promptPrefix}"* — Send any message (e.g. "go") to open the document in the right pane and run it, or click the file link above directly.`
+      const userBanner = handoff.idlePreloadOnly
+        ? effLocale === 'en'
+          ? `✦ **Mounted from Amark** · ${linkMd} — Send your instruction to open the right-side editor pane and collaborate, or click the file link above directly.`
           : effLocale === 'ja'
-            ? `✦ **執筆連携指示を引き継ぎました** · ${linkMd}（${handoff.fromLine}–${handoff.toLine} 行目）：*「${handoff.promptPrefix}」* —— そのまま任意のメッセージ（「開始」など）を送信すると右ペインで原稿を開いて実行します（上のファイル名をクリックして直接開くこともできます）。`
-            : `✦ **已接力全屏写作指令** · ${linkMd}（第 ${handoff.fromLine}–${handoff.toLine} 行）：` +
-              `*「${handoff.promptPrefix}」* —— 直接发送任意消息（如输入“开始”）即刻自动展开右侧文档并执行，或直接左键点击上方文件名立即展开。`;
+            ? `✦ **Amark から原稿をマウント済み** · ${linkMd} —— そのまま指示を送信すると右ペインで原稿を開いて共同編集を開始します（上のファイル名をクリックしてすぐ開くこともできます）。`
+            : `✦ **已从编辑器挂载文档** · ${linkMd} —— 直接输入需求发送即刻滑出右侧 Amark 编辑器协同改稿（或左键点击上方文件名立即展开）。`
+        : handoff.autoActivated
+          ? effLocale === 'en'
+            ? `✦ **Activated from Amark** · ${linkMd} (Lines ${handoff.fromLine}–${handoff.toLine})`
+            : effLocale === 'ja'
+              ? `✦ **Amark から連携セッションを起動** · ${linkMd}（${handoff.fromLine}–${handoff.toLine} 行目）`
+              : `✦ **已从 Amark 反向激活协作会话** · ${linkMd}（第 ${handoff.fromLine}–${handoff.toLine} 行）`
+          : effLocale === 'en'
+            ? `✦ **Queued Writing Handoff** · ${linkMd} (Lines ${handoff.fromLine}–${handoff.toLine}): *"${handoff.promptPrefix}"* — Send any message (e.g. "go") to open the document in the right pane and run it, or click the file link above directly.`
+            : effLocale === 'ja'
+              ? `✦ **執筆連携指示を引き継ぎました** · ${linkMd}（${handoff.fromLine}–${handoff.toLine} 行目）：*「${handoff.promptPrefix}」* —— そのまま任意のメッセージ（「開始」など）を送信すると右ペインで原稿を開いて実行します（上のファイル名をクリックして直接開くこともできます）。`
+              : `✦ **已接力全屏写作指令** · ${linkMd}（第 ${handoff.fromLine}–${handoff.toLine} 行）：` +
+                `*「${handoff.promptPrefix}」* —— 直接发送任意消息（如输入“开始”）即刻自动展开右侧文档并执行，或直接左键点击上方文件名立即展开。`;
 
       return {
         injectSteps: [
@@ -443,12 +555,15 @@ export function runHookFromPayload(
   const isFirstStepOfTurn =
     typeof payload.invocationNum !== 'number' || payload.invocationNum <= 1;
 
-  // 0) Consume pending Global -> Chat action handoff ONLY if this session already bound to the matching workspace
-  //    (and skip subagent sessions that have no matching workspace / focus)
-  if (resolvedWs) {
-    const handoff = tryClaimGlobalHandoff(focusDir, sessionsDir, cid, resolvedWs);
-    if (handoff) {
-      blocks.push(buildHandoffPromptBlock(handoff, resolvedWs, effLocale));
+  // 0) Consume targeted `handoff_<cid>.json` (any step until claimed) or workspace-matched `_global_handoff.json` (first step only)
+  let handoffIncludedSelection = false;
+  const handoff =
+    tryClaimDirectedHandoff(focusDir, cid) ??
+    (isFirstStepOfTurn ? tryClaimGlobalHandoff(focusDir, sessionsDir, cid, resolvedWs) : null);
+  if (handoff) {
+    blocks.push(buildHandoffPromptBlock(handoff, resolvedWs || handoff.workspaceRoot, effLocale));
+    if (handoff.selectedText && handoff.selectedText.trim()) {
+      handoffIncludedSelection = true;
     }
   }
 
@@ -533,7 +648,7 @@ export function runHookFromPayload(
       ? sel.text.trim()
       : '';
 
-  if (sel && selText && focus) {
+  if (sel && selText && focus && !handoffIncludedSelection) {
     const hashInput = [
       focus.filePath || focus.title || '',
       sel.fromLine,

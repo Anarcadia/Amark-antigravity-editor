@@ -2,6 +2,14 @@
 
 All notable changes to **Amark** (`Amark-antigravity-editor`) are documented in this file.
 
+## [0.3.0] - 2026-11-30
+
+### Official `v0.3.0` Stable Release
+- **Reverse Conversation Activation from Editor (`发起对话…` & `+ 新窗口` Workspace Routing)**: Launch a brand-new Antigravity conversation anchored to any Markdown manuscript directly from the Workspace Home file tree (right-click menu or hover `💬` button), top-bar `⋯ -> 就本文发起新对话…`, or any quick-edit / translation / ask action in `global` full-page mode, cross-workspace external files, or `+ 新窗口` (`Alt`-click). Automatically resolves longest-prefix `workspaceRoot -> projectId` via `ConversationService` (`pro` model default, stale-token failover, and session-targeted `focus/handoff_<cid>.json` Turn-1 auto-mount).
+- **Real-Time Long-Form Word/Character Count, Reading Time & Floating TOC Outline (`⌘⇧O` / `Ctrl+Shift+O`)**: Off-hot-path `180ms` debounced document metrics bar (`中日韩字 + 西文词` writer word count, bilingual reading time estimate, live selection word count, and 7-metric breakdown popover, stripping YAML frontmatter & URL noise with guaranteed linear `O(N)` scanning) paired with a pinnable, searchable heading outline drawer supporting smooth highlighted jump & active-section breadcrumb tracking across both WYSIWYG and Source modes.
+- **Optional Zero-Coupling Theme Bridge (`forceReplace` Preload & Multi-Window Safe Activation Signal)**: Added `forceReplace: true` support on `<cid>.preload.json` and `amark:activated-conversation` / `_activated_chat.json` routing signals for instant zero-click conversation switching and `.md/.txt` pill right-click `Open in Amark` when paired with `chuanban-antigravity-theme` (zero listeners or globals for standalone users).
+- **Consolidated `v0.3.0` Foundations (`zh-CN` / `en` / `ja` Trilingual Suite, Dual-Button Translation & Lossless WYSIWYG)**: Unifies 6 built-in CJK/Japanese/English typography engines, Quick + 9-style Cascading Refined Translation (`amark-translate`), `/amark-media` local/external image preview gateway, AST lossless passthrough atom capsules (math, footnotes, HTML containers, Obsidian embeds, furigana `<ruby>`), dual-source `R2 + GitHub` one-click hot updater, and full Claude Opus 5.5 + Sonnet 5.5 adversarial audit hardening (`14/14` test suites, `72/72` tests passing).
+
 ## [0.3.0-beta.12] - 2026-11-30
 
 ### Added

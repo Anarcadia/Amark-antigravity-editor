@@ -443,6 +443,36 @@ export class WsBridgeServer {
           this.send(ws, { type: 'state', snapshot });
           break;
         }
+        case 'preview_conversation_workspace': {
+          const sid = this.resolveMsgSession(ws, msg.sessionId);
+          const preview = await this.store.previewConversationWorkspace(msg.filePath, sid);
+          this.send(ws, {
+            type: 'workspace_preview',
+            requestId: msg.requestId,
+            preview,
+          });
+          break;
+        }
+        case 'start_conversation': {
+          const sid = this.resolveMsgSession(ws, msg.sessionId);
+          const { result, snapshot } = await this.store.startConversationForFile({
+            idempotencyKey: msg.idempotencyKey ?? msg.requestId,
+            sessionId: sid,
+            filePath: msg.filePath,
+            prompt: msg.prompt,
+            title: msg.title,
+            model: msg.model,
+            selection: msg.selection,
+            pendingDirective: msg.pendingDirective,
+          });
+          this.send(ws, {
+            type: 'conversation_started',
+            requestId: msg.requestId,
+            result,
+            snapshot,
+          });
+          break;
+        }
       }
     } catch (err) {
       this.send(ws, {

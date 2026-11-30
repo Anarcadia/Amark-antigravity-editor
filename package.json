@@ -1,6 +1,6 @@
 {
   "name": "amark-antigravity-editor",
-  "version": "0.3.0-beta.12",
+  "version": "0.3.0",
   "type": "module",
   "description": "Amark — Workspace-first side-pane WYSIWYG + Source collaborative Markdown editor MCP App for Google Antigravity, powered by VMark CJK typography core.",
   "keywords": [

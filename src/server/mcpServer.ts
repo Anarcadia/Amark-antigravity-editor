@@ -348,6 +348,9 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
                 pinnedQuotes: snapshot.pinnedQuotes,
                 hasPendingProposal: Boolean(snapshot.pendingProposal),
                 workspaceRoot: snapshot.workspace.workspaceRoot,
+                canCreateConversation: snapshot.canCreateConversation,
+                bridgeSource: snapshot.bridgeSource,
+                knownProjectsCount: snapshot.knownProjectsCount,
                 content: snapshot.content,
               },
               null,
@@ -873,6 +876,58 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
           mimeType: media.mimeType,
           base64: media.buffer.toString('base64'),
         },
+      };
+    }
+  );
+
+  server.registerTool(
+    'amark_app_conversation',
+    {
+      title: 'App Reverse-Activate Conversation',
+      description:
+        'Internal app-only tool to preview target workspace/project mapping or create a new Antigravity conversation anchored to a Markdown document.',
+      inputSchema: {
+        sessionId: z.string().optional(),
+        idempotencyKey: z.string().max(128).optional(),
+        action: z.enum(['preview', 'create']),
+        filePath: z.string().max(4096).optional(),
+        prompt: z.string().max(32000).optional(),
+        title: z.string().max(200).optional(),
+        model: z.string().max(128).optional(),
+        selection: SELECTION_SCHEMA,
+        pendingDirective: PENDING_DIRECTIVE_SCHEMA,
+      },
+      _meta: APP_ONLY_META,
+    },
+    async (args, extra) => {
+      const sid = store.markSessionActive(extractSessionId(extra, args.sessionId));
+      if (args.action === 'preview') {
+        if (!args.filePath) {
+          throw new Error('filePath is required for action=preview');
+        }
+        const preview = await store.previewConversationWorkspace(args.filePath, sid);
+        return {
+          content: [{ type: 'text', text: `preview:${preview.workspaceName}` }],
+          structuredContent: { preview } as unknown as Record<string, unknown>,
+        };
+      }
+
+      const { result, snapshot } = await store.startConversationForFile({
+        idempotencyKey: args.idempotencyKey,
+        sessionId: sid,
+        filePath: args.filePath,
+        prompt: args.prompt,
+        title: args.title,
+        model: args.model,
+        selection: args.selection as SelectionInfo | null | undefined,
+        pendingDirective: args.pendingDirective as PendingHookDirective | null | undefined,
+      });
+      return {
+        content: [{ type: 'text', text: result.message }],
+        structuredContent: {
+          result,
+          snapshot: buildCompactStructuredSnapshot(snapshot),
+        } as unknown as Record<string, unknown>,
       };
     }
   );

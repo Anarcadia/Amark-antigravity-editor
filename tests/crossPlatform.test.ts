@@ -143,8 +143,16 @@ describe('Dual-platform UI path formatting & keyboard shortcut labels', () => {
     expect(detectWindowsClient('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', 'MacIntel')).toBe(
       false
     );
-    expect(getShortcutLabels(true)).toEqual({ save: 'Ctrl+S', cjkFormat: 'Alt+Shift+F' });
-    expect(getShortcutLabels(false)).toEqual({ save: '⌘S', cjkFormat: '⌥⇧F' });
+    expect(getShortcutLabels(true)).toEqual({
+      save: 'Ctrl+S',
+      cjkFormat: 'Alt+Shift+F',
+      tocOutline: 'Ctrl+Shift+O',
+    });
+    expect(getShortcutLabels(false)).toEqual({
+      save: '⌘S',
+      cjkFormat: '⌥⇧F',
+      tocOutline: '⌘⇧O',
+    });
   });
 });
 

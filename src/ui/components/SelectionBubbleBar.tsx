@@ -29,12 +29,14 @@ interface SelectionBubbleBarProps {
   onAiAction: (
     actionKind: QuickAiActionKind,
     promptPrefix: string,
-    selection: SelectionInfo
+    selection: SelectionInfo,
+    forceNewConversation?: boolean
   ) => void;
   onRequestRefinedSelection: (
     targetLang: TranslateTargetLang,
     styleId: RefinedStyleId,
-    selection: SelectionInfo
+    selection: SelectionInfo,
+    forceNewConversation?: boolean
   ) => void;
 }
 
@@ -52,6 +54,7 @@ export const SelectionBubbleBar: React.FC<SelectionBubbleBarProps> = ({
   const [askOpen, setAskOpen] = useState(false);
   const [refinedMenuOpen, setRefinedMenuOpen] = useState(false);
   const [askInput, setAskInput] = useState('');
+  const [forceNewChat, setForceNewChat] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -70,7 +73,7 @@ export const SelectionBubbleBar: React.FC<SelectionBubbleBarProps> = ({
     e.preventDefault();
     const q = askInput.trim();
     if (!q) return;
-    onAiAction('ask', q, selection);
+    onAiAction('ask', q, selection, forceNewChat);
     setAskOpen(false);
     setAskInput('');
   };
@@ -92,7 +95,7 @@ export const SelectionBubbleBar: React.FC<SelectionBubbleBarProps> = ({
           onBack={() => setRefinedMenuOpen(false)}
           onSelectPreset={(targetLang, styleId) => {
             setRefinedMenuOpen(false);
-            onRequestRefinedSelection(targetLang, styleId, selection);
+            onRequestRefinedSelection(targetLang, styleId, selection, forceNewChat);
           }}
         />
       ) : !askOpen ? (
@@ -111,7 +114,9 @@ export const SelectionBubbleBar: React.FC<SelectionBubbleBarProps> = ({
             type="button"
             className="vmark-btn"
             onMouseDown={(e) => e.preventDefault()}
-            onClick={() => onAiAction('de_ai', effectiveDeAiPrompt, selection)}
+            onClick={(e) =>
+              onAiAction('de_ai', effectiveDeAiPrompt, selection, forceNewChat || e.altKey)
+            }
             title={m.floatingAi.deAiTitle}
           >
             <Wand2 size={12} />
@@ -121,7 +126,9 @@ export const SelectionBubbleBar: React.FC<SelectionBubbleBarProps> = ({
             type="button"
             className="vmark-btn"
             onMouseDown={(e) => e.preventDefault()}
-            onClick={() => onAiAction('expand', effectiveExpandPrompt, selection)}
+            onClick={(e) =>
+              onAiAction('expand', effectiveExpandPrompt, selection, forceNewChat || e.altKey)
+            }
             title={m.floatingAi.expandTitle}
           >
             <Sparkles size={12} />
@@ -131,7 +138,14 @@ export const SelectionBubbleBar: React.FC<SelectionBubbleBarProps> = ({
             type="button"
             className="vmark-btn"
             onMouseDown={(e) => e.preventDefault()}
-            onClick={() => onAiAction('reformat', effectiveReformatPreset.prompt, selection)}
+            onClick={(e) =>
+              onAiAction(
+                'reformat',
+                effectiveReformatPreset.prompt,
+                selection,
+                forceNewChat || e.altKey
+              )
+            }
             title={fmt(m.floatingAi.reformatTitle, { preset: effectiveReformatPreset.name })}
           >
             <LayoutList size={12} />
@@ -141,7 +155,7 @@ export const SelectionBubbleBar: React.FC<SelectionBubbleBarProps> = ({
             type="button"
             className="vmark-btn"
             onMouseDown={(e) => e.preventDefault()}
-            onClick={() => onAiAction('quick_translate', '', selection)}
+            onClick={(e) => onAiAction('quick_translate', '', selection, forceNewChat || e.altKey)}
             title={fmt(m.floatingAi.quickTranslateTitle, { lang: uiTarget.nativeName })}
           >
             <Languages size={12} />
@@ -168,13 +182,24 @@ export const SelectionBubbleBar: React.FC<SelectionBubbleBarProps> = ({
             <MessageSquarePlus size={12} />
             <span>{m.floatingAi.askBtn}</span>
           </button>
+          <button
+            type="button"
+            className={`vmark-btn ${forceNewChat ? 'vmark-btn-primary' : ''}`}
+            style={{ fontSize: 10.5, padding: '0 6px' }}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => setForceNewChat((v) => !v)}
+            title={m.startChat.askNewWindowTip}
+            aria-pressed={forceNewChat}
+          >
+            <span>+ {m.startChat.askNewWindowBadge}</span>
+          </button>
         </>
       ) : (
         <form className="vmark-floating-ask-form" onSubmit={handleSubmitAsk}>
           <input
             ref={inputRef}
             className="vmark-input"
-            style={{ height: 24, width: 210, fontSize: 11.5 }}
+            style={{ height: 24, width: 185, fontSize: 11.5 }}
             placeholder={m.floatingAi.askPlaceholder}
             value={askInput}
             onChange={(e) => setAskInput(e.target.value)}
@@ -185,6 +210,16 @@ export const SelectionBubbleBar: React.FC<SelectionBubbleBarProps> = ({
               }
             }}
           />
+          <button
+            type="button"
+            className={`vmark-btn ${forceNewChat ? 'vmark-btn-primary' : ''}`}
+            style={{ height: 24, padding: '0 6px', fontSize: 10.5 }}
+            onClick={() => setForceNewChat((v) => !v)}
+            title={m.startChat.askNewWindowTip}
+            aria-pressed={forceNewChat}
+          >
+            <span>+{m.startChat.askNewWindowBadge}</span>
+          </button>
           <button
             type="submit"
             className="vmark-btn vmark-btn-pin"

@@ -81,10 +81,11 @@ export function detectWindowsClient(userAgent?: string, platform?: string): bool
 export interface ShortcutLabels {
   save: string;
   cjkFormat: string;
+  tocOutline: string;
 }
 
 export function getShortcutLabels(isWindows = detectWindowsClient()): ShortcutLabels {
   return isWindows
-    ? { save: 'Ctrl+S', cjkFormat: 'Alt+Shift+F' }
-    : { save: '⌘S', cjkFormat: '⌥⇧F' };
+    ? { save: 'Ctrl+S', cjkFormat: 'Alt+Shift+F', tocOutline: 'Ctrl+Shift+O' }
+    : { save: '⌘S', cjkFormat: '⌥⇧F', tocOutline: '⌘⇧O' };
 }

@@ -173,7 +173,32 @@ export interface GlobalChatHandoff {
   toLine: number;
   promptPrefix: string;
   pendingDirective?: PendingHookDirective | null;
+  /** True when programmatically launched via ConversationService/CreateConversation */
+  autoActivated?: boolean;
+  /** True when `prompt` was already submitted in CreateConversation so Hook does not duplicate user instruction text */
+  promptAlreadySubmitted?: boolean;
+  /** True when user launched an idle blank conversation from file tree right-click */
+  idlePreloadOnly?: boolean;
   createdAt: string;
+}
+
+export interface WorkspaceProjectPreview {
+  filePath: string;
+  workspaceRoot: string;
+  workspaceName: string;
+  projectId: string | null;
+  isCrossWorkspace: boolean;
+  bridgeReady: boolean;
+}
+
+export interface StartConversationResult {
+  ok: boolean;
+  conversationId?: string;
+  workspaceRoot: string;
+  workspaceName: string;
+  projectId: string | null;
+  mode: 'running' | 'idle' | 'fallback_handoff';
+  message: string;
 }
 
 export interface DocumentSnapshot {
@@ -199,6 +224,10 @@ export interface DocumentSnapshot {
   pendingProposal: ReviewProposal | null;
   lastAiEdit?: LastAiEditInfo | null;
   pendingGlobalHandoff?: GlobalChatHandoff | null;
+  activeDocWorkspace?: WorkspaceProjectPreview | null;
+  canCreateConversation?: boolean;
+  bridgeSource?: 'server_env' | 'hook_bridge' | 'none';
+  knownProjectsCount?: number;
   recentFiles: string[];
   externalRecentFiles: string[];
   sessionArtifacts?: DirectoryEntry[];
@@ -314,6 +343,24 @@ export type WsClientMessage =
       action: 'check' | 'install' | 'rollback';
       force?: boolean;
     }
+  | {
+      type: 'preview_conversation_workspace';
+      requestId?: string;
+      sessionId?: string;
+      filePath: string;
+    }
+    | {
+      type: 'start_conversation';
+      requestId?: string;
+      idempotencyKey?: string;
+      sessionId?: string;
+      filePath?: string;
+      prompt?: string;
+      title?: string;
+      model?: string;
+      selection?: SelectionInfo | null;
+      pendingDirective?: PendingHookDirective | null;
+    }
   | { type: 'ping' };
 
 export type WsServerMessage =
@@ -328,6 +375,17 @@ export type WsServerMessage =
       revision: string;
       dirty: boolean;
       conflict?: boolean;
+      snapshot?: DocumentSnapshot;
+    }
+  | {
+      type: 'workspace_preview';
+      requestId?: string;
+      preview: WorkspaceProjectPreview;
+    }
+  | {
+      type: 'conversation_started';
+      requestId?: string;
+      result: StartConversationResult;
       snapshot?: DocumentSnapshot;
     }
   | { type: 'error'; requestId?: string; code: string; message: string }
