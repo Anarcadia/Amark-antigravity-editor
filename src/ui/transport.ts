@@ -740,6 +740,38 @@ export class AdaptiveEditorTransport {
     if (snap && snap.workspace) this.deliverSnapshot(snap as unknown as DocumentSnapshot);
   }
 
+  async readMediaFallback(params: {
+    docId?: string;
+    docPath?: string | null;
+    src: string;
+  }): Promise<{ ok: boolean; mimeType?: string; base64?: string; error?: string }> {
+    if (this.destroyed) return { ok: false, error: 'Transport destroyed' };
+    try {
+      const fullArgs: Record<string, unknown> = {
+        ...(this.sessionId ? { sessionId: this.sessionId } : {}),
+        ...(params.docId ? { docId: params.docId } : {}),
+        ...(params.docPath ? { docPath: params.docPath } : {}),
+        src: params.src,
+      };
+      const result = await this.app.callServerTool({
+        name: 'amark_app_read_media',
+        arguments: fullArgs,
+      });
+      const sc = (result.structuredContent ?? {}) as {
+        ok?: boolean;
+        mimeType?: string;
+        base64?: string;
+        error?: string;
+      };
+      if (sc.ok && sc.base64 && sc.mimeType) {
+        return { ok: true, mimeType: sc.mimeType, base64: sc.base64 };
+      }
+      return { ok: false, error: sc.error || 'Media read failed' };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
   destroy(): void {
     if (this.pendingSyncArgs && !this.destroyed) {
       void this.flushPendingSync();

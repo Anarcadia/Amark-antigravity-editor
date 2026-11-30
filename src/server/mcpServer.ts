@@ -5,6 +5,7 @@ import { RootsListChangedNotificationSchema } from '@modelcontextprotocol/sdk/ty
 import { z } from 'zod';
 import type { DocumentStore } from './documentStore.js';
 import type { WsBridgeServer } from './wsBridge.js';
+import { resolvePreviewMedia } from './mediaResolver.js';
 import type {
   BootConfig,
   DocumentSnapshot,
@@ -141,6 +142,7 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
   const wsPort = wsBridge?.getPort() ?? 0;
   const connectDomains =
     wsPort > 0 ? [`ws://127.0.0.1:${wsPort}`, `http://127.0.0.1:${wsPort}`] : [];
+  const resourceDomains = wsPort > 0 ? [`http://127.0.0.1:${wsPort}`] : [];
 
   server.registerResource(
     'amark_ui',
@@ -153,7 +155,9 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
       _meta: {
         ui: {
           prefersBorder: false,
-          ...(connectDomains.length > 0 ? { csp: { connectDomains } } : {}),
+          ...(connectDomains.length > 0
+            ? { csp: { connectDomains, resourceDomains } }
+            : {}),
         },
       },
     },
@@ -179,6 +183,7 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
                   ? {
                       csp: {
                         connectDomains: [`ws://127.0.0.1:${port}`, `http://127.0.0.1:${port}`],
+                        resourceDomains: [`http://127.0.0.1:${port}`],
                       },
                     }
                   : {}),
@@ -818,6 +823,51 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
       return {
         content: [{ type: 'text', text: `update:${args.action}` }],
         structuredContent: snapshot as unknown as Record<string, unknown>,
+      };
+    }
+  );
+
+  server.registerTool(
+    'amark_app_read_media',
+    {
+      title: 'App Read Preview Image Fallback',
+      description:
+        'Internal app-only fallback tool to load authorized local/remote preview image bytes as a blob when loopback HTTP is unavailable.',
+      inputSchema: {
+        sessionId: z.string().optional(),
+        docId: z.string().optional(),
+        docPath: z.string().optional(),
+        src: z.string().max(4096),
+      },
+      _meta: APP_ONLY_META,
+    },
+    async (args, extra) => {
+      const sid = store.markSessionActive(extractSessionId(extra, args.sessionId));
+      const media = await resolvePreviewMedia(store, {
+        sessionId: sid,
+        docId: args.docId,
+        docPath: args.docPath,
+        src: args.src,
+      });
+      if (!media.ok) {
+        return {
+          content: [{ type: 'text', text: media.error }],
+          structuredContent: { ok: false, error: media.error, status: media.status },
+        };
+      }
+      if (media.buffer.byteLength > 10 * 1024 * 1024) {
+        return {
+          content: [{ type: 'text', text: 'Image too large for RPC fallback (>10MB)' }],
+          structuredContent: { ok: false, error: 'Image too large for RPC fallback', status: 413 },
+        };
+      }
+      return {
+        content: [{ type: 'text', text: `media:${media.mimeType}` }],
+        structuredContent: {
+          ok: true,
+          mimeType: media.mimeType,
+          base64: media.buffer.toString('base64'),
+        },
       };
     }
   );

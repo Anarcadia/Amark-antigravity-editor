@@ -2549,4 +2549,45 @@ export class DocumentStore {
     }
     return this.getSnapshot(sid);
   }
+
+  resolveAuthorizedMediaContext(params: {
+    sessionId?: string;
+    docId?: string;
+    docPath?: string;
+  }): {
+    docFilePath: string | null;
+    workspaceRoot: string;
+    artifactDir: string | null;
+  } {
+    const session = this.ensureSession(params.sessionId);
+    const artifactDir = this.resolveSessionArtifactDir(session.sessionId);
+
+    let doc: InternalDoc | null = null;
+    if (params.docId && this.docs.has(params.docId)) {
+      doc = this.docs.get(params.docId) ?? null;
+    }
+    if (!doc && params.docPath && !params.docPath.startsWith('antigravity-file://')) {
+      for (const candidate of this.docs.values()) {
+        if (
+          !candidate.filePath.startsWith('antigravity-file://') &&
+          isSameFsPath(candidate.filePath, params.docPath)
+        ) {
+          doc = candidate;
+          break;
+        }
+      }
+    }
+    if (!doc && session.activeDocId) {
+      doc = this.docs.get(session.activeDocId) ?? null;
+    }
+
+    const docFilePath =
+      doc && !doc.filePath.startsWith('antigravity-file://') ? doc.filePath : null;
+
+    return {
+      docFilePath,
+      workspaceRoot: session.workspaceRoot,
+      artifactDir,
+    };
+  }
 }

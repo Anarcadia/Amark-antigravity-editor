@@ -1201,9 +1201,18 @@ export const AppRoot: React.FC<AppRootProps> = ({
           {mode === 'wysiwyg' ? (
             <WysiwygCanvas
               docId={snapshot.docId}
+              filePath={snapshot.filePath}
+              sessionId={snapshot.sessionId}
+              wsPort={bootConfig.wsPort}
+              wsToken={bootConfig.wsToken}
               fullMarkdown={localContent}
               bodyMarkdown={fmSplit.body}
               cjkVisualSpacing={activeSettings.cjkVisualSpacing}
+              onReadMediaFallback={(params) =>
+                transportRef.current
+                  ? transportRef.current.readMediaFallback(params)
+                  : Promise.resolve({ ok: false, error: 'Transport not ready' })
+              }
               onBodyChange={handleBodyChange}
               onSelectionChange={handleSelectionChange}
               onPinSelection={handlePinSelection}

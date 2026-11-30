@@ -5,7 +5,7 @@ import { Table, TableCell, TableHeader, TableRow } from '@tiptap/extension-table
 import TaskList from '@tiptap/extension-task-list';
 import TaskItem from '@tiptap/extension-task-item';
 import { CJKLetterSpacing } from '../extensions/cjkLetterSpacing/plugin.js';
-import { MarkdownImage } from '../extensions/markdownImage.js';
+import { MarkdownImage, type MediaPreviewRuntimeContext } from '../extensions/markdownImage.js';
 import { JapaneseRuby } from '../extensions/japaneseRuby.js';
 import {
   computeMarkdownSelectionLines,
@@ -22,9 +22,14 @@ import { SelectionBubbleBar } from './SelectionBubbleBar.js';
 
 interface WysiwygCanvasProps {
   docId: string;
+  filePath?: string | null;
+  sessionId?: string;
+  wsPort?: number;
+  wsToken?: string;
   fullMarkdown: string;
   bodyMarkdown: string;
   cjkVisualSpacing: boolean;
+  onReadMediaFallback?: MediaPreviewRuntimeContext['fetchViaRpc'];
   onBodyChange: (nextBodyMarkdown: string) => void;
   onSelectionChange: (selection: SelectionInfo) => void;
   onPinSelection: (selection: SelectionInfo) => void;
@@ -42,9 +47,14 @@ interface WysiwygCanvasProps {
 
 export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
   docId,
+  filePath = null,
+  sessionId,
+  wsPort,
+  wsToken,
   fullMarkdown,
   bodyMarkdown,
   cjkVisualSpacing,
+  onReadMediaFallback,
   onBodyChange,
   onSelectionChange,
   onPinSelection,
@@ -62,6 +72,22 @@ export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
   fullMarkdownRef.current = fullMarkdown;
   const cjkSpacingRef = useRef(cjkVisualSpacing);
   cjkSpacingRef.current = cjkVisualSpacing;
+  const mediaContextRef = useRef<MediaPreviewRuntimeContext>({
+    wsPort,
+    wsToken,
+    sessionId,
+    docId,
+    filePath,
+    fetchViaRpc: onReadMediaFallback,
+  });
+  mediaContextRef.current = {
+    wsPort,
+    wsToken,
+    sessionId,
+    docId,
+    filePath,
+    fetchViaRpc: onReadMediaFallback,
+  };
 
   const [bubblePos, setBubblePos] = useState<{
     top: number;
@@ -78,7 +104,9 @@ export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
   const editor = useEditor({
     extensions: [
       StarterKit,
-      MarkdownImage,
+      MarkdownImage.configure({
+        getMediaContext: () => mediaContextRef.current,
+      }),
       JapaneseRuby,
       Table.configure({ resizable: false }),
       TableRow,
@@ -216,6 +244,17 @@ export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
     if (!editor) return;
     editor.view.dispatch(editor.state.tr.setMeta('cjkSpacingToggle', cjkVisualSpacing));
   }, [editor, cjkVisualSpacing]);
+
+  useEffect(() => {
+    if (!editor) return;
+    const storage = (editor.storage as unknown as { image?: { refreshListeners?: Set<() => void> } })
+      .image;
+    if (storage?.refreshListeners) {
+      for (const fn of storage.refreshListeners) {
+        fn();
+      }
+    }
+  }, [editor, docId, filePath, sessionId, wsPort, wsToken]);
 
   return (
     <div className="vmark-wysiwyg-wrap tiptap-editor">

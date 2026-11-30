@@ -1,15 +1,81 @@
 import { Node, mergeAttributes } from '@tiptap/core';
 
+export interface MediaPreviewRuntimeContext {
+  wsPort?: number;
+  wsToken?: string;
+  sessionId?: string;
+  docId?: string;
+  filePath?: string | null;
+  fetchViaRpc?: (params: {
+    docId?: string;
+    docPath?: string | null;
+    src: string;
+  }) => Promise<{ ok: boolean; mimeType?: string; base64?: string; error?: string }>;
+}
+
+export interface MarkdownImageOptions {
+  getMediaContext?: () => MediaPreviewRuntimeContext;
+}
+
+export interface MarkdownImageStorage {
+  refreshListeners: Set<() => void>;
+}
+
+export function buildLoopbackMediaUrl(
+  rawSrc: string,
+  ctx: MediaPreviewRuntimeContext
+): string | null {
+  const trimmed = String(rawSrc || '').trim();
+  if (!trimmed) return null;
+  if (/^(?:data:|blob:)/i.test(trimmed)) return trimmed;
+  if (!ctx.wsPort || !ctx.wsToken) return null;
+
+  const qs = new URLSearchParams();
+  qs.set('token', ctx.wsToken);
+  if (ctx.sessionId) qs.set('sessionId', ctx.sessionId);
+  if (ctx.docId) qs.set('docId', ctx.docId);
+  if (ctx.filePath && !ctx.filePath.startsWith('antigravity-file://')) {
+    qs.set('docPath', ctx.filePath);
+  }
+  qs.set('src', trimmed);
+  return `http://127.0.0.1:${ctx.wsPort}/amark-media?${qs.toString()}`;
+}
+
+function base64ToBlobUrl(base64: string, mimeType: string): string {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  const blob = new Blob([bytes], { type: mimeType });
+  return URL.createObjectURL(blob);
+}
+
 /**
- * Lightweight inline Markdown Image node (`![alt](src "title")`) for TipTap WYSIWYG,
- * ensuring images in Markdown drafts are rendered and round-tripped losslessly.
+ * Lossless inline Markdown Image node (`![alt](src "title")`) for TipTap WYSIWYG:
+ * - `renderHTML` ALWAYS outputs the exact original `src` attribute so `editor.getHTML()` -> `htmlToMarkdownBody()`
+ *   writes back the unmodified relative/URL path on disk (`images/2026-11-29/.../01.png`).
+ * - `addNodeView` resolves visual preview URLs via the authenticated loopback `/amark-media` endpoint
+ *   (and automatically falls back to `amark_app_read_media` -> `blob:` URL if loopback HTTP is unavailable).
  */
-export const MarkdownImage = Node.create({
+export const MarkdownImage = Node.create<MarkdownImageOptions, MarkdownImageStorage>({
   name: 'image',
   inline: true,
   group: 'inline',
   draggable: true,
   selectable: true,
+
+  addOptions() {
+    return {
+      getMediaContext: undefined,
+    };
+  },
+
+  addStorage() {
+    return {
+      refreshListeners: new Set<() => void>(),
+    };
+  },
 
   addAttributes() {
     return {
@@ -31,5 +97,141 @@ export const MarkdownImage = Node.create({
 
   renderHTML({ HTMLAttributes }) {
     return ['img', mergeAttributes({ class: 'vmark-inline-img' }, HTMLAttributes)];
+  },
+
+  addNodeView() {
+    return ({ node }) => {
+      const dom = document.createElement('img');
+      dom.className = 'vmark-inline-img';
+      dom.loading = 'lazy';
+      dom.decoding = 'async';
+
+      let currentNode = node;
+      let destroyed = false;
+      let activeBlobUrl: string | null = null;
+      let lastAppliedKey = '';
+      let triedRpcForKey = '';
+
+      const revokeBlob = () => {
+        if (activeBlobUrl) {
+          URL.revokeObjectURL(activeBlobUrl);
+          activeBlobUrl = null;
+        }
+      };
+
+      const tryRpcFallback = async (rawSrc: string, keyAtStart: string) => {
+        const ctx = this.options.getMediaContext?.();
+        if (!ctx?.fetchViaRpc || destroyed) {
+          dom.classList.add('is-broken');
+          return;
+        }
+        const res = await ctx.fetchViaRpc({
+          docId: ctx.docId,
+          docPath: ctx.filePath,
+          src: rawSrc,
+        });
+        if (destroyed || lastAppliedKey !== keyAtStart) return;
+
+        if (res.ok && res.base64 && res.mimeType) {
+          revokeBlob();
+          activeBlobUrl = base64ToBlobUrl(res.base64, res.mimeType);
+          dom.classList.remove('is-broken');
+          delete dom.dataset.mediaError;
+          dom.src = activeBlobUrl;
+        } else {
+          dom.classList.add('is-broken');
+          const reason = res.error || 'Image unavailable';
+          dom.dataset.mediaError = reason;
+          if (!currentNode.attrs.title) {
+            dom.title = `${rawSrc} (${reason})`;
+          }
+        }
+      };
+
+      const syncVisualAttributes = () => {
+        if (destroyed) return;
+        const rawSrc = String(currentNode.attrs.src ?? '').trim();
+        const alt = String(currentNode.attrs.alt ?? '');
+        const title = currentNode.attrs.title ? String(currentNode.attrs.title) : '';
+
+        dom.alt = alt;
+        if (title) {
+          dom.title = title;
+        } else if (!dom.classList.contains('is-broken')) {
+          dom.removeAttribute('title');
+        }
+        dom.dataset.markdownSrc = rawSrc;
+
+        if (!rawSrc) {
+          dom.classList.add('is-broken');
+          return;
+        }
+
+        const ctx = this.options.getMediaContext?.() ?? {};
+        const key = `${rawSrc}|${ctx.wsPort ?? 0}|${ctx.sessionId ?? ''}|${ctx.docId ?? ''}|${
+          ctx.filePath ?? ''
+        }`;
+        if (key === lastAppliedKey) return;
+        lastAppliedKey = key;
+        triedRpcForKey = '';
+        dom.classList.remove('is-broken');
+        delete dom.dataset.mediaError;
+
+        if (/^(?:data:|blob:)/i.test(rawSrc)) {
+          revokeBlob();
+          dom.src = rawSrc;
+          return;
+        }
+
+        const loopbackUrl = buildLoopbackMediaUrl(rawSrc, ctx);
+        if (loopbackUrl) {
+          revokeBlob();
+          dom.src = loopbackUrl;
+        } else {
+          triedRpcForKey = key;
+          void tryRpcFallback(rawSrc, key);
+        }
+      };
+
+      dom.addEventListener('error', () => {
+        if (destroyed) return;
+        const rawSrc = String(currentNode.attrs.src ?? '').trim();
+        if (!rawSrc || /^(?:data:|blob:)/i.test(rawSrc)) {
+          dom.classList.add('is-broken');
+          return;
+        }
+        if (triedRpcForKey !== lastAppliedKey) {
+          triedRpcForKey = lastAppliedKey;
+          void tryRpcFallback(rawSrc, lastAppliedKey);
+        } else {
+          dom.classList.add('is-broken');
+        }
+      });
+
+      dom.addEventListener('load', () => {
+        if (!destroyed) {
+          dom.classList.remove('is-broken');
+          delete dom.dataset.mediaError;
+        }
+      });
+
+      syncVisualAttributes();
+      this.storage.refreshListeners.add(syncVisualAttributes);
+
+      return {
+        dom,
+        update: (updatedNode) => {
+          if (updatedNode.type !== currentNode.type) return false;
+          currentNode = updatedNode;
+          syncVisualAttributes();
+          return true;
+        },
+        destroy: () => {
+          destroyed = true;
+          this.storage.refreshListeners.delete(syncVisualAttributes);
+          revokeBlob();
+        },
+      };
+    };
   },
 });

@@ -1,11 +1,14 @@
 import crypto from 'node:crypto';
+import http from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { DocumentStore } from './documentStore.js';
 import type { WsClientMessage, WsServerMessage } from '../shared/protocol.js';
+import { resolvePreviewMedia } from './mediaResolver.js';
 
 export class WsBridgeServer {
   private readonly store: DocumentStore;
   private readonly token: string;
+  private readonly httpServer: http.Server;
   private readonly wss: WebSocketServer;
   private readonly clientSessions = new Map<WebSocket, string>();
   private readonly clientIds = new Map<WebSocket, string>();
@@ -15,7 +18,135 @@ export class WsBridgeServer {
   constructor(store: DocumentStore) {
     this.store = store;
     this.token = crypto.randomBytes(32).toString('hex');
-    this.wss = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    this.httpServer = http.createServer((req, res) => {
+      void this.handleHttpRequest(req, res);
+    });
+    this.wss = new WebSocketServer({ server: this.httpServer });
+  }
+
+  private isValidToken(candidate: string | null): boolean {
+    if (!candidate || candidate.length !== this.token.length) return false;
+    try {
+      return crypto.timingSafeEqual(
+        Buffer.from(candidate, 'utf8'),
+        Buffer.from(this.token, 'utf8')
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  private async handleHttpRequest(
+    req: http.IncomingMessage,
+    res: http.ServerResponse
+  ): Promise<void> {
+    const commonCorsHeaders: Record<string, string> = {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+      'Cross-Origin-Resource-Policy': 'cross-origin',
+      'X-Content-Type-Options': 'nosniff',
+    };
+
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204, commonCorsHeaders);
+      res.end();
+      return;
+    }
+
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      res.writeHead(405, commonCorsHeaders);
+      res.end('Method Not Allowed');
+      return;
+    }
+
+    let parsed: URL;
+    try {
+      parsed = new URL(req.url ?? '/', `http://127.0.0.1:${this.port || 80}`);
+    } catch {
+      res.writeHead(400, commonCorsHeaders);
+      res.end('Bad Request');
+      return;
+    }
+
+    if (!this.isValidToken(parsed.searchParams.get('token'))) {
+      res.writeHead(403, { ...commonCorsHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Forbidden');
+      return;
+    }
+
+    if (parsed.pathname === '/amark-health') {
+      res.writeHead(200, {
+        ...commonCorsHeaders,
+        'Content-Type': 'application/json; charset=utf-8',
+      });
+      res.end(
+        JSON.stringify({
+          ok: true,
+          wsPort: this.port,
+          activeClients: this.clientSessions.size,
+        })
+      );
+      return;
+    }
+
+    if (parsed.pathname === '/amark-media') {
+      const src = parsed.searchParams.get('src') ?? '';
+      const sessionId = parsed.searchParams.get('sessionId') ?? undefined;
+      const docId = parsed.searchParams.get('docId') ?? undefined;
+      const docPath = parsed.searchParams.get('docPath') ?? undefined;
+
+      const media = await resolvePreviewMedia(this.store, {
+        sessionId,
+        docId,
+        docPath,
+        src,
+      });
+
+      if (!media.ok) {
+        res.writeHead(media.status, {
+          ...commonCorsHeaders,
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Cache-Control': 'no-store',
+        });
+        res.end(media.error);
+        return;
+      }
+
+      if (media.etag && req.headers['if-none-match'] === media.etag) {
+        res.writeHead(304, {
+          ...commonCorsHeaders,
+          ETag: media.etag,
+          'Cache-Control': 'private, max-age=300',
+        });
+        res.end();
+        return;
+      }
+
+      const headers: Record<string, string | number> = {
+        ...commonCorsHeaders,
+        'Content-Type': media.mimeType,
+        'Content-Length': media.buffer.byteLength,
+        'Cache-Control': 'private, max-age=300',
+      };
+      if (media.etag) {
+        headers.ETag = media.etag;
+      }
+      if (media.isSvg) {
+        headers['Content-Security-Policy'] =
+          "default-src 'none'; style-src 'unsafe-inline'; img-src data:";
+      }
+
+      res.writeHead(200, headers);
+      if (req.method === 'HEAD') {
+        res.end();
+      } else {
+        res.end(media.buffer);
+      }
+      return;
+    }
+
+    res.writeHead(404, commonCorsHeaders);
+    res.end('Not Found');
   }
 
   getPort(): number {
@@ -28,16 +159,16 @@ export class WsBridgeServer {
 
   async start(): Promise<number> {
     await new Promise<void>((resolve, reject) => {
-      this.wss.once('listening', () => {
-        const addr = this.wss.address();
+      this.httpServer.once('error', reject);
+      this.httpServer.listen(0, '127.0.0.1', () => {
+        const addr = this.httpServer.address();
         if (addr && typeof addr === 'object') {
           this.port = addr.port;
           resolve();
         } else {
-          reject(new Error('Failed to bind local WebSocket port'));
+          reject(new Error('Failed to bind local HTTP/WebSocket port'));
         }
       });
-      this.wss.once('error', reject);
     });
 
     this.unsubscribe = this.store.subscribe((sessionId, snapshot, originClientId) => {
@@ -323,7 +454,9 @@ export class WsBridgeServer {
     this.clientSessions.clear();
     this.clientIds.clear();
     await new Promise<void>((resolve) => {
-      this.wss.close(() => resolve());
+      this.wss.close(() => {
+        this.httpServer.close(() => resolve());
+      });
     });
   }
 }
