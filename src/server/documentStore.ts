@@ -1228,6 +1228,41 @@ export class DocumentStore {
     return active;
   }
 
+  /**
+   * Detect whether the running `chuanban-antigravity-theme(-patch)` daemon currently advertises
+   * front-half automated New Conversation creation (`focus/_theme_bridge_caps.json` with live PID).
+   */
+  isThemeBridgeCreateReady(): boolean {
+    if (!this.isChuanbanThemeActive()) return false;
+    const capsPath = path.join(this.focusDir, '_theme_bridge_caps.json');
+    try {
+      if (!fs.existsSync(capsPath)) return false;
+      const raw = fs.readFileSync(capsPath, 'utf8').replace(/^\uFEFF/, '');
+      const caps = JSON.parse(raw) as {
+        createConversation?: unknown;
+        pid?: unknown;
+        updatedAt?: unknown;
+      };
+      if (!caps || caps.createConversation !== true) return false;
+      if (typeof caps.pid === 'number' && Number.isInteger(caps.pid) && caps.pid > 0) {
+        try {
+          process.kill(caps.pid, 0);
+          return true;
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException)?.code;
+          return code === 'EPERM';
+        }
+      }
+      if (typeof caps.updatedAt === 'string') {
+        const ageMs = Date.now() - Date.parse(caps.updatedAt);
+        return Number.isFinite(ageMs) && ageMs >= -5000 && ageMs <= 24 * 60 * 60 * 1000;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   private toSnapshot(session: SessionView, doc: InternalDoc | null): DocumentSnapshot {
     const workspace = this.buildWorkspaceState(session);
     const recentFiles = this.computeRecentFilesForRoot(session.workspaceRoot);
@@ -1242,6 +1277,7 @@ export class DocumentStore {
     const activeHandoff = this.getActiveGlobalHandoff();
     const bridgeDiag = this.conversationBridge.getBridgeDiagnostics();
     const chuanbanThemeActive = this.isChuanbanThemeActive();
+    const themeBridgeCreateReady = chuanbanThemeActive ? this.isThemeBridgeCreateReady() : false;
 
     if (!doc) {
       return {
@@ -1271,6 +1307,7 @@ export class DocumentStore {
         bridgeSource: bridgeDiag.source,
         knownProjectsCount: bridgeDiag.knownProjectsCount,
         chuanbanThemeActive,
+        themeBridgeCreateReady,
         recentFiles,
         externalRecentFiles,
         sessionArtifacts,
@@ -1290,11 +1327,14 @@ export class DocumentStore {
       !isArtifactFile && (isOpaqueHostOnly || !isWithinRoot(doc.filePath, session.workspaceRoot));
     const activeDocWorkspace = isOpaqueHostOnly
       ? null
-      : this.conversationBridge.resolveWorkspaceSync(
-          doc.filePath,
-          session.workspaceRoot,
-          isArtifactFile
-        );
+      : {
+          ...this.conversationBridge.resolveWorkspaceSync(
+            doc.filePath,
+            session.workspaceRoot,
+            isArtifactFile
+          ),
+          themeBridgeCreateReady,
+        };
 
     return {
       sessionId: session.sessionId,
@@ -1323,6 +1363,7 @@ export class DocumentStore {
       bridgeSource: bridgeDiag.source,
       knownProjectsCount: bridgeDiag.knownProjectsCount,
       chuanbanThemeActive,
+      themeBridgeCreateReady,
       recentFiles,
       externalRecentFiles,
       sessionArtifacts,
@@ -3117,12 +3158,16 @@ export class DocumentStore {
       filePath,
       session
     );
-    return this.conversationBridge.resolveWorkspaceAsync(
+    const preview = await this.conversationBridge.resolveWorkspaceAsync(
       canonPath,
       session.workspaceRoot,
       session.sessionId,
       isArtifactFile
     );
+    return {
+      ...preview,
+      themeBridgeCreateReady: this.isThemeBridgeCreateReady(),
+    };
   }
 
   async startConversationForFile(params: {
@@ -3263,11 +3308,66 @@ export class DocumentStore {
     };
 
     if (!created.ok) {
-      // Bridge unavailable: ONLY now write `_global_handoff.json` so manual New Conversation picks it up!
+      const themeBridgeReady = this.isThemeBridgeCreateReady();
+      const queuedHandoff: GlobalChatHandoff = themeBridgeReady
+        ? {
+            ...handoff,
+            autoActivated: true,
+            promptAlreadySubmitted: !isIdleOnly,
+          }
+        : handoff;
+
+      // Write `_global_handoff.json` BEFORE emitting any theme-bridge creation signal so the
+      // new conversation's Turn-1 PreInvocation Hook always finds the handoff ready on disk!
       const globalHandoffPath = path.join(this.focusDir, '_global_handoff.json');
-      atomicWriteFileSyncCrossPlatform(globalHandoffPath, JSON.stringify(handoff, null, 2));
-      this.pendingGlobalHandoff = handoff;
+      atomicWriteFileSyncCrossPlatform(globalHandoffPath, JSON.stringify(queuedHandoff, null, 2));
+      this.pendingGlobalHandoff = queuedHandoff;
       this.emitSessionChange(session.sessionId);
+
+      if (themeBridgeReady) {
+        const requestId = `req_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
+        const createReqPath = path.join(this.focusDir, '_create_chat_request.json');
+        atomicWriteFileSyncCrossPlatform(
+          createReqPath,
+          JSON.stringify(
+            {
+              requestId,
+              workspaceRoot: resolved.workspaceRoot,
+              workspaceName: resolved.workspaceName,
+              filePath: canonPath,
+              prompt: cleanPrompt,
+              autoSubmit: !isIdleOnly,
+              createdAt: new Date().toISOString(),
+            },
+            null,
+            2
+          )
+        );
+        const themeMsg = isIdleOnly
+          ? loc === 'en'
+            ? `Opening a fresh conversation in "${resolved.workspaceName}" via theme bridge — type your first message to auto-mount ${docTitle}.`
+            : loc === 'ja'
+              ? `テーマブリッジ経由で「${resolved.workspaceName}」の新規チャット画面を開きました —— 最初のメッセージ送信時に「${docTitle}」を自動マウントします。`
+              : `已通过主题桥接在「${resolved.workspaceName}」打开新建对话界面 —— 发送首句即可自动挂载《${docTitle}》。`
+          : loc === 'en'
+            ? `Creating & launching a new conversation in "${resolved.workspaceName}" via theme bridge for ${docTitle}.`
+            : loc === 'ja'
+              ? `テーマブリッジ経由で「${resolved.workspaceName}」に新規チャットを作成し「${docTitle}」の指示を送信しています。`
+              : `已通过主题桥接在「${resolved.workspaceName}」自动发起新对话并接力挂载《${docTitle}》。`;
+        return {
+          result: {
+            ok: true,
+            workspaceRoot: resolved.workspaceRoot,
+            workspaceName: resolved.workspaceName,
+            projectId: resolved.projectId,
+            mode: 'theme_bridge',
+            themeCreateRequestId: requestId,
+            message: themeMsg,
+          },
+          snapshot: this.getSnapshot(session.sessionId),
+        };
+      }
+
       const fallbackMsg =
         loc === 'en'
           ? `Queued handoff for "${resolved.workspaceName}" (ConversationService offline — click New Conversation in the left sidebar and send any message to resume).`

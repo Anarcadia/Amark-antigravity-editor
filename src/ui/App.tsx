@@ -877,6 +877,31 @@ export const AppRoot: React.FC<AppRootProps> = ({
     }
   }, []);
 
+  const notifyOuterCreateConversation = useCallback(
+    (req: { requestId?: string; workspaceName?: string; prompt?: string; autoSubmit?: boolean }) => {
+      const payload = {
+        type: 'amark:create-conversation',
+        ...(req.requestId ? { requestId: req.requestId } : {}),
+        ...(req.workspaceName ? { workspaceName: req.workspaceName } : {}),
+        prompt: req.prompt ?? '',
+        autoSubmit: req.autoSubmit !== false,
+      };
+      try {
+        window.parent?.postMessage(payload, '*');
+      } catch {
+        // ignore sandbox postMessage restriction
+      }
+      try {
+        if (window.top && window.top !== window.parent) {
+          window.top.postMessage(payload, '*');
+        }
+      } catch {
+        // ignore sandbox postMessage restriction
+      }
+    },
+    []
+  );
+
   const handleSubmitStartChatModal = useCallback(
     (filePath: string | null, prompt: string, modalSelection?: SelectionInfo | null) => {
       if (startingChatInFlightRef.current) return;
@@ -926,6 +951,13 @@ export const AppRoot: React.FC<AppRootProps> = ({
               setStartChatTarget(null);
               if (res.ok && res.conversationId) {
                 notifyOuterConversationActivated(res.conversationId);
+              } else if (res.ok && res.mode === 'theme_bridge') {
+                notifyOuterCreateConversation({
+                  requestId: res.themeCreateRequestId,
+                  workspaceName: res.workspaceName,
+                  prompt: finalPrompt,
+                  autoSubmit: finalPrompt.length > 0,
+                });
               }
               if (res.mode === 'fallback_handoff') {
                 if (finalPrompt) {
@@ -968,7 +1000,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
         }
       })();
     },
-    [caps.canContext, caps.canMessage, notifyOuterConversationActivated]
+    [caps.canContext, caps.canMessage, notifyOuterConversationActivated, notifyOuterCreateConversation]
   );
 
   const handleQuickAiAction = useCallback(
@@ -1585,6 +1617,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
             submitting={startingChat}
             canHostMessage={caps.canMessage}
             canBridgeCreate={Boolean(snapshot.canCreateConversation)}
+            canThemeBridgeCreate={Boolean(snapshot.themeBridgeCreateReady)}
             onSubmit={handleSubmitStartChatModal}
             onCancel={() => setStartChatTarget(null)}
           />
@@ -1922,6 +1955,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
           submitting={startingChat}
           canHostMessage={caps.canMessage}
           canBridgeCreate={Boolean(snapshot.canCreateConversation)}
+          canThemeBridgeCreate={Boolean(snapshot.themeBridgeCreateReady)}
           onSubmit={handleSubmitStartChatModal}
           onCancel={() => setStartChatTarget(null)}
         />

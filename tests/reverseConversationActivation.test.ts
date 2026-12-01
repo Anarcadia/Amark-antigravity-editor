@@ -638,4 +638,80 @@ describe('Reverse conversation activation & workspace->projectId routing', () =>
 
     transport.destroy();
   });
+
+  it('activates theme-bridge automated New Conversation creation (`_theme_bridge_caps.json` -> `_create_chat_request.json`) when LS bridge is offline', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'amark-theme-create-'));
+    tempDirs.push(tmp);
+    const dataDir = path.join(tmp, 'data');
+    const wsRoot = path.join(tmp, 'Root');
+    const themeDir = path.join(tmp, 'theme-patch');
+    fs.mkdirSync(path.join(dataDir, 'focus'), { recursive: true });
+    fs.mkdirSync(path.join(themeDir, 'core'), { recursive: true });
+    fs.mkdirSync(path.join(themeDir, 'user'), { recursive: true });
+    fs.mkdirSync(wsRoot, { recursive: true });
+    fs.writeFileSync(path.join(themeDir, 'core', 'daemon.mjs'), '// mock daemon\n', 'utf8');
+    fs.writeFileSync(path.join(themeDir, 'user', 'config.json'), JSON.stringify({ enabled: true }), 'utf8');
+    const docPath = path.join(wsRoot, 'note.md');
+    fs.writeFileSync(docPath, '# Full-Page Note\n\nContent here.\n', 'utf8');
+
+    const store = new DocumentStore({
+      dataDir,
+      workspaceDir: wsRoot,
+      env: {},
+      themePatchDir: themeDir,
+    });
+
+    // Without `_theme_bridge_caps.json`, theme bridge create is NOT ready
+    expect(store.isThemeBridgeCreateReady()).toBe(false);
+
+    // Dead PID in `_theme_bridge_caps.json` MUST be rejected
+    const capsPath = path.join(dataDir, 'focus', '_theme_bridge_caps.json');
+    fs.writeFileSync(
+      capsPath,
+      JSON.stringify({ createConversation: true, pid: 99999999, updatedAt: new Date().toISOString() }),
+      'utf8'
+    );
+    expect(store.isThemeBridgeCreateReady()).toBe(false);
+
+    // Live PID in `_theme_bridge_caps.json` activates theme-bridge creation
+    fs.writeFileSync(
+      capsPath,
+      JSON.stringify({
+        bridge: 'chuanban-antigravity-theme',
+        version: 1,
+        createConversation: true,
+        pid: process.pid,
+        updatedAt: new Date().toISOString(),
+      }),
+      'utf8'
+    );
+    expect(store.isThemeBridgeCreateReady()).toBe(true);
+    const preview = await store.previewConversationWorkspace(docPath, 'default');
+    expect(preview.themeBridgeCreateReady).toBe(true);
+    expect(store.getSnapshot('default').themeBridgeCreateReady).toBe(true);
+
+    // Starting conversation writes `_global_handoff.json` + `_create_chat_request.json` and returns `mode: 'theme_bridge'`
+    const { result } = await store.startConversationForFile({
+      sessionId: 'default',
+      filePath: docPath,
+      prompt: '总结这份文稿的核心要点',
+    });
+    expect(result.ok).toBe(true);
+    expect(result.mode).toBe('theme_bridge');
+    expect(result.themeCreateRequestId).toMatch(/^req_/);
+
+    const reqFile = JSON.parse(
+      fs.readFileSync(path.join(dataDir, 'focus', '_create_chat_request.json'), 'utf8')
+    ) as { requestId: string; workspaceName: string; prompt: string; autoSubmit: boolean };
+    expect(reqFile.requestId).toBe(result.themeCreateRequestId);
+    expect(reqFile.workspaceName).toBe('Root');
+    expect(reqFile.prompt).toBe('总结这份文稿的核心要点');
+    expect(reqFile.autoSubmit).toBe(true);
+
+    const handoffFile = JSON.parse(
+      fs.readFileSync(path.join(dataDir, 'focus', '_global_handoff.json'), 'utf8')
+    ) as { promptAlreadySubmitted: boolean; preferNewSession: boolean };
+    expect(handoffFile.promptAlreadySubmitted).toBe(true);
+    expect(handoffFile.preferNewSession).toBe(true);
+  });
 });

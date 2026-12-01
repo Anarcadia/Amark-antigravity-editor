@@ -17,6 +17,7 @@ interface StartConversationModalProps {
   submitting: boolean;
   canHostMessage?: boolean;
   canBridgeCreate?: boolean;
+  canThemeBridgeCreate?: boolean;
   onSubmit: (filePath: string | null, prompt: string, selection?: SelectionInfo | null) => void;
   onCancel: () => void;
 }
@@ -26,6 +27,7 @@ export const StartConversationModal: React.FC<StartConversationModalProps> = ({
   submitting,
   canHostMessage = false,
   canBridgeCreate = false,
+  canThemeBridgeCreate = false,
   onSubmit,
   onCancel,
 }) => {
@@ -62,8 +64,11 @@ export const StartConversationModal: React.FC<StartConversationModalProps> = ({
   const hasPrompt = prompt.trim().length > 0;
   const isCrossWs = Boolean(target.preview?.isCrossWorkspace);
   const bridgeReady = Boolean(target.preview?.bridgeReady ?? canBridgeCreate);
+  const themeBridgeReady = Boolean(
+    target.preview?.themeBridgeCreateReady ?? canThemeBridgeCreate
+  );
   const canNativeMessageCreate = Boolean(canHostMessage && !isCrossWs);
-  const canAutoCreate = bridgeReady || (canNativeMessageCreate && hasPrompt);
+  const canAutoCreate = bridgeReady || themeBridgeReady || (canNativeMessageCreate && hasPrompt);
   const activeSel =
     target.selection && !target.selection.isEmpty && target.selection.text.trim()
       ? target.selection

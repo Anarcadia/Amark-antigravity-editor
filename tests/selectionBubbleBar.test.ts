@@ -420,5 +420,39 @@ describe('SelectionBubbleBar left-top narrow drawer lifecycle', () => {
       taAux.dispatchEvent(new Event('input', { bubbles: true }));
     });
     expect(container.textContent).toContain('发起新对话');
+
+    // When in global full-page view (`canHostMessage=false`, `bridgeReady=false`) BUT chuanban theme bridge is active (`themeBridgeCreateReady=true`),
+    // modal hides the unavailable fallback note and restores direct "创建空白对话" / "发起新对话"!
+    act(() => {
+      root.render(
+        React.createElement(I18nProvider, {
+          locale: 'zh-CN',
+          children: React.createElement(StartConversationModal, {
+            target: {
+              filePath: 'C:\\Users\\bao\\Vault\\计划.md',
+              fileName: '计划.md',
+              preview: {
+                filePath: 'C:\\Users\\bao\\Vault\\计划.md',
+                workspaceRoot: 'C:\\Users\\bao\\Vault',
+                workspaceName: 'Vault',
+                projectId: 'proj_vault',
+                isCrossWorkspace: false,
+                bridgeReady: false,
+                themeBridgeCreateReady: true,
+              },
+              selection: pos.sel,
+            },
+            submitting: false,
+            canHostMessage: false,
+            canBridgeCreate: false,
+            canThemeBridgeCreate: true,
+            onSubmit: onModalSubmit,
+            onCancel: vi.fn(),
+          }),
+        })
+      );
+    });
+    expect(container.textContent).not.toContain('未开放自动建窗接口');
+    expect(container.textContent).toContain('发起新对话');
   });
 });

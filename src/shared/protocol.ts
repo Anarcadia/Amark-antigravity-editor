@@ -205,6 +205,7 @@ export interface WorkspaceProjectPreview {
   projectId: string | null;
   isCrossWorkspace: boolean;
   bridgeReady: boolean;
+  themeBridgeCreateReady?: boolean;
 }
 
 export interface StartConversationResult {
@@ -213,7 +214,8 @@ export interface StartConversationResult {
   workspaceRoot: string;
   workspaceName: string;
   projectId: string | null;
-  mode: 'running' | 'idle' | 'fallback_handoff';
+  mode: 'running' | 'idle' | 'theme_bridge' | 'fallback_handoff';
+  themeCreateRequestId?: string;
   message: string;
 }
 
@@ -246,6 +248,8 @@ export interface DocumentSnapshot {
   knownProjectsCount?: number;
   /** True when `chuanban-antigravity-theme(-patch)` is installed and enabled (`enabled !== false`) */
   chuanbanThemeActive?: boolean;
+  /** True when the live `chuanban-antigravity-theme` daemon advertises automated New Conversation creation */
+  themeBridgeCreateReady?: boolean;
   recentFiles: string[];
   externalRecentFiles: string[];
   sessionArtifacts?: DirectoryEntry[];
