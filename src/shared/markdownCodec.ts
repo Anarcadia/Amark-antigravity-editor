@@ -33,10 +33,124 @@ function safeDecodeUrlForCompare(val: string): string {
   }
 }
 
+function hasUnbalancedParens(val: string): boolean {
+  let depth = 0;
+  for (let i = 0; i < val.length; i += 1) {
+    const ch = val[i];
+    if (ch === '(') depth += 1;
+    else if (ch === ')') {
+      depth -= 1;
+      if (depth < 0) return true;
+    }
+  }
+  return depth !== 0;
+}
+
+const CJK_LETTER_RE = /[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff\uac00-\ud7af]/;
+const CJK_OPEN_PUNCT_RE = /[「『【《〈（“‘〔［｛"'(]/;
+const CJK_CLOSE_PUNCT_RE = /[」』】》〉）”’〕］｝"')！？。，、：；…—～]/;
+const CJK_BOLD_CANDIDATE_RE = /(?<!\*)\*\*([^\s*\n](?:[^*\n]*?[^\s*\n])?)\*\*(?!\*)/g;
+const COMMONMARK_ASCII_PUNCT_RE = /[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]/;
+
+function buildEscapedCharMask(rawSlice: string, expectedValue: string): boolean[] | null {
+  if (!rawSlice.includes('\\')) return null;
+  const mask: boolean[] = [];
+  let decoded = '';
+  for (let i = 0; i < rawSlice.length; i += 1) {
+    if (
+      rawSlice[i] === '\\' &&
+      i + 1 < rawSlice.length &&
+      COMMONMARK_ASCII_PUNCT_RE.test(rawSlice[i + 1])
+    ) {
+      decoded += rawSlice[i + 1];
+      mask.push(true);
+      i += 1;
+    } else {
+      decoded += rawSlice[i];
+      mask.push(false);
+    }
+  }
+  return decoded === expectedValue ? mask : null;
+}
+
+/**
+ * Recover CommonMark-rejected CJK bold spans where a CJK character sits immediately adjacent to
+ * CJK/curly punctuation inside `**...**` (e.g. `克制的**「活字微润墨」效果**。` or `**「重点」**是`),
+ * while strictly ignoring escaped `\*\*` literals via per-character raw source slice inspection.
+ */
+function expandCjkPunctuationBoldText(node: MdastNode, rawDoc: string): MdastNode[] | null {
+  if (node.type !== 'text' || typeof node.value !== 'string' || !node.value.includes('**')) {
+    return null;
+  }
+  const val = node.value;
+  let escapedMask: boolean[] | null = null;
+  const startOff = node.position?.start?.offset;
+  const endOff = node.position?.end?.offset;
+  if (typeof startOff === 'number' && typeof endOff === 'number' && rawDoc) {
+    const rawSlice = rawDoc.slice(startOff, endOff);
+    if (rawSlice.includes('\\*')) {
+      escapedMask = buildEscapedCharMask(rawSlice, val);
+      // If HTML entities or other escapes prevent exact alignment, bail conservatively on `\*`
+      if (!escapedMask) {
+        return null;
+      }
+    }
+  }
+
+  CJK_BOLD_CANDIDATE_RE.lastIndex = 0;
+  const out: MdastNode[] = [];
+  let cursor = 0;
+  let matchedAny = false;
+
+  let m: RegExpExecArray | null;
+  while ((m = CJK_BOLD_CANDIDATE_RE.exec(val)) !== null) {
+    const full = m[0];
+    const inner = m[1];
+    const idx = m.index;
+    const closeStart = idx + full.length - 2;
+
+    if (
+      escapedMask &&
+      (escapedMask[idx] || escapedMask[idx + 1] || escapedMask[closeStart] || escapedMask[closeStart + 1])
+    ) {
+      continue;
+    }
+
+    const prevChar = idx > 0 ? val[idx - 1] : '';
+    const nextChar = idx + full.length < val.length ? val[idx + full.length] : '';
+    const firstInner = inner[0];
+    const lastInner = inner[inner.length - 1];
+
+    const isCjkLeftBoundary = CJK_LETTER_RE.test(prevChar) && CJK_OPEN_PUNCT_RE.test(firstInner);
+    const isCjkRightBoundary = CJK_CLOSE_PUNCT_RE.test(lastInner) && CJK_LETTER_RE.test(nextChar);
+    if (!isCjkLeftBoundary && !isCjkRightBoundary) {
+      continue;
+    }
+
+    if (idx > cursor) {
+      out.push({ type: 'text', value: val.slice(cursor, idx) });
+    }
+    out.push({
+      type: 'strong',
+      children: [{ type: 'text', value: inner }],
+    });
+    cursor = idx + full.length;
+    matchedAny = true;
+  }
+
+  if (!matchedAny) return null;
+  if (cursor < val.length) {
+    out.push({ type: 'text', value: val.slice(cursor) });
+  }
+  return out;
+}
+
 /**
  * Fix `remark-gfm` autolink greedily swallowing trailing CJK punctuation & Chinese prose
  * when no space separates a bare URL from Chinese text (e.g. `http://Claude.md，依托文件...`),
- * and convert single `\n` line breaks inside Markdown paragraphs into `<br>` nodes.
+ * preserve exact raw UTF-8 Markdown image `src` before `remark-rehype` percent-encoding,
+ * recover CJK-punctuation-flanked `**...**` bold spans, and convert single `\n` line breaks
+ * inside Markdown paragraphs into `<br>` nodes.
  */
 function remarkPreserveParagraphLineBreaks() {
   const cjkAutolinkSplitRe =
@@ -44,12 +158,25 @@ function remarkPreserveParagraphLineBreaks() {
 
   return (tree: MdastNode, file?: { value?: unknown }) => {
     const rawDoc = typeof file?.value === 'string' ? file.value : '';
-    const walk = (node: MdastNode, inTableCell = false) => {
+    const walk = (node: MdastNode, inTableCell = false, inStrong = false) => {
+      // Preserve exact untouched Markdown image `src` (UTF-8 CJK paths, `%20`, query params)
+      // before `mdast-util-to-hast` runs `normalizeUri` percent-encoding!
+      if (node.type === 'image' && typeof node.url === 'string' && node.url.length > 0) {
+        node.data = {
+          ...(node.data ?? {}),
+          hProperties: {
+            ...(node.data?.hProperties ?? {}),
+            'data-amark-raw-src': node.url,
+          },
+        };
+      }
+
       const nextInTable =
         inTableCell || node.type === 'tableCell' || node.type === 'tableRow' || node.type === 'table';
+      const nextInStrong = inStrong || node.type === 'strong';
       if (!node.children) return;
 
-      // Split greedy GFM bare autolinks at CJK punctuation/prose boundary BEFORE line-break expansion
+      // Split greedy GFM bare autolinks at CJK punctuation/prose boundary and recover CJK-flanked bold spans
       const normalizedChildren: MdastNode[] = [];
       for (const child of node.children) {
         if (
@@ -82,6 +209,13 @@ function remarkPreserveParagraphLineBreaks() {
             continue;
           }
         }
+        if (!nextInStrong && child.type === 'text') {
+          const cjkBoldParts = expandCjkPunctuationBoldText(child, rawDoc);
+          if (cjkBoldParts) {
+            normalizedChildren.push(...cjkBoldParts);
+            continue;
+          }
+        }
         normalizedChildren.push(child);
       }
       node.children = normalizedChildren;
@@ -100,7 +234,7 @@ function remarkPreserveParagraphLineBreaks() {
               }
             });
           } else {
-            walk(child, nextInTable);
+            walk(child, nextInTable, nextInStrong);
             expanded.push(child);
           }
         }
@@ -109,7 +243,7 @@ function remarkPreserveParagraphLineBreaks() {
       }
 
       for (const child of node.children) {
-        walk(child, nextInTable);
+        walk(child, nextInTable, nextInStrong);
       }
 
       // Transform Obsidian Callout blockquotes (`> [!note]`, `> [!faq]- Title`, nested callouts)
@@ -491,15 +625,18 @@ function getTurndown(): TurndownService {
     filter: 'img',
     replacement: (_content, node) => {
       const el = node as Element;
-      const src = el.getAttribute('src') ?? '';
-      if (!src) return '';
+      const rawSrc = el.getAttribute('data-amark-raw-src') ?? el.getAttribute('src') ?? '';
+      if (!rawSrc) return '';
       const alt = (el.getAttribute('alt') ?? '').replace(/\]/g, '\\]');
+      const needsAngleWrap =
+        !/^<[\s\S]*>$/.test(rawSrc) && (/\s/.test(rawSrc) || hasUnbalancedParens(rawSrc));
+      const formattedSrc = needsAngleWrap ? `<${rawSrc}>` : rawSrc;
       const title = el.getAttribute('title');
       if (title && title.trim()) {
         const escapedTitle = title.replace(/"/g, '\\"');
-        return `![${alt}](${src} "${escapedTitle}")`;
+        return `![${alt}](${formattedSrc} "${escapedTitle}")`;
       }
-      return `![${alt}](${src})`;
+      return `![${alt}](${formattedSrc})`;
     },
   });
 

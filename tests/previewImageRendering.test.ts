@@ -520,4 +520,143 @@ describe('WYSIWYG Preview Local & External Image Rendering + Lossless Roundtrip'
       editor.destroy();
     }
   });
+
+  it('resolves antigravity-file:// docs inside unregistered sibling workspaces (e.g. Writing/... alongside Root) so relative local images render cleanly', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'amark-sibling-host-'));
+    const wsRoot = path.join(tmpDir, 'Root');
+    const siblingArticleDir = path.join(
+      tmpDir,
+      'Writing',
+      '作品集',
+      '公众号归档',
+      '忒修斯的船板',
+      '2026-11-24-wechat-补丁演示'
+    );
+    const siblingImgDir = path.join(siblingArticleDir, 'images');
+    const dataDir = path.join(tmpDir, 'data');
+
+    fs.mkdirSync(wsRoot, { recursive: true });
+    fs.mkdirSync(siblingImgDir, { recursive: true });
+    fs.mkdirSync(dataDir, { recursive: true });
+
+    const img1Path = path.join(siblingImgDir, 'img-01-默认莫兰迪：实机全景！.jpg');
+    const img9Path = path.join(siblingImgDir, 'img-09.png');
+    fs.writeFileSync(img1Path, TINY_PNG);
+    fs.writeFileSync(img9Path, TINY_PNG);
+
+    const articleName = '2026-11-24-wechat-补丁演示.md';
+    const articlePath = path.join(siblingArticleDir, articleName);
+    const articleContent = [
+      '# 补丁演示',
+      '',
+      '![全景](images/img-01-默认莫兰迪：实机全景！.jpg)',
+      '',
+      '![统计](images/img-09.png)',
+      '',
+    ].join('\n');
+    fs.writeFileSync(articlePath, articleContent, 'utf8');
+
+    // Active session workspace is `Root`, and `Writing` is NOT registered in `projects.json` or `recentFiles`!
+    const store = new DocumentStore({ dataDir, workspaceDir: wsRoot });
+    const sid = 'sess_sibling_viewer';
+    try {
+      const mountedSnap = store.mountVirtualHostFile({
+        sessionId: sid,
+        resourceUri: `antigravity-file://opaque-uuid-123/${encodeURIComponent(articleName)}`,
+        name: articleName,
+        content: articleContent,
+      });
+
+      // Must resolve to real local disk path instead of falling back to virtual `antigravity-file://` (`filePath: null`)!
+      expect(mountedSnap.filePath).toBe(articlePath);
+      expect(mountedSnap.docId.startsWith('doc_')).toBe(true);
+
+      // Both UTF-8 CJK relative path & ASCII relative path resolve via `/amark-media` context!
+      const resCjk = await resolvePreviewMedia(store, {
+        sessionId: sid,
+        docId: mountedSnap.docId,
+        src: 'images/img-01-默认莫兰迪：实机全景！.jpg',
+      });
+      expect(resCjk.ok).toBe(true);
+      if (resCjk.ok) {
+        expect(resCjk.mimeType).toBe('image/jpeg');
+        expect(resCjk.buffer.equals(TINY_PNG)).toBe(true);
+      }
+
+      const resAscii = await resolvePreviewMedia(store, {
+        sessionId: sid,
+        docId: mountedSnap.docId,
+        src: 'images/img-09.png',
+      });
+      expect(resAscii.ok).toBe(true);
+      if (resAscii.ok) {
+        expect(resAscii.mimeType).toBe('image/png');
+        expect(resAscii.buffer.equals(TINY_PNG)).toBe(true);
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves raw UTF-8 Chinese image paths without percent-encoding and recovers CJK-punctuation-flanked bold spans on WYSIWYG roundtrip', () => {
+    const originalBody = [
+      '# 排版与图片保真测试',
+      '',
+      '![实机切片](images/img-03-实机局部切片：三层字体职责与混排细节！.jpg)',
+      '',
+      '![保留百分号空格](images/2026-11-29/01%20插图.png)',
+      '',
+      '![尖括号空格](<images/my photo 01.png>)',
+      '',
+      '除了挑字体和调字重，补丁在浅色纸面模式下还加入了一层非常克制的**「活字微润墨」效果**。',
+      '',
+      '另外，**「重点」**是必须保留加粗，而手动转义的\\*\\*「非粗体」\\*\\*不应误改。',
+      '',
+    ].join('\n');
+
+    const html = markdownBodyToHtml(originalBody);
+    expect(html).toContain('<strong>「活字微润墨」效果</strong>');
+    expect(html).toContain('<strong>「重点」</strong>');
+    expect(html).not.toContain('<strong>「非粗体」</strong>');
+
+    const hostEl = document.createElement('div');
+    const editor = new Editor({
+      element: hostEl,
+      extensions: [
+        StarterKit,
+        MarkdownImage.configure({
+          getMediaContext: () => ({
+            wsPort: 54321,
+            wsToken: 'tok_utf8',
+            filePath: '/Users/test/Writing/article.md',
+          }),
+        }),
+      ],
+      content: html,
+    });
+
+    try {
+      const imgs = hostEl.querySelectorAll('img.vmark-inline-img');
+      expect(imgs.length).toBe(3);
+      expect((imgs[0] as HTMLImageElement).dataset.markdownSrc).toBe(
+        'images/img-03-实机局部切片：三层字体职责与混排细节！.jpg'
+      );
+      expect((imgs[1] as HTMLImageElement).dataset.markdownSrc).toBe(
+        'images/2026-11-29/01%20插图.png'
+      );
+
+      const savedMd = htmlToMarkdownBody(editor.getHTML());
+      expect(savedMd).toContain(
+        '![实机切片](images/img-03-实机局部切片：三层字体职责与混排细节！.jpg)'
+      );
+      expect(savedMd).not.toContain('%E5%AE%9E%E6%9C%BA');
+      expect(savedMd).toContain('![保留百分号空格](images/2026-11-29/01%20插图.png)');
+      expect(savedMd).toContain('![尖括号空格](<images/my photo 01.png>)');
+      expect(savedMd).toContain('非常克制的**「活字微润墨」效果**。');
+      expect(savedMd).toContain('**「重点」**是必须保留加粗');
+      expect(savedMd).toContain('\\*\\*「非粗体」\\*\\*');
+    } finally {
+      editor.destroy();
+    }
+  });
 });

@@ -148,6 +148,12 @@ export const MarkdownImage = Node.create<MarkdownImageOptions, MarkdownImageStor
     return {
       src: {
         default: null,
+        parseHTML: (element) =>
+          element.getAttribute('data-amark-raw-src') ?? element.getAttribute('src'),
+        renderHTML: (attributes) => {
+          if (!attributes.src) return {};
+          return { src: attributes.src };
+        },
       },
       alt: {
         default: '',

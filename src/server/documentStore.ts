@@ -1569,12 +1569,41 @@ export class DocumentStore {
     return this.openFile(targetPath, { sessionId: session.sessionId, createIfMissing: false });
   }
 
+  private isBroadSearchParentDir(dirPath: string): boolean {
+    if (!dirPath) return true;
+    const norm = normalizeCanonicalPath(dirPath);
+    const parsedRoot = path.parse(norm).root;
+    if (norm === parsedRoot || isSameFsPath(norm, parsedRoot)) return true;
+    const home = os.homedir();
+    if (home && isSameFsPath(norm, home)) return true;
+    const tmp = os.tmpdir();
+    if (tmp && isSameFsPath(norm, tmp)) return true;
+    if (home) {
+      const homeParent = path.dirname(normalizeCanonicalPath(home));
+      if (homeParent && isSameFsPath(norm, homeParent)) return true;
+    }
+    return false;
+  }
+
   private findMatchingWorkspaceFile(
     workspaceRoot: string,
     fileName: string,
     contentHash: string,
-    contentHashLf?: string
+    contentHashLf?: string,
+    options?: {
+      maxDepth?: number;
+      maxVisitedDirs?: number;
+      deadlineMs?: number;
+      allowDotDirs?: boolean;
+      skipDirKeys?: ReadonlySet<string>;
+    }
   ): string | null {
+    const maxDepth = options?.maxDepth ?? 6;
+    const maxVisitedDirs = options?.maxVisitedDirs ?? 800;
+    const deadlineMs = options?.deadlineMs;
+    const allowDotDirs = options?.allowDotDirs ?? true;
+    const skipDirKeys = options?.skipDirKeys;
+
     const nfcTarget = fileName.normalize('NFC');
     const isCaseInsensitive = process.platform === 'win32' || process.platform === 'darwin';
     const targetNameKey = isCaseInsensitive ? nfcTarget.toLowerCase() : nfcTarget;
@@ -1605,7 +1634,10 @@ export class DocumentStore {
     let visitedDirs = 0;
     const seenRealDirs = new Set<string>();
     const queue: Array<{ dir: string; depth: number }> = [{ dir: workspaceRoot, depth: 0 }];
-    while (queue.length > 0 && visitedDirs < 800) {
+    while (queue.length > 0 && visitedDirs < maxVisitedDirs) {
+      if (deadlineMs !== undefined && visitedDirs % 32 === 0 && Date.now() > deadlineMs) {
+        break;
+      }
       const item = queue.shift()!;
       let realKey = pathComparisonKey(item.dir);
       try {
@@ -1614,6 +1646,7 @@ export class DocumentStore {
         // ignore
       }
       if (seenRealDirs.has(realKey)) continue;
+      if (item.depth > 0 && skipDirKeys?.has(realKey)) continue;
       seenRealDirs.add(realKey);
       visitedDirs += 1;
 
@@ -1631,7 +1664,11 @@ export class DocumentStore {
             } catch {
               // ignore
             }
-          } else if (kind === 'directory' && item.depth < 6 && isAllowedTraversableDirName(ent.name)) {
+          } else if (
+            kind === 'directory' &&
+            item.depth < maxDepth &&
+            (allowDotDirs ? isAllowedTraversableDirName(ent.name) : !ent.name.startsWith('.'))
+          ) {
             queue.push({ dir: full, depth: item.depth + 1 });
           }
         }
@@ -1639,6 +1676,120 @@ export class DocumentStore {
         // ignore unreadable dir
       }
     }
+    return null;
+  }
+
+  private findMatchingFileInSiblingAndStandardDirs(
+    baseWorkspaces: string[],
+    alreadySearchedKeys: Set<string>,
+    fileName: string,
+    contentHash: string,
+    contentHashLf: string
+  ): string | null {
+    const deadlineMs = Date.now() + 2000;
+    const homeDir = os.homedir();
+
+    // 1. Shallow check of standard user drop folders (`~/Downloads`, `~/Desktop`)
+    const quickUserDirs = homeDir
+      ? [path.join(homeDir, 'Downloads'), path.join(homeDir, 'Desktop')]
+      : [];
+    for (const qd of quickUserDirs) {
+      if (Date.now() > deadlineMs) return null;
+      if (!fs.existsSync(qd)) continue;
+      const key = pathComparisonKey(qd);
+      if (alreadySearchedKeys.has(key)) continue;
+      alreadySearchedKeys.add(key);
+      const hit = this.findMatchingWorkspaceFile(qd, fileName, contentHash, contentHashLf, {
+        maxDepth: 2,
+        maxVisitedDirs: 120,
+        deadlineMs,
+        allowDotDirs: false,
+      });
+      if (hit) return hit;
+    }
+
+    // 2. Collect safe parent containers of active/known workspaces (e.g. `~/Documents` when workspace is `~/Documents/Root`),
+    //    plus standard `~/Documents` if not already included.
+    const parentContainers: string[] = [];
+    const seenParentKeys = new Set<string>();
+    const pushParentContainer = (dir: string) => {
+      if (!dir || this.isBroadSearchParentDir(dir) || !fs.existsSync(dir)) return;
+      const canon = normalizeCanonicalPath(dir);
+      const key = pathComparisonKey(canon);
+      if (seenParentKeys.has(key)) return;
+      seenParentKeys.add(key);
+      parentContainers.push(canon);
+    };
+    for (const ws of baseWorkspaces) {
+      if (!ws) continue;
+      pushParentContainer(path.dirname(normalizeCanonicalPath(ws)));
+    }
+    if (homeDir) {
+      pushParentContainer(path.join(homeDir, 'Documents'));
+    }
+
+    // Enumerate direct files in each parent container first, then collect sibling folders for fair 2-wave search
+    const siblingDirs: string[] = [];
+    const seenSiblingKeys = new Set<string>(alreadySearchedKeys);
+    for (const parentDir of parentContainers) {
+      if (Date.now() > deadlineMs) return null;
+      const directHit = this.findMatchingWorkspaceFile(
+        parentDir,
+        fileName,
+        contentHash,
+        contentHashLf,
+        {
+          maxDepth: 0,
+          maxVisitedDirs: 1,
+          deadlineMs,
+          allowDotDirs: false,
+        }
+      );
+      if (directHit) return directHit;
+
+      try {
+        const entries = fs.readdirSync(parentDir, { withFileTypes: true });
+        for (const ent of entries) {
+          if (ent.name.startsWith('.') || IGNORED_DIRS.has(ent.name)) continue;
+          const full = path.join(parentDir, ent.name);
+          if (resolveDirentKind(full, ent) !== 'directory') continue;
+          const canon = normalizeCanonicalPath(full);
+          const key = pathComparisonKey(canon);
+          if (seenSiblingKeys.has(key)) continue;
+          seenSiblingKeys.add(key);
+          siblingDirs.push(canon);
+        }
+      } catch {
+        // ignore unreadable parent container
+      }
+    }
+
+    // Wave 1: fast shallow scan across ALL sibling workspaces (`depth <= 2`, `<= 80` dirs each)
+    for (const sib of siblingDirs) {
+      if (Date.now() > deadlineMs) return null;
+      const hit = this.findMatchingWorkspaceFile(sib, fileName, contentHash, contentHashLf, {
+        maxDepth: 2,
+        maxVisitedDirs: 80,
+        deadlineMs,
+        allowDotDirs: false,
+        skipDirKeys: alreadySearchedKeys,
+      });
+      if (hit) return hit;
+    }
+
+    // Wave 2: deeper scan across sibling workspaces (`depth <= 6`, `<= 1200` dirs each) for nested article archives
+    for (const sib of siblingDirs) {
+      if (Date.now() > deadlineMs) return null;
+      const hit = this.findMatchingWorkspaceFile(sib, fileName, contentHash, contentHashLf, {
+        maxDepth: 6,
+        maxVisitedDirs: 1200,
+        deadlineMs,
+        allowDotDirs: false,
+        skipDirKeys: alreadySearchedKeys,
+      });
+      if (hit) return hit;
+    }
+
     return null;
   }
 
@@ -1658,10 +1809,17 @@ export class DocumentStore {
       path.join(os.homedir(), '.gemini', 'config', 'skills'),
       path.join(os.homedir(), '.gemini', 'config', 'plugins'),
     ];
+    const searchedRootKeys = new Set<string>();
+    const markSearched = (dir: string | null | undefined) => {
+      if (dir) searchedRootKeys.add(pathComparisonKey(dir));
+    };
+
+    markSearched(session.workspaceRoot);
     let matchedLocal =
       this.findMatchingWorkspaceFile(session.workspaceRoot, params.name, contentHash, contentHashLf) ??
       (artifactDir
-        ? this.findMatchingWorkspaceFile(artifactDir, params.name, contentHash, contentHashLf)
+        ? (markSearched(artifactDir),
+          this.findMatchingWorkspaceFile(artifactDir, params.name, contentHash, contentHashLf))
         : null);
 
     if (!matchedLocal) {
@@ -1688,9 +1846,11 @@ export class DocumentStore {
       }
     }
 
+    const knownRoots = this.conversationBridge.getKnownWorkspaceRoots();
     if (!matchedLocal) {
-      for (const knownRoot of this.conversationBridge.getKnownWorkspaceRoots()) {
+      for (const knownRoot of knownRoots) {
         if (isSameFsPath(knownRoot, session.workspaceRoot)) continue;
+        markSearched(knownRoot);
         matchedLocal = this.findMatchingWorkspaceFile(
           knownRoot,
           params.name,
@@ -1703,9 +1863,20 @@ export class DocumentStore {
 
     if (!matchedLocal) {
       for (const gd of globalSkillDirs) {
+        markSearched(gd);
         matchedLocal = this.findMatchingWorkspaceFile(gd, params.name, contentHash, contentHashLf);
         if (matchedLocal) break;
       }
+    }
+
+    if (!matchedLocal) {
+      matchedLocal = this.findMatchingFileInSiblingAndStandardDirs(
+        [session.workspaceRoot, ...knownRoots],
+        searchedRootKeys,
+        params.name,
+        contentHash,
+        contentHashLf
+      );
     }
 
     if (matchedLocal) {

@@ -4,9 +4,11 @@ All notable changes to **Amark** (`Amark-antigravity-editor`) are documented in 
 
 ## [0.4.1-beta.1] - 2026-12-01
 
-### Public Beta — Maximized Side-Pane Floating Composer & Voice Input De-Confliction
+### Public Beta — Maximized Side-Pane Floating Composer De-Confliction & Cross-Workspace Image Preview Hardening
 - **Top-Docked Pinned Quotes & Top-Stage Live Selection Capsule (100% Bottom-Center Clearance)**: Relocated `.vmark-pinned-strip` (`对话框引用`) directly beneath `TopToolbar` and anchored `.vmark-live-glow-wrap` (`Agent已实时看到你框选内容`) inside a non-scrolling `.vmark-stage-frame` overlay at the top-center of the editor canvas, permanently clearing the bottom-center region for Antigravity's maximized side-pane floating composer, voice dictation bar, and live voice teleprompter without requiring host CDP hooks.
 - **Dynamic Top-Capsule Selection Drawer Flip, Status-Bar Center Corridor & Scroll Margin**: Updated `SelectionBubbleBar` to measure `.vmark-stage-frame` top clearance dynamically (`stageTop + 80px`) so the AI drawer automatically flips below selections near the top capsule, reserved a `312px` center corridor in `.vmark-status-bar` on wide/maximized viewports (`>= 720px`), and expanded WYSIWYG/Source bottom scroll padding to `148px` so end-of-document prose always scrolls cleanly above floating host controls.
+- **Cross-Workspace `antigravity-file://` Sibling Resolution for Local Images**: Extended `DocumentStore.mountVirtualHostFile()` with a safe, time-bounded 2-wave fallback across unregistered sibling workspaces (e.g., opening a nested article under `~/Documents/Writing/...` while the active workspace is `~/Documents/Root`) plus `~/Downloads`, `~/Desktop`, and `~/Documents` under strict filename + SHA-256 verification, eliminating unmapped virtual-buffer `docDir: null` 404s for relative local images (`images/...`).
+- **Lossless UTF-8 Image Paths & CJK-Punctuation Bold Roundtrip**: Preserved untouched Markdown image `src` (`data-amark-raw-src`) across `remark-rehype` and TipTap `MarkdownImage` so CJK filenames (`images/img-01-默认莫兰迪.jpg`) are never percent-encoded on save while keeping intentional `%20` / spaced `<...>` paths intact, and added MDAST CJK-punctuation flanking recovery so `克制的**「活字微润墨」效果**` renders as bold and roundtrips cleanly without `\*\*` escaping.
 
 ## [0.4.0-beta.2] - 2026-12-01
 

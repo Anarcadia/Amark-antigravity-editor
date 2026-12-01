@@ -258,17 +258,29 @@ describe('DocumentStore v0.3.0-beta.2 session-locked workspace', () => {
     expect(mountedLocal.isExternalPath).toBe(false);
     expect(mountedLocal.workspace.workspaceRoot).toBe(path.resolve(wsMain));
 
-    // 2. Clicking a cross-workspace .md via antigravity-file:// keeps workspaceRoot locked & marks external
+    // 2a. Clicking a cross-workspace sibling .md via antigravity-file:// resolves real local path for media while keeping workspaceRoot locked & marking external
     const mountedExtUri = store.mountVirtualHostFile({
       sessionId: 'conv-ext',
       resourceUri: 'antigravity-file://uuid-2/deep-study.md',
       name: 'deep-study.md',
       content: '# Wiki Study\n\nExternal workspace body.\n',
     });
-    expect(mountedExtUri.filePath).toBeNull();
+    expect(mountedExtUri.filePath).toBe(path.resolve(extMd));
     expect(mountedExtUri.hostResourceUri).toBe('antigravity-file://uuid-2/deep-study.md');
     expect(mountedExtUri.isExternalPath).toBe(true);
     expect(mountedExtUri.workspace.workspaceRoot).toBe(path.resolve(wsMain));
+
+    // 2b. Clicking a purely virtual/unmatched antigravity-file:// resource keeps filePath null & workspaceRoot locked
+    const mountedVirtualOnly = store.mountVirtualHostFile({
+      sessionId: 'conv-ext',
+      resourceUri: 'antigravity-file://uuid-virtual/virtual-only.md',
+      name: 'virtual-only.md',
+      content: '# Virtual Only\n\nNo matching local file exists anywhere.\n',
+    });
+    expect(mountedVirtualOnly.filePath).toBeNull();
+    expect(mountedVirtualOnly.hostResourceUri).toBe('antigravity-file://uuid-virtual/virtual-only.md');
+    expect(mountedVirtualOnly.isExternalPath).toBe(true);
+    expect(mountedVirtualOnly.workspace.workspaceRoot).toBe(path.resolve(wsMain));
 
     // 3. Explicit cross-workspace openFile grants single-file access & return link without mutating workspaceRoot
     const granted = store.openFile(extMd, { sessionId: 'conv-ext', allowOutsideWorkspace: true });
