@@ -2,6 +2,13 @@
 
 All notable changes to **Amark** (`Amark-antigravity-editor`) are documented in this file.
 
+## [0.4.1-beta.2] - 2026-12-01
+
+### Public Beta — Full-Page (`global`) Auto-Retreat to Side Pane & Two-Stage Handoff Reliability
+- **Full-Page (`global`) Zero-Click Retreat to Right Side Pane (`openAuxPane` Bridge v2)**: Upgraded `_theme_bridge_caps.json` (`version: 2`, `openAuxPane: true`), `_create_chat_request.json`, `_activated_chat.json`, and all `amark:create-conversation` / `amark:activated-conversation` signals (including Quick-AI bubble actions & Refined Translate modals in `global` mode) so launching a new conversation from full-page Amark automatically slides open the right-side `aux_pane` with the active manuscript and live selection intact instead of closing the editor.
+- **Zero-Race `aux_pane` Pre-Mount Hydration (`DocumentStore.hydratePendingSessionMount`)**: Synchronously hydrates newly opened conversation side panes (`markSessionActive`) from `<cid>.preload.json` or fresh `_global_handoff.json` even when the UI mounts `amark_open({})` milliseconds ahead of `fs.watch` or `PreInvocation`, without prematurely deleting `_global_handoff.json`.
+- **Two-Stage `SessionStart` → `PreInvocation` Handoff Staging (`<cid>.turn1_handoff.json`)**: Fixed a Desktop lifecycle race where `SessionStart` claimed and deleted `_global_handoff.json` / `_native_new_handoff.json` before Turn-1 `PreInvocation` ran; `SessionStart` now renders only the `user_markdown` banner (`systemMessage: ""`) and atomically stages `<cid>.turn1_handoff.json` so Turn-1 `PreInvocation` reliably injects the full handoff context and selection once without duplicate live-selection blocks (`19/19` test suites, `105/105` tests passing).
+
 ## [0.4.1-beta.1] - 2026-12-01
 
 ### Public Beta — Maximized Side-Pane Floating Composer De-Confliction & Cross-Workspace Image Preview Hardening
