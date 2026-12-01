@@ -1765,29 +1765,33 @@ body,
 }
 
 .vmark-settings-body {
-  flex: 1;
+  flex: 1 1 0%;
   min-height: 0;
   overflow-y: auto;
-  padding: 10px 14px 20px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+  overflow-x: hidden;
+  display: block;
+  padding: 10px 14px 24px;
 }
 
 .vmark-settings-card {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 auto;
+  gap: 9px;
   border: 1px solid var(--border-primary);
   border-radius: 8px;
   background: var(--bg-secondary);
   padding: 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
+}
+
+.vmark-settings-body > .vmark-settings-card + .vmark-settings-card {
+  margin-top: 8px;
 }
 
 .vmark-settings-card.is-collapsible {
+  display: block;
   padding: 0;
-  gap: 0;
-  overflow: hidden;
+  overflow: visible;
   transition: border-color 0.15s ease;
 }
 
@@ -1800,19 +1804,27 @@ body,
 }
 
 .vmark-settings-accordion-head {
+  box-sizing: border-box;
   width: 100%;
-  min-height: 38px;
-  padding: 7px 12px;
+  min-height: 40px;
+  padding: 8px 12px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  line-height: 1.4;
   border: none;
+  border-radius: 7px;
   background: transparent;
   color: var(--text-primary);
+  font-family: inherit;
   cursor: pointer;
   text-align: left;
   transition: background-color 0.14s ease;
+}
+
+.vmark-settings-card.is-collapsible.is-open > .vmark-settings-accordion-head {
+  border-radius: 7px 7px 0 0;
 }
 
 .vmark-settings-accordion-head:hover {
@@ -1835,8 +1847,10 @@ body,
   align-items: center;
   gap: 6px;
   min-width: 0;
+  flex: 1 1 auto;
   font-size: 12.5px;
   font-weight: 650;
+  line-height: 1.4;
   color: var(--text-primary);
 }
 
@@ -1868,9 +1882,14 @@ body,
 .vmark-settings-accordion-body {
   padding: 10px 12px 12px;
   border-top: 1px solid var(--border-secondary);
+  border-radius: 0 0 7px 7px;
   display: flex;
   flex-direction: column;
   gap: 9px;
+}
+
+.vmark-settings-accordion-body > * {
+  flex-shrink: 0;
 }
 
 .vmark-settings-tag {

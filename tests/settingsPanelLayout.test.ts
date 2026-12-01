@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import fs from 'node:fs';
+import path from 'node:path';
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -180,5 +182,31 @@ describe('SettingsPanel UI layout (pinned top bar + default-collapsed accordions
     });
     expect(skinsTrigger.getAttribute('aria-expanded')).toBe('false');
     expect(skinsSection.querySelector('.vmark-settings-accordion-body')).toBeNull();
+
+    // Expand all 6 sections simultaneously -> all 6 bodies render completely
+    act(() => {
+      for (const sec of sections) {
+        (sec.querySelector('.vmark-settings-accordion-head') as HTMLButtonElement).click();
+      }
+    });
+    for (const sec of sections) {
+      expect(sec.querySelector('.vmark-settings-accordion-body')).not.toBeNull();
+    }
+  });
+
+  it('prevents flexbox shrink crushing and overflow:hidden clipping in settings CSS', () => {
+    const cssPath = path.resolve(process.cwd(), 'src/ui/styles.css');
+    const css = fs.readFileSync(cssPath, 'utf8');
+
+    const bodyMatch = css.match(/\.vmark-settings-body\s*\{([^}]*)\}/);
+    expect(bodyMatch).not.toBeNull();
+    expect(bodyMatch![1]).toContain('display: block;');
+    expect(bodyMatch![1]).toContain('overflow-y: auto;');
+
+    const collapsibleMatch = css.match(/\.vmark-settings-card\.is-collapsible\s*\{([^}]*)\}/);
+    expect(collapsibleMatch).not.toBeNull();
+    expect(collapsibleMatch![1]).toContain('display: block;');
+    expect(collapsibleMatch![1]).toContain('overflow: visible;');
+    expect(collapsibleMatch![1]).not.toContain('overflow: hidden');
   });
 });
