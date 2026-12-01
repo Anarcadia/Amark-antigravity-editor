@@ -6,6 +6,7 @@ import { detectWindowsClient } from '../shared/displayPaths.js';
 import { AMARK_VERSION } from '../shared/version.js';
 import { createBootstrapBridge, type HostAppEventTarget } from './bootstrapBridge.js';
 import { AppRoot } from './App.js';
+import { CursorTooltipHost } from './components/CursorTooltipHost.js';
 import './styles.css';
 
 declare global {
@@ -70,6 +71,7 @@ async function bootstrap(): Promise<void> {
         initialSnapshot={bootState.latestToolSnapshot}
         initialHostFile={bootState.pendingHostFile?.file ?? null}
       />
+      <CursorTooltipHost />
     </React.StrictMode>
   );
 }

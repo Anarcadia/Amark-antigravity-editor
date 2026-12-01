@@ -4132,3 +4132,35 @@ html.dark .vmark-footnote-editor,
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* Global Zero-Delay Cursor-Following Explanation Tooltip (replaces flaky OS/Electron native title) */
+.vmark-cursor-tip {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 2147483647;
+  display: none;
+  pointer-events: none;
+  max-width: min(300px, calc(100vw - 16px));
+  padding: 6px 9px;
+  border-radius: 5px;
+  background-color: rgba(28, 29, 32, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: #f2f3f5;
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  font-weight: 400;
+  line-height: 1.48;
+  white-space: pre-wrap;
+  word-break: break-word;
+  contain: layout style paint;
+  will-change: transform;
+}
+
+[data-theme="dark"] .vmark-cursor-tip,
+.dark .vmark-cursor-tip {
+  background-color: rgba(38, 41, 46, 0.96);
+  border-color: rgba(255, 255, 255, 0.14);
+  color: #f2f3f5;
+}
+
