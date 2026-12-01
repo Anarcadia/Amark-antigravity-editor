@@ -8,6 +8,7 @@ import {
   buildLoopbackMediaUrl,
   type MediaPreviewRuntimeContext,
 } from './markdownImage.js';
+import { mountJsonCanvasCard } from '../components/JsonCanvasPreview.js';
 
 export interface PassthroughExtensionOptions {
   getMediaContext?: () => MediaPreviewRuntimeContext;
@@ -18,6 +19,7 @@ export interface PassthroughStorage {
 }
 
 const IMAGE_EXT_RE = /\.(?:png|jpe?g|gif|webp|svg|avif|bmp|ico)(?:[?#].*)?$/i;
+const CANVAS_EXT_RE = /\.canvas(?:[?#].*)?$/i;
 
 function extractStandaloneSvgDataUri(rawHtml: string): string | null {
   const trimmed = rawHtml.trim();
@@ -46,6 +48,7 @@ export function parseObsidianEmbed(raw: string): {
   widthPx: number | null;
   heightPx: number | null;
   isImage: boolean;
+  isCanvas: boolean;
 } {
   const inner = raw
     .replace(/^!\[\[/, '')
@@ -76,6 +79,7 @@ export function parseObsidianEmbed(raw: string): {
     widthPx,
     heightPx,
     isImage: IMAGE_EXT_RE.test(target),
+    isCanvas: CANVAS_EXT_RE.test(target),
   };
 }
 
@@ -84,7 +88,7 @@ function contextKey(ctx?: MediaPreviewRuntimeContext): string {
   const tok = (ctx.mediaToken || ctx.wsToken || '').slice(0, 8);
   return `${ctx.wsPort ?? 0}|${tok}|${ctx.sessionId ?? ''}|${ctx.docId ?? ''}|${
     ctx.filePath ?? ''
-  }`;
+  }|${ctx.locale ?? ''}`;
 }
 
 function attachMediaImageElement(
@@ -297,6 +301,14 @@ export const RawMarkdownBlock = Node.create<PassthroughExtensionOptions, Passthr
 
       return {
         dom,
+        stopEvent: (event) => {
+          const target = event.target as HTMLElement | null;
+          if (!target) return false;
+          if (target.closest('.vmark-canvas-toolbar') || target.closest('.vmark-canvas-viewport')) {
+            return true;
+          }
+          return false;
+        },
         update: (updated) => {
           if (updated.type !== currentNode.type) return false;
           currentNode = updated;
@@ -418,6 +430,18 @@ export const RawMarkdownInline = Node.create<PassthroughExtensionOptions, Passth
             cleanupImg = attachMediaImageElement(img, parsed.target, this.options.getMediaContext);
             return;
           }
+          if (parsed.isCanvas && parsed.target) {
+            dom.className = `vmark-raw-inline is-${kind} is-canvas-embed`;
+            cleanupImg = mountJsonCanvasCard(dom, {
+              target: parsed.target,
+              alt: parsed.alt,
+              rawEmbed: raw,
+              widthPx: parsed.widthPx,
+              heightPx: parsed.heightPx,
+              getMediaContext: this.options.getMediaContext,
+            });
+            return;
+          }
           dom.textContent = `📎 ${raw}`;
           return;
         }
@@ -441,6 +465,14 @@ export const RawMarkdownInline = Node.create<PassthroughExtensionOptions, Passth
 
       return {
         dom,
+        stopEvent: (event) => {
+          const target = event.target as HTMLElement | null;
+          if (!target) return false;
+          if (target.closest('.vmark-canvas-toolbar') || target.closest('.vmark-canvas-viewport')) {
+            return true;
+          }
+          return false;
+        },
         update: (updated) => {
           if (updated.type !== currentNode.type) return false;
           currentNode = updated;

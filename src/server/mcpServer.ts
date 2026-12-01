@@ -5,7 +5,7 @@ import { RootsListChangedNotificationSchema } from '@modelcontextprotocol/sdk/ty
 import { z } from 'zod';
 import type { DocumentStore } from './documentStore.js';
 import type { WsBridgeServer } from './wsBridge.js';
-import { resolvePreviewMedia } from './mediaResolver.js';
+import { resolvePreviewCanvas, resolvePreviewMedia } from './mediaResolver.js';
 import { readMermaidVendorGzipChunkAsync } from './vendorAssets.js';
 import type {
   BootConfig,
@@ -883,6 +883,46 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
           ok: true,
           mimeType: media.mimeType,
           base64: media.buffer.toString('base64'),
+        },
+      };
+    }
+  );
+
+  server.registerTool(
+    'amark_app_read_canvas',
+    {
+      title: 'App Read Embedded JSON Canvas Fallback',
+      description:
+        'Internal app-only fallback tool to load an authorized local Obsidian .canvas file for read-only whiteboard preview when loopback HTTP is unavailable.',
+      inputSchema: {
+        sessionId: z.string().optional(),
+        docId: z.string().optional(),
+        docPath: z.string().optional(),
+        src: z.string().max(4096),
+      },
+      _meta: APP_ONLY_META,
+    },
+    async (args, extra) => {
+      const sid = store.markSessionActive(extractSessionId(extra, args.sessionId));
+      const resolved = resolvePreviewCanvas(store, {
+        sessionId: sid,
+        docId: args.docId,
+        docPath: args.docPath,
+        src: args.src,
+      });
+      if (!resolved.ok) {
+        return {
+          content: [{ type: 'text', text: resolved.error }],
+          structuredContent: { ok: false, error: resolved.error, status: resolved.status },
+        };
+      }
+      return {
+        content: [{ type: 'text', text: `canvas:${resolved.displayPath}` }],
+        structuredContent: {
+          ok: true,
+          displayPath: resolved.displayPath,
+          rawJson: resolved.rawJson,
+          canvas: resolved.canvas,
         },
       };
     }

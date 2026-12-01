@@ -1700,6 +1700,11 @@ export const AppRoot: React.FC<AppRootProps> = ({
                   ? transportRef.current.readMediaFallback(params)
                   : Promise.resolve({ ok: false, error: 'Transport not ready' })
               }
+              onReadCanvasFallback={(params) =>
+                transportRef.current
+                  ? transportRef.current.readCanvasFallback(params)
+                  : Promise.resolve({ ok: false, error: 'Transport not ready' })
+              }
               onReadVendorChunkFallback={(asset, chunkIndex) =>
                 transportRef.current
                   ? transportRef.current.readVendorChunkFallback(asset, chunkIndex)

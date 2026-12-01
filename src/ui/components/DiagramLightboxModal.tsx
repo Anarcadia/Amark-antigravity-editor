@@ -2,10 +2,12 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, Copy, Maximize2, RotateCcw, X, ZoomIn, ZoomOut } from 'lucide-react';
 import { useI18n } from '../i18n.js';
+import { JsonCanvasSurface, type JsonCanvasLightboxData } from './JsonCanvasPreview.js';
 
 export interface DiagramLightboxPayload {
   title?: string;
-  svgHtml: string;
+  svgHtml?: string;
+  canvasData?: JsonCanvasLightboxData;
   rawSource?: string;
 }
 
@@ -86,7 +88,7 @@ export const DiagramLightboxModal: React.FC<DiagramLightboxModalProps> = ({
         // ignore focus restore failure
       }
     };
-  }, [payload?.svgHtml, Boolean(payload), syncCanvasTransform]);
+  }, [payload?.svgHtml, payload?.canvasData, Boolean(payload), syncCanvasTransform]);
 
   // Escape & keyboard +/- zoom inside lightbox
   useEffect(() => {
@@ -267,8 +269,12 @@ export const DiagramLightboxModal: React.FC<DiagramLightboxModalProps> = ({
             style={{
               transform: 'translate3d(0px, 0px, 0) scale(1)',
             }}
-            dangerouslySetInnerHTML={{ __html: payload.svgHtml }}
-          />
+            {...(payload.canvasData
+              ? {}
+              : { dangerouslySetInnerHTML: { __html: payload.svgHtml ?? '' } })}
+          >
+            {payload.canvasData ? <JsonCanvasSurface data={payload.canvasData} /> : null}
+          </div>
         </div>
       </div>
     </div>

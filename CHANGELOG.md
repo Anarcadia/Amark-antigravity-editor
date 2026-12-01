@@ -2,6 +2,12 @@
 
 All notable changes to **Amark** (`Amark-antigravity-editor`) are documented in this file.
 
+## [0.4.0-beta.2] - 2026-12-01
+
+### Public Beta — Embedded Obsidian JSON Canvas (`.canvas`) Read-Only Whiteboard Preview
+- **Zero-Dependency Obsidian JSON Canvas Spec 1.0 Renderer (`![[xxx.canvas]]`)**: Added native read-only preview for embedded `.canvas` whiteboards (`![[board.canvas]]`, `![[dir/board.canvas|Title]]`, `![[board.canvas|640x420]]`) supporting all 4 Spec 1.0 node types (`group` containers with floating labels & optional background images, `text` cards with XSS-safe Markdown-lite formatting, `file` nodes with embedded `/amark-media` image thumbnails & `#subpath` badges, and `link` bookmark cards), 4-side cubic Bézier SVG `edges` with auto-inferred anchors, exact tangent arrowheads (`fromEnd` / `toEnd`), and centered pill `label`s, plus all 6 official preset colors (`"1"~"6"`) and custom `#RRGGBB` colors synced to both light/dark skins (`zh-CN` / `en` / `ja`).
+- **Sandboxed Vault Shortest-Path Resolution, Dual-Channel Delivery & Zoom Lightbox**: Added strict `.canvas`-only local resolution (`resolvePreviewCanvas` with lexical + `realpathSync` validation, Obsidian Vault shortest-path BFS, macOS/Windows symlink-safe relative paths, and sibling image rewriting for `/amark-media`), authenticated loopback `GET /amark-canvas` (`ETag 304`) with `amark_app_read_canvas` MCP RPC fallback, responsive side-pane scaling (`ResizeObserver`), one-click Refresh / Copy JSON, and full-viewport `25%–400%` zoom & pan via `DiagramLightboxModal` while keeping `![[xxx.canvas]]` 100% byte-for-byte lossless on save (`18/18` test suites, `94/94` tests passing).
+
 ## [0.4.0-beta.1] - 2026-12-01
 
 ### Public Beta — Diagrams, Obsidian Callouts & Vault Media, Retractable Drawer & 500k+ Char Performance

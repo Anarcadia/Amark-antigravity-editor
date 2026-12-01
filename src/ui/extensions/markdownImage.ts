@@ -1,4 +1,7 @@
 import { Node, mergeAttributes } from '@tiptap/core';
+import type { NormalizedJsonCanvas } from '../../shared/jsonCanvas.js';
+import type { LocaleId } from '../../shared/protocol.js';
+import type { DiagramLightboxPayload } from '../components/DiagramLightboxModal.js';
 
 export interface MediaPreviewRuntimeContext {
   wsPort?: number;
@@ -7,11 +10,24 @@ export interface MediaPreviewRuntimeContext {
   sessionId?: string;
   docId?: string;
   filePath?: string | null;
+  locale?: LocaleId;
   fetchViaRpc?: (params: {
     docId?: string;
     docPath?: string | null;
     src: string;
   }) => Promise<{ ok: boolean; mimeType?: string; base64?: string; error?: string }>;
+  fetchCanvasViaRpc?: (params: {
+    docId?: string;
+    docPath?: string | null;
+    src: string;
+  }) => Promise<{
+    ok: boolean;
+    displayPath?: string;
+    rawJson?: string;
+    canvas?: NormalizedJsonCanvas;
+    error?: string;
+  }>;
+  onOpenDiagramLightbox?: (payload: DiagramLightboxPayload) => void;
 }
 
 export interface MarkdownImageOptions {
@@ -41,6 +57,30 @@ export function buildLoopbackMediaUrl(
   }
   qs.set('src', trimmed);
   return `http://127.0.0.1:${ctx.wsPort}/amark-media?${qs.toString()}`;
+}
+
+export function buildLoopbackCanvasUrl(
+  rawSrc: string,
+  ctx: MediaPreviewRuntimeContext,
+  cacheBust?: number
+): string | null {
+  const trimmed = String(rawSrc || '').trim();
+  if (!trimmed) return null;
+  const authTok = ctx.mediaToken || ctx.wsToken;
+  if (!ctx.wsPort || !authTok) return null;
+
+  const qs = new URLSearchParams();
+  qs.set('token', authTok);
+  if (ctx.sessionId) qs.set('sessionId', ctx.sessionId);
+  if (ctx.docId) qs.set('docId', ctx.docId);
+  if (ctx.filePath && !ctx.filePath.startsWith('antigravity-file://')) {
+    qs.set('docPath', ctx.filePath);
+  }
+  qs.set('src', trimmed);
+  if (cacheBust) {
+    qs.set('_cb', String(cacheBust));
+  }
+  return `http://127.0.0.1:${ctx.wsPort}/amark-canvas?${qs.toString()}`;
 }
 
 export function base64ToBlobUrl(base64: string, mimeType: string): string {

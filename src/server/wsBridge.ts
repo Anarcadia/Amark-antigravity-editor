@@ -3,7 +3,7 @@ import http from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { DocumentStore } from './documentStore.js';
 import type { WsClientMessage, WsServerMessage } from '../shared/protocol.js';
-import { resolvePreviewMedia } from './mediaResolver.js';
+import { resolvePreviewCanvas, resolvePreviewMedia } from './mediaResolver.js';
 import { loadMermaidVendorAssetAsync } from './vendorAssets.js';
 
 export class WsBridgeServer {
@@ -159,6 +159,63 @@ export class WsBridgeServer {
         res.end();
       } else {
         res.end(media.buffer);
+      }
+      return;
+    }
+
+    if (parsed.pathname === '/amark-canvas') {
+      const src = parsed.searchParams.get('src') ?? '';
+      const sessionId = parsed.searchParams.get('sessionId') ?? undefined;
+      const docId = parsed.searchParams.get('docId') ?? undefined;
+      const docPath = parsed.searchParams.get('docPath') ?? undefined;
+
+      const resolved = resolvePreviewCanvas(this.store, {
+        sessionId,
+        docId,
+        docPath,
+        src,
+      });
+
+      if (!resolved.ok) {
+        res.writeHead(resolved.status, {
+          ...commonCorsHeaders,
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+        });
+        res.end(JSON.stringify({ ok: false, error: resolved.error }));
+        return;
+      }
+
+      if (resolved.etag && req.headers['if-none-match'] === resolved.etag) {
+        res.writeHead(304, {
+          ...commonCorsHeaders,
+          ETag: resolved.etag,
+          'Cache-Control': 'private, max-age=30',
+        });
+        res.end();
+        return;
+      }
+
+      const payloadBuf = Buffer.from(
+        JSON.stringify({
+          ok: true,
+          displayPath: resolved.displayPath,
+          rawJson: resolved.rawJson,
+          canvas: resolved.canvas,
+        }),
+        'utf8'
+      );
+      res.writeHead(200, {
+        ...commonCorsHeaders,
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Length': payloadBuf.byteLength,
+        ETag: resolved.etag,
+        'Cache-Control': 'private, max-age=30',
+      });
+      if (req.method === 'HEAD') {
+        res.end();
+      } else {
+        res.end(payloadBuf);
       }
       return;
     }

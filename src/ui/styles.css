@@ -3124,9 +3124,486 @@ body,
   transition: none;
 }
 
-.vmark-diagram-lightbox-canvas svg {
+.vmark-diagram-lightbox-canvas svg:not(.vmark-canvas-edges-svg) {
   max-width: min(1020px, 84vw);
   max-height: 72vh;
   width: auto;
   height: auto;
+}
+
+/* 5. Embedded Obsidian JSON Canvas (.canvas) Read-Only Whiteboard Preview */
+.vmark-raw-inline.is-obsidian_embed.is-canvas-embed {
+  display: block;
+  width: 100%;
+  padding: 0;
+  margin: 0.75em 0;
+  border: none;
+  background: transparent;
+  font-family: var(--font-sans);
+  font-size: inherit;
+  color: var(--text-primary);
+  white-space: normal;
+}
+
+.vmark-canvas-card {
+  width: 100%;
+  border-radius: 8px;
+  border: 1px solid var(--border-primary);
+  background: var(--bg-secondary);
+  overflow: hidden;
+  user-select: none;
+}
+
+.ProseMirror-selectednode .vmark-canvas-card,
+.ProseMirror-selectednode.is-canvas-embed .vmark-canvas-card {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
+.vmark-canvas-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 9px;
+  border-bottom: 1px solid var(--border-secondary);
+  background: rgba(56, 107, 75, 0.05);
+  flex-wrap: wrap;
+}
+
+[data-theme="dark"] .vmark-canvas-toolbar {
+  background: rgba(115, 205, 148, 0.06);
+}
+
+.vmark-canvas-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.vmark-canvas-badge {
+  flex-shrink: 0;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  color: var(--accent-primary);
+  background: rgba(56, 107, 75, 0.12);
+  letter-spacing: 0.02em;
+}
+
+[data-theme="dark"] .vmark-canvas-badge {
+  color: #8ad6a2;
+  background: rgba(115, 205, 148, 0.16);
+}
+
+.vmark-canvas-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vmark-canvas-stats {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  color: var(--text-tertiary);
+}
+
+.vmark-canvas-stage {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  padding: 8px;
+  overflow: hidden;
+  background-color: var(--bg-primary);
+  background-image: radial-gradient(rgba(56, 107, 75, 0.16) 1px, transparent 1px);
+  background-size: 18px 18px;
+}
+
+[data-theme="dark"] .vmark-canvas-stage {
+  background-image: radial-gradient(rgba(148, 184, 162, 0.16) 1px, transparent 1px);
+}
+
+.vmark-canvas-error {
+  padding: 10px 12px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--accent-warning);
+  background: rgba(201, 138, 44, 0.09);
+  border-radius: 6px;
+  border: 1px solid rgba(201, 138, 44, 0.28);
+  font-family: var(--font-mono);
+  word-break: break-word;
+}
+
+.vmark-canvas-viewport {
+  position: relative;
+  overflow: hidden;
+  cursor: zoom-in;
+}
+
+.vmark-canvas-lightbox-surface {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.vmark-canvas-lightbox-frame {
+  position: relative;
+  overflow: visible;
+  border-radius: 10px;
+  background-color: var(--bg-primary);
+  background-image: radial-gradient(rgba(56, 107, 75, 0.15) 1px, transparent 1px);
+  background-size: 20px 20px;
+  border: 1px solid var(--border-secondary);
+}
+
+[data-theme="dark"] .vmark-canvas-lightbox-frame {
+  background-image: radial-gradient(rgba(148, 184, 162, 0.15) 1px, transparent 1px);
+}
+
+.vmark-canvas-scaler {
+  position: relative;
+  transform-origin: 0 0;
+}
+
+.vmark-canvas-world {
+  position: relative;
+  box-sizing: border-box;
+  font-family: var(--font-sans);
+  color: var(--text-primary);
+  --canvas-edge-default: rgba(88, 104, 94, 0.72);
+  --canvas-node-bg: var(--bg-primary);
+  --canvas-node-border: rgba(88, 104, 94, 0.36);
+}
+
+[data-theme="dark"] .vmark-canvas-world {
+  --canvas-edge-default: rgba(162, 182, 170, 0.72);
+  --canvas-node-bg: #1e2521;
+  --canvas-node-border: rgba(154, 178, 164, 0.34);
+}
+
+/* Official JSON Canvas 1.0 preset colors "1"~"6" (Light / Dark) */
+.vmark-canvas-world [data-canvas-color="1"] { --canvas-accent: #d64843; --canvas-accent-rgb: 214, 72, 67; }
+.vmark-canvas-world [data-canvas-color="2"] { --canvas-accent: #d97719; --canvas-accent-rgb: 217, 119, 25; }
+.vmark-canvas-world [data-canvas-color="3"] { --canvas-accent: #c99714; --canvas-accent-rgb: 201, 151, 20; }
+.vmark-canvas-world [data-canvas-color="4"] { --canvas-accent: #388e5a; --canvas-accent-rgb: 56, 142, 90; }
+.vmark-canvas-world [data-canvas-color="5"] { --canvas-accent: #0097a7; --canvas-accent-rgb: 0, 151, 167; }
+.vmark-canvas-world [data-canvas-color="6"] { --canvas-accent: #7c52d6; --canvas-accent-rgb: 124, 82, 214; }
+
+[data-theme="dark"] .vmark-canvas-world [data-canvas-color="1"] { --canvas-accent: #ef6c68; --canvas-accent-rgb: 239, 108, 104; }
+[data-theme="dark"] .vmark-canvas-world [data-canvas-color="2"] { --canvas-accent: #f2994a; --canvas-accent-rgb: 242, 153, 74; }
+[data-theme="dark"] .vmark-canvas-world [data-canvas-color="3"] { --canvas-accent: #e8bf4d; --canvas-accent-rgb: 232, 191, 77; }
+[data-theme="dark"] .vmark-canvas-world [data-canvas-color="4"] { --canvas-accent: #6bc98e; --canvas-accent-rgb: 107, 201, 142; }
+[data-theme="dark"] .vmark-canvas-world [data-canvas-color="5"] { --canvas-accent: #4dd0e1; --canvas-accent-rgb: 77, 208, 225; }
+[data-theme="dark"] .vmark-canvas-world [data-canvas-color="6"] { --canvas-accent: #a887f5; --canvas-accent-rgb: 168, 135, 245; }
+
+.vmark-canvas-layer-groups,
+.vmark-canvas-layer-nodes,
+.vmark-canvas-layer-edge-labels {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.vmark-canvas-edges-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.vmark-canvas-edge-path {
+  stroke: var(--canvas-accent, var(--canvas-edge-default));
+  stroke-width: 2.2;
+  stroke-linecap: round;
+}
+
+.vmark-canvas-edge-arrow {
+  fill: var(--canvas-accent, var(--canvas-edge-default));
+}
+
+.vmark-canvas-edge-label {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.35;
+  white-space: nowrap;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--canvas-accent, var(--text-secondary));
+  background: var(--canvas-node-bg);
+  border: 1px solid rgba(var(--canvas-accent-rgb, 110, 128, 118), 0.45);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
+}
+
+.vmark-canvas-node {
+  position: absolute;
+  box-sizing: border-box;
+  border-radius: 10px;
+  border: 1.5px solid var(--canvas-accent, var(--canvas-node-border));
+  background: var(--canvas-node-bg);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.07);
+}
+
+.vmark-canvas-node[data-canvas-color],
+.vmark-canvas-node[style*="--canvas-accent-rgb"] {
+  background: linear-gradient(
+      rgba(var(--canvas-accent-rgb), 0.07),
+      rgba(var(--canvas-accent-rgb), 0.07)
+    ),
+    var(--canvas-node-bg);
+}
+
+.vmark-canvas-node.is-group {
+  border-radius: 12px;
+  border: 1.5px solid rgba(var(--canvas-accent-rgb, 110, 128, 118), 0.48);
+  background: rgba(var(--canvas-accent-rgb, 110, 128, 118), 0.06);
+  box-shadow: none;
+  overflow: visible;
+}
+
+.vmark-canvas-group-label {
+  position: absolute;
+  left: 6px;
+  top: -28px;
+  padding: 2px 9px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+  color: var(--canvas-accent, var(--text-secondary));
+  background: rgba(var(--canvas-accent-rgb, 110, 128, 118), 0.13);
+  border: 1px solid rgba(var(--canvas-accent-rgb, 110, 128, 118), 0.3);
+}
+
+.vmark-canvas-group-bg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: 11px;
+  opacity: 0.24;
+  object-fit: cover;
+}
+
+.vmark-canvas-group-bg.is-ratio {
+  object-fit: contain;
+}
+
+.vmark-canvas-node.is-text {
+  padding: 12px 14px;
+  overflow: hidden;
+}
+
+.vmark-canvas-text-body {
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--text-primary);
+  word-break: break-word;
+  overflow: hidden;
+  height: 100%;
+}
+
+.vmark-canvas-md-h {
+  font-weight: 700;
+  line-height: 1.3;
+  margin-bottom: 4px;
+  color: var(--text-primary);
+}
+.vmark-canvas-md-h1 { font-size: 17px; }
+.vmark-canvas-md-h2 { font-size: 15.5px; }
+.vmark-canvas-md-h3 { font-size: 14.5px; }
+.vmark-canvas-md-h4 { font-size: 13.5px; }
+
+.vmark-canvas-md-p {
+  margin-bottom: 3px;
+}
+
+.vmark-canvas-md-gap {
+  height: 6px;
+}
+
+.vmark-canvas-md-hr {
+  border: none;
+  border-top: 1px solid var(--border-primary);
+  margin: 6px 0;
+}
+
+.vmark-canvas-md-li {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  margin-bottom: 2px;
+}
+
+.vmark-canvas-md-li.is-checked {
+  opacity: 0.72;
+  text-decoration: line-through;
+}
+
+.vmark-canvas-md-bullet,
+.vmark-canvas-md-check {
+  flex-shrink: 0;
+  color: var(--canvas-accent, var(--accent-primary));
+}
+
+.vmark-canvas-md-quote {
+  border-left: 3px solid var(--canvas-accent, var(--accent-primary));
+  padding-left: 8px;
+  color: var(--text-secondary);
+  margin: 3px 0;
+}
+
+.vmark-canvas-md-code {
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: rgba(120, 132, 124, 0.14);
+}
+
+.vmark-canvas-md-pre {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.4;
+  padding: 6px 8px;
+  margin: 4px 0;
+  border-radius: 6px;
+  background: rgba(120, 132, 124, 0.12);
+  overflow: hidden;
+  white-space: pre-wrap;
+}
+
+.vmark-canvas-md-link {
+  color: var(--accent-primary);
+  text-decoration: underline;
+  text-decoration-style: dotted;
+}
+
+.vmark-canvas-md-mark {
+  background: rgba(232, 191, 77, 0.34);
+  color: inherit;
+  padding: 0 2px;
+  border-radius: 2px;
+}
+
+.vmark-canvas-node.is-file {
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 5px;
+  overflow: hidden;
+}
+
+.vmark-canvas-node.is-file.is-file-image {
+  padding: 6px;
+  justify-content: space-between;
+}
+
+.vmark-canvas-file-img-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: 6px;
+}
+
+.vmark-canvas-file-img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.vmark-canvas-file-img.is-broken {
+  opacity: 0.4;
+}
+
+.vmark-canvas-file-caption {
+  font-size: 11px;
+  color: var(--text-tertiary);
+  text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding-top: 3px;
+}
+
+.vmark-canvas-file-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.vmark-canvas-file-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vmark-canvas-file-dir {
+  font-size: 11.5px;
+  color: var(--text-tertiary);
+  font-family: var(--font-mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vmark-canvas-file-subpath {
+  display: inline-block;
+  align-self: flex-start;
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  color: var(--canvas-accent, var(--accent-primary));
+  background: rgba(var(--canvas-accent-rgb, 56, 107, 75), 0.12);
+}
+
+.vmark-canvas-node.is-link {
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 5px;
+  overflow: hidden;
+}
+
+.vmark-canvas-link-head {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--canvas-accent, var(--accent-primary));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vmark-canvas-link-url {
+  font-size: 11.5px;
+  color: var(--text-tertiary);
+  font-family: var(--font-mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

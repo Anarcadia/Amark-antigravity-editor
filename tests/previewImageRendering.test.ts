@@ -445,6 +445,7 @@ describe('WYSIWYG Preview Local & External Image Rendering + Lossless Roundtrip'
       widthPx: null,
       heightPx: null,
       isImage: true,
+      isCanvas: false,
     });
     expect(parseObsidianEmbed('![[chart.png|640x480]]')).toEqual({
       target: 'chart.png',
@@ -452,6 +453,7 @@ describe('WYSIWYG Preview Local & External Image Rendering + Lossless Roundtrip'
       widthPx: 640,
       heightPx: 480,
       isImage: true,
+      isCanvas: false,
     });
     expect(parseObsidianEmbed('![[chart.png\\|320]]')).toEqual({
       target: 'chart.png',
@@ -459,6 +461,7 @@ describe('WYSIWYG Preview Local & External Image Rendering + Lossless Roundtrip'
       widthPx: 320,
       heightPx: null,
       isImage: true,
+      isCanvas: false,
     });
     expect(parseObsidianMarkdownAlt('架构示意图|360')).toEqual({
       displayAlt: '架构示意图',

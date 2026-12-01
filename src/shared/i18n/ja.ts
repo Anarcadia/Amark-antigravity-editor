@@ -418,5 +418,13 @@ export const JA_MESSAGES: AmarkMessages = {
     zoomOutTip: '縮小',
     zoomResetTip: '100% にリセット',
     closeBtn: '閉じる',
+    canvasBadge: 'Canvas ボード',
+    canvasLoadingHint: 'Obsidian Canvas ボードを読込中…',
+    canvasEmptyHint: '空のキャンバス（0 ノード）',
+    canvasErrorPrefix: 'ボード読込エラー：',
+    canvasRefreshBtn: '更新',
+    canvasStats: '{nodes} ノード · {edges} 接続',
+    canvasTruncatedHint: '（先頭 {shown} 件を表示）',
+    canvasLightboxTitle: 'Canvas ボードビューア（ホイールで拡大縮小・ドラッグで移動）',
   },
 };

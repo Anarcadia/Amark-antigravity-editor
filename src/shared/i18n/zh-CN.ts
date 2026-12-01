@@ -413,6 +413,14 @@ export const ZH_CN_MESSAGES = {
     zoomOutTip: '缩小',
     zoomResetTip: '重置为 100%',
     closeBtn: '关闭',
+    canvasBadge: 'Canvas 白板',
+    canvasLoadingHint: '正在加载 Obsidian Canvas 白板…',
+    canvasEmptyHint: '空白画布（0 个节点）',
+    canvasErrorPrefix: '白板加载失败：',
+    canvasRefreshBtn: '刷新',
+    canvasStats: '{nodes} 节点 · {edges} 连线',
+    canvasTruncatedHint: '（已截断展示前 {shown} 项）',
+    canvasLightboxTitle: 'Canvas 白板全览（支持滚轮缩放与拖拽平移）',
   },
 };
 

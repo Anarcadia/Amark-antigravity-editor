@@ -24,7 +24,7 @@
 Amark 采用纯 Node 直调入口（`mcp_config.json` `"command": "node"`），在 **macOS 与 Windows 版 Google Antigravity** 下均可自动复用宿主内置 Node 运行时。
 
 1. 从 [GitHub Releases](https://github.com/Anarcadia/Amark-antigravity-editor/releases) 或国内免代理高速镜像下载发行包：
-   - **最新公开测试版 `v0.4.0-beta.1`**（含离线 Mermaid 图表、13 种 Obsidian Callouts、Obsidian 图库尺寸渲染、可收折划词抽屉与 50 万字长篇零掉帧引擎）：[`Amark-antigravity-editor-v0.4.0-beta.1.zip`](https://img.chuanban.cc/plugins/amark/Amark-antigravity-editor-v0.4.0-beta.1.zip) / [`.tar.gz`](https://img.chuanban.cc/plugins/amark/Amark-antigravity-editor-v0.4.0-beta.1.tar.gz)
+   - **最新公开测试版 `v0.4.0-beta.2`**（含离线 Mermaid 图表、13 种 Obsidian Callouts、Obsidian JSON Canvas `.canvas` 嵌入白板预览、图库尺寸渲染、可收折划词抽屉与 50 万字长篇零掉帧引擎）：[`Amark-antigravity-editor-v0.4.0-beta.2.zip`](https://img.chuanban.cc/plugins/amark/Amark-antigravity-editor-v0.4.0-beta.2.zip) / [`.tar.gz`](https://img.chuanban.cc/plugins/amark/Amark-antigravity-editor-v0.4.0-beta.2.tar.gz)
    - **稳定版 `v0.3.0`**：[`Amark-antigravity-editor-v0.3.0.zip`](https://img.chuanban.cc/plugins/amark/Amark-antigravity-editor-v0.3.0.zip) / [`.tar.gz`](https://img.chuanban.cc/plugins/amark/Amark-antigravity-editor-v0.3.0.tar.gz)
 2. 解压至 Antigravity 插件目录，确保解压后路径为 `<plugins>/amark/plugin.json`：
    - **macOS / Linux**：

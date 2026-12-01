@@ -431,5 +431,13 @@ export const EN_MESSAGES: AmarkMessages = {
     zoomOutTip: 'Zoom out',
     zoomResetTip: 'Reset to 100%',
     closeBtn: 'Close',
+    canvasBadge: 'Canvas',
+    canvasLoadingHint: 'Loading Obsidian Canvas board…',
+    canvasEmptyHint: 'Empty canvas (0 nodes)',
+    canvasErrorPrefix: 'Canvas unavailable: ',
+    canvasRefreshBtn: 'Refresh',
+    canvasStats: '{nodes} nodes · {edges} edges',
+    canvasTruncatedHint: ' (showing first {shown})',
+    canvasLightboxTitle: 'Canvas Board Viewer (Scroll to zoom, drag to pan)',
   },
 };

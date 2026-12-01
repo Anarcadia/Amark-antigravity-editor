@@ -829,6 +829,50 @@ export class AdaptiveEditorTransport {
     }
   }
 
+  async readCanvasFallback(params: {
+    docId?: string;
+    docPath?: string | null;
+    src: string;
+  }): Promise<{
+    ok: boolean;
+    displayPath?: string;
+    rawJson?: string;
+    canvas?: import('../shared/jsonCanvas.js').NormalizedJsonCanvas;
+    error?: string;
+  }> {
+    if (this.destroyed) return { ok: false, error: 'Transport destroyed' };
+    try {
+      const fullArgs: Record<string, unknown> = {
+        ...(this.sessionId ? { sessionId: this.sessionId } : {}),
+        ...(params.docId ? { docId: params.docId } : {}),
+        ...(params.docPath ? { docPath: params.docPath } : {}),
+        src: params.src,
+      };
+      const result = await this.app.callServerTool({
+        name: 'amark_app_read_canvas',
+        arguments: fullArgs,
+      });
+      const sc = (result.structuredContent ?? {}) as {
+        ok?: boolean;
+        displayPath?: string;
+        rawJson?: string;
+        canvas?: import('../shared/jsonCanvas.js').NormalizedJsonCanvas;
+        error?: string;
+      };
+      if (sc.ok && sc.canvas) {
+        return {
+          ok: true,
+          displayPath: sc.displayPath,
+          rawJson: sc.rawJson,
+          canvas: sc.canvas,
+        };
+      }
+      return { ok: false, error: sc.error || 'Canvas read failed' };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
   async readVendorChunkFallback(
     asset: 'mermaid',
     chunkIndex: number

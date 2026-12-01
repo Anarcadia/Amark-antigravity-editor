@@ -71,6 +71,7 @@ interface WysiwygCanvasProps {
   onJumpHandled?: () => void;
   onActiveHeadingIndexChange?: (headingIndex: number) => void;
   onReadMediaFallback?: MediaPreviewRuntimeContext['fetchViaRpc'];
+  onReadCanvasFallback?: MediaPreviewRuntimeContext['fetchCanvasViaRpc'];
   onReadVendorChunkFallback?: MermaidVendorContext['fetchVendorChunk'];
   onBodyChange: (nextBodyMarkdown: string) => void;
   onSelectionChange: (selection: SelectionInfo) => void;
@@ -106,6 +107,7 @@ export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
   onJumpHandled,
   onActiveHeadingIndexChange,
   onReadMediaFallback,
+  onReadCanvasFallback,
   onReadVendorChunkFallback,
   onBodyChange,
   onSelectionChange,
@@ -136,6 +138,8 @@ export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
   fullMarkdownRef.current = fullMarkdown;
   const cjkSpacingRef = useRef(cjkVisualSpacing);
   cjkSpacingRef.current = cjkVisualSpacing;
+  const { locale } = useI18n();
+  const [lightboxPayload, setLightboxPayload] = useState<DiagramLightboxPayload | null>(null);
   const mediaContextRef = useRef<MediaPreviewRuntimeContext>({
     wsPort,
     mediaToken,
@@ -143,7 +147,10 @@ export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
     sessionId,
     docId,
     filePath,
+    locale,
     fetchViaRpc: onReadMediaFallback,
+    fetchCanvasViaRpc: onReadCanvasFallback,
+    onOpenDiagramLightbox: (payload) => setLightboxPayload(payload),
   });
   mediaContextRef.current = {
     wsPort,
@@ -152,11 +159,12 @@ export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
     sessionId,
     docId,
     filePath,
+    locale,
     fetchViaRpc: onReadMediaFallback,
+    fetchCanvasViaRpc: onReadCanvasFallback,
+    onOpenDiagramLightbox: (payload) => setLightboxPayload(payload),
   };
 
-  const { locale } = useI18n();
-  const [lightboxPayload, setLightboxPayload] = useState<DiagramLightboxPayload | null>(null);
   const codeBlockContextRef = useRef<MarkdownCodeBlockRuntimeContext>({
     wsPort,
     mediaToken,

@@ -13,8 +13,14 @@ import {
   normalizeCanonicalPath,
   pathComparisonKey,
 } from './fsPlatform.js';
+import {
+  isCanvasImageFilePath,
+  parseJsonCanvas,
+  type NormalizedJsonCanvas,
+} from '../shared/jsonCanvas.js';
 
 const MAX_MEDIA_BYTES = 25 * 1024 * 1024; // 25 MB ceiling
+const MAX_CANVAS_BYTES = 2 * 1024 * 1024; // 2 MB ceiling for .canvas JSON
 const REMOTE_FETCH_TIMEOUT_MS = 12_000;
 const MAX_CONCURRENT_REMOTE_FETCHES = 4;
 
@@ -961,5 +967,406 @@ export async function resolvePreviewMedia(
     ok: false,
     status: 404,
     error: `Image not found: ${path.basename(decodedLocal) || decodedLocal}`,
+  };
+}
+
+export type ResolvedCanvasResult =
+  | {
+      ok: true;
+      rawJson: string;
+      canvas: NormalizedJsonCanvas;
+      etag: string;
+      displayPath: string;
+      resolvedFrom: string;
+    }
+  | {
+      ok: false;
+      status: number;
+      error: string;
+    };
+
+function safeRelativePosixPath(baseDir: string, realTarget: string): string | null {
+  try {
+    let realBase = normalizeCanonicalPath(baseDir);
+    try {
+      if (fs.existsSync(baseDir)) {
+        realBase = normalizeCanonicalPath(fs.realpathSync(baseDir));
+      }
+    } catch {
+      // keep lexical canonical base
+    }
+    const rel = path.relative(realBase, realTarget).replace(/\\/g, '/');
+    if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+      return rel;
+    }
+  } catch {
+    // cross-drive or invalid path
+  }
+  return null;
+}
+
+function rewriteCanvasMediaRefForHost(
+  rawRef: string,
+  canvasDir: string,
+  docDir: string | null,
+  vaultRoot: string | null,
+  wsRoot: string | null,
+  allowedRoots: string[],
+  extraMediaDirs: string[]
+): string {
+  const trimmed = String(rawRef || '').trim();
+  if (!trimmed || /^(?:https?:|data:|blob:)/i.test(trimmed) || isDangerousUncOrDevicePath(trimmed)) {
+    return trimmed;
+  }
+  const slashNorm = process.platform === 'win32' ? trimmed : trimmed.replace(/\\/g, '/');
+  if (path.isAbsolute(slashNorm)) {
+    return trimmed;
+  }
+
+  // Only rewrite when the image actually sits relative to the `.canvas` file's own directory;
+  // otherwise keep the original shortest-path reference so `/amark-media` performs full Vault BFS.
+  const cand = normalizeCanonicalPath(path.resolve(canvasDir, slashNorm));
+  try {
+    if (!isAuthorizedImagePath(cand, allowedRoots, extraMediaDirs)) return trimmed;
+    if (!fs.existsSync(cand)) return trimmed;
+    const real = normalizeCanonicalPath(fs.realpathSync(cand));
+    if (!isAuthorizedImagePath(real, allowedRoots, extraMediaDirs) || !fs.statSync(real).isFile()) {
+      return trimmed;
+    }
+    const base =
+      (docDir && !isBroadHomeOrFsRoot(docDir) && isWithinRootPlatform(real, docDir) ? docDir : null) ??
+      (vaultRoot && isWithinRootPlatform(real, vaultRoot) ? vaultRoot : null) ??
+      (wsRoot && isWithinRootPlatform(real, wsRoot) ? wsRoot : null);
+    if (base) {
+      const rel = safeRelativePosixPath(base, real);
+      if (rel) return rel;
+    }
+  } catch {
+    // Keep original ref
+  }
+  return trimmed;
+}
+
+function tryLoadAuthorizedCanvasCandidate(
+  cand: string,
+  allowedRoots: string[],
+  extraDirs: string[],
+  docDir: string | null,
+  vaultRoot: string | null,
+  wsRoot: string | null
+): ResolvedCanvasResult | null {
+  if (isDangerousUncOrDevicePath(cand)) return null;
+
+  // Strict lexical `.canvas` & root authorization BEFORE any filesystem syscall
+  if (path.extname(cand).toLowerCase() !== '.canvas') {
+    return null;
+  }
+  if (!isAuthorizedImagePath(cand, allowedRoots, extraDirs)) {
+    return null;
+  }
+
+  try {
+    if (!fs.existsSync(cand)) return null;
+    const real = normalizeCanonicalPath(fs.realpathSync(cand));
+    if (isDangerousUncOrDevicePath(real)) return null;
+    if (path.extname(real).toLowerCase() !== '.canvas') return null;
+    if (!isAuthorizedImagePath(real, allowedRoots, extraDirs)) return null;
+
+    const stat = fs.statSync(real);
+    if (!stat.isFile()) return null;
+    if (stat.size > MAX_CANVAS_BYTES) {
+      return { ok: false, status: 413, error: 'Canvas file exceeds 2 MB limit' };
+    }
+
+    const etag = `W/"canvas-${stat.size.toString(16)}-${Math.trunc(stat.mtimeMs).toString(16)}"`;
+    const rawJson = fs.readFileSync(real, 'utf8');
+    const parsed = parseJsonCanvas(rawJson);
+    if (!parsed.ok) {
+      return { ok: false, status: 422, error: parsed.error };
+    }
+
+    const canvasDir = normalizeCanonicalPath(path.dirname(real));
+    const mediaExtraDirs = [...extraDirs];
+    for (const sub of MEDIA_SUBDIR_ORDER) {
+      mediaExtraDirs.push(path.join(canvasDir, sub));
+    }
+    for (const node of parsed.canvas.nodes) {
+      if (node.type === 'file' && isCanvasImageFilePath(node.file)) {
+        node.resolvedMediaSrc = rewriteCanvasMediaRefForHost(
+          node.file,
+          canvasDir,
+          docDir,
+          vaultRoot,
+          wsRoot,
+          allowedRoots,
+          mediaExtraDirs
+        );
+      } else if (node.type === 'group' && node.background && isCanvasImageFilePath(node.background)) {
+        node.resolvedBackgroundSrc = rewriteCanvasMediaRefForHost(
+          node.background,
+          canvasDir,
+          docDir,
+          vaultRoot,
+          wsRoot,
+          allowedRoots,
+          mediaExtraDirs
+        );
+      }
+    }
+
+    let displayPath = path.basename(real);
+    const displayBase =
+      (vaultRoot && isWithinRootPlatform(real, vaultRoot) ? vaultRoot : null) ??
+      (wsRoot && isWithinRootPlatform(real, wsRoot) ? wsRoot : null) ??
+      (docDir && !isBroadHomeOrFsRoot(docDir) && isWithinRootPlatform(real, docDir) ? docDir : null);
+    if (displayBase) {
+      const rel = safeRelativePosixPath(displayBase, real);
+      if (rel) {
+        displayPath = rel;
+      }
+    }
+
+    return {
+      ok: true,
+      rawJson,
+      canvas: parsed.canvas,
+      etag,
+      displayPath,
+      resolvedFrom: real,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function resolvePreviewCanvas(
+  store: DocumentStore,
+  params: {
+    sessionId?: string;
+    docId?: string;
+    docPath?: string;
+    src: string;
+  }
+): ResolvedCanvasResult {
+  const trimmed = String(params.src || '')
+    .trim()
+    .replace(/^<([\s\S]+)>$/, '$1')
+    .trim();
+  if (!trimmed) {
+    return { ok: false, status: 400, error: 'Empty canvas src' };
+  }
+
+  // Strictly local-only: never fetch remote URLs as JSON Canvas
+  if (/^(?:https?|data|blob):/i.test(trimmed)) {
+    return { ok: false, status: 404, error: 'Canvas not found' };
+  }
+
+  let rawLocal = trimmed;
+  if (/^file:\/\//i.test(rawLocal)) {
+    try {
+      const parsedFileUrl = new URL(rawLocal);
+      if (parsedFileUrl.hostname && parsedFileUrl.hostname.toLowerCase() !== 'localhost') {
+        return { ok: false, status: 404, error: 'Canvas not found' };
+      }
+      rawLocal = fileURLToPath(parsedFileUrl);
+    } catch {
+      return { ok: false, status: 404, error: 'Canvas not found' };
+    }
+  } else {
+    rawLocal = stripUrlQueryAndHash(rawLocal);
+  }
+
+  const decodedLocal = safeDecodeUri(rawLocal);
+  if (isDangerousUncOrDevicePath(rawLocal) || isDangerousUncOrDevicePath(decodedLocal)) {
+    return { ok: false, status: 404, error: 'Canvas not found' };
+  }
+
+  // Must lexically end with `.canvas`
+  if (path.extname(decodedLocal).toLowerCase() !== '.canvas') {
+    return { ok: false, status: 404, error: 'Canvas not found' };
+  }
+
+  const ctx = store.resolveAuthorizedMediaContext({
+    sessionId: params.sessionId,
+    docId: params.docId,
+    docPath: params.docPath,
+  });
+
+  const docDir = ctx.docFilePath ? normalizeCanonicalPath(path.dirname(ctx.docFilePath)) : null;
+  const wsRoot = ctx.workspaceRoot ? normalizeCanonicalPath(ctx.workspaceRoot) : null;
+  const artRoot = ctx.artifactDir ? normalizeCanonicalPath(ctx.artifactDir) : null;
+  const { vaultRoot, configuredAttachmentDir } = detectObsidianVaultContext(docDir, wsRoot);
+
+  const allowedRoots: string[] = [];
+  const extraDirs: string[] = [];
+
+  if (docDir) {
+    if (isBroadHomeOrFsRoot(docDir)) {
+      for (const sub of MEDIA_SUBDIR_ORDER) {
+        extraDirs.push(path.join(docDir, sub));
+      }
+    } else {
+      allowedRoots.push(docDir);
+    }
+  }
+  if (vaultRoot && !isBroadHomeOrFsRoot(vaultRoot)) {
+    allowedRoots.push(vaultRoot);
+  }
+  if (configuredAttachmentDir && !isBroadHomeOrFsRoot(configuredAttachmentDir)) {
+    extraDirs.push(configuredAttachmentDir);
+  }
+  if (wsRoot && !isBroadHomeOrFsRoot(wsRoot)) {
+    allowedRoots.push(wsRoot);
+  }
+  if (artRoot && !isBroadHomeOrFsRoot(artRoot)) {
+    allowedRoots.push(artRoot);
+  }
+
+  const rawVariants = [rawLocal, decodedLocal, decodedLocal.normalize('NFC')];
+  const variants: string[] = [];
+  for (const rv of rawVariants) {
+    if (rv && !variants.includes(rv)) {
+      variants.push(rv);
+    }
+  }
+
+  const candidatePaths: string[] = [];
+  const seenCandSet = new Set<string>();
+  const pushCandidate = (cand: string) => {
+    const norm = path.normalize(cand);
+    if (!seenCandSet.has(norm)) {
+      seenCandSet.add(norm);
+      candidatePaths.push(norm);
+    }
+  };
+
+  const canvasSubdirs = ['canvas', 'canvases', 'boards', ...MEDIA_SUBDIR_ORDER];
+  const pushCanvasSubdirCandidates = (baseDir: string, fileName: string) => {
+    for (const sub of canvasSubdirs) {
+      pushCandidate(path.join(baseDir, sub, fileName));
+    }
+  };
+
+  const bareCanvasFileNames: string[] = [];
+
+  for (const v of variants) {
+    if (isDangerousUncOrDevicePath(v)) continue;
+    const normalizedSlash = process.platform === 'win32' ? v : v.replace(/\\/g, '/');
+
+    if (path.isAbsolute(normalizedSlash)) {
+      pushCandidate(normalizedSlash);
+      if (/^\/[^/]/.test(v) && !v.startsWith('//')) {
+        const vaultRel = normalizedSlash.replace(/^[/\\]+/, '');
+        if (vaultRel && !vaultRel.startsWith('..')) {
+          if (vaultRoot) pushCandidate(path.resolve(vaultRoot, vaultRel));
+          if (wsRoot) pushCandidate(path.resolve(wsRoot, vaultRel));
+        }
+      }
+      continue;
+    }
+
+    const isBareFileName =
+      !normalizedSlash.includes('/') &&
+      !normalizedSlash.includes('\\') &&
+      normalizedSlash !== '.' &&
+      normalizedSlash !== '..';
+
+    if (
+      isBareFileName &&
+      path.extname(normalizedSlash).toLowerCase() === '.canvas' &&
+      !bareCanvasFileNames.includes(normalizedSlash)
+    ) {
+      bareCanvasFileNames.push(normalizedSlash);
+    }
+
+    if (docDir) {
+      pushCandidate(path.resolve(docDir, normalizedSlash));
+      if (isBareFileName) {
+        pushCanvasSubdirCandidates(docDir, normalizedSlash);
+      }
+
+      const boundingRoot =
+        (vaultRoot && isWithinRootPlatform(docDir, vaultRoot) ? vaultRoot : null) ??
+        (wsRoot && isWithinRootPlatform(docDir, wsRoot) ? wsRoot : null);
+
+      if (boundingRoot) {
+        let anc = path.dirname(docDir);
+        for (let depth = 0; depth < 12; depth += 1) {
+          if (!anc || anc === docDir || isBroadHomeOrFsRoot(anc)) break;
+          if (!isWithinRootPlatform(anc, boundingRoot)) break;
+          pushCandidate(path.resolve(anc, normalizedSlash));
+          if (isBareFileName) {
+            pushCanvasSubdirCandidates(anc, normalizedSlash);
+          }
+          if (isSameFsPath(anc, boundingRoot)) break;
+          const nextAnc = path.dirname(anc);
+          if (!nextAnc || nextAnc === anc) break;
+          anc = nextAnc;
+        }
+      }
+    }
+
+    if (configuredAttachmentDir) {
+      pushCandidate(path.resolve(configuredAttachmentDir, normalizedSlash));
+    }
+    if (vaultRoot) {
+      pushCandidate(path.resolve(vaultRoot, normalizedSlash));
+      if (isBareFileName) {
+        pushCanvasSubdirCandidates(vaultRoot, normalizedSlash);
+      }
+    }
+    if (wsRoot) {
+      pushCandidate(path.resolve(wsRoot, normalizedSlash));
+      if (isBareFileName) {
+        pushCanvasSubdirCandidates(wsRoot, normalizedSlash);
+      }
+    }
+    if (artRoot) {
+      pushCandidate(path.resolve(artRoot, normalizedSlash));
+    }
+  }
+
+  for (const cand of candidatePaths) {
+    const loaded = tryLoadAuthorizedCanvasCandidate(
+      cand,
+      allowedRoots,
+      extraDirs,
+      docDir,
+      vaultRoot,
+      wsRoot
+    );
+    if (loaded) return loaded;
+  }
+
+  // Bounded Vault/Workspace BFS fallback for Obsidian shortest-path `![[architecture.canvas]]`
+  if (bareCanvasFileNames.length > 0) {
+    const searchRoots: string[] = [];
+    for (const r of [docDir, configuredAttachmentDir, vaultRoot, wsRoot]) {
+      if (r && !isBroadHomeOrFsRoot(r) && !searchRoots.some((x) => isSameFsPath(x, r))) {
+        searchRoots.push(r);
+      }
+    }
+    for (const root of searchRoots) {
+      for (const bareName of bareCanvasFileNames) {
+        const matched = findBareImageInRoot(root, bareName);
+        if (matched) {
+          const loaded = tryLoadAuthorizedCanvasCandidate(
+            matched,
+            allowedRoots,
+            extraDirs,
+            docDir,
+            vaultRoot,
+            wsRoot
+          );
+          if (loaded) return loaded;
+        }
+      }
+    }
+  }
+
+  return {
+    ok: false,
+    status: 404,
+    error: `Canvas not found: ${path.basename(decodedLocal) || decodedLocal}`,
   };
 }
