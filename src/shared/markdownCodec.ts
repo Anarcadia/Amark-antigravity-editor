@@ -8,6 +8,7 @@ import { joinFrontmatter, splitFrontmatter } from './frontmatter.js';
 import {
   decodeUtf8Base64,
   encodeMarkdownPassthroughTokens,
+  encodeUtf8Base64,
 } from './markdownPassthrough.js';
 
 interface MdastNode {
@@ -341,9 +342,56 @@ function remarkPreserveParagraphLineBreaks() {
   };
 }
 
+/**
+ * Defense-in-depth safeguard: if any `footnoteDefinition` or `footnoteReference` somehow reaches
+ * `remark-gfm` unencoded, convert it into a lossless raw passthrough capsule BEFORE `remarkRehype`
+ * runs — preventing `mdast-util-to-hast` from silently discarding unreferenced footnote definitions.
+ */
+function remarkRescueUnencodedFootnotes() {
+  return (tree: MdastNode, file: { value?: unknown }) => {
+    const src = typeof file?.value === 'string' ? file.value : '';
+    if (!src) return;
+    const walk = (parent: MdastNode, insideContainer = false) => {
+      if (!parent.children) return;
+      for (let i = 0; i < parent.children.length; i += 1) {
+        const child = parent.children[i];
+        const sOff = child.position?.start?.offset;
+        const eOff = child.position?.end?.offset;
+        if (
+          (child.type === 'footnoteDefinition' || child.type === 'footnoteReference') &&
+          typeof sOff === 'number' &&
+          typeof eOff === 'number' &&
+          eOff > sOff
+        ) {
+          const rawSlice = src.slice(sOff, eOff).replace(/\n+$/, '');
+          const b64 = encodeUtf8Base64(rawSlice);
+          const emitInline = child.type === 'footnoteReference' || insideContainer;
+          parent.children[i] = emitInline
+            ? {
+                type: 'html',
+                value: `<span data-amark-raw-inline="${b64}" data-amark-raw-kind="${
+                  child.type === 'footnoteDefinition' ? 'footnote_def' : 'footnote_ref'
+                }">✦</span>`,
+              }
+            : {
+                type: 'html',
+                value: `<div data-amark-raw-block="${b64}" data-amark-raw-kind="footnote_def">✦</div>`,
+              };
+          continue;
+        }
+        const nextContainer =
+          insideContainer || child.type === 'blockquote' || child.type === 'list';
+        walk(child, nextContainer);
+      }
+    };
+    walk(tree, false);
+  };
+}
+
 const mdToHtmlProcessor = unified()
   .use(remarkParse)
   .use(remarkGfm)
+  .use(remarkRescueUnencodedFootnotes)
   .use(remarkPreserveParagraphLineBreaks)
   .use(remarkRehype, { allowDangerousHtml: true })
   .use(rehypeStringify, { allowDangerousHtml: true });

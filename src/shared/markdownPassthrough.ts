@@ -11,6 +11,7 @@ export type RawPassthroughKind =
   | 'math_inline'
   | 'footnote_def'
   | 'footnote_ref'
+  | 'footnote_inline'
   | 'ref_def'
   | 'ref_link'
   | 'obsidian_embed'
@@ -214,29 +215,103 @@ function scanBalancedHtmlBlocks(
   return results;
 }
 
+/**
+ * Scan Obsidian / Pandoc inline footnotes `^[note content]` with balanced nested `[...]`
+ * and inline backtick code spans, without crossing blank-line paragraph boundaries.
+ */
+function scanObsidianInlineFootnotes(
+  text: string,
+  isHardExcluded: (start: number, end: number) => boolean
+): OffsetRange[] {
+  const results: OffsetRange[] = [];
+  const len = text.length;
+
+  for (let i = 0; i < len - 2; i += 1) {
+    if (text[i] !== '^' || text[i + 1] !== '[') continue;
+
+    // Ignore escaped `\^[` or malformed `[^[`
+    let backslashes = 0;
+    for (let k = i - 1; k >= 0 && text[k] === '\\'; k -= 1) {
+      backslashes += 1;
+    }
+    if (backslashes % 2 === 1) continue;
+    if (i > 0 && text[i - 1] === '[') continue;
+    if (isHardExcluded(i, i + 2)) continue;
+
+    let depth = 1;
+    let j = i + 2;
+    let matchedEnd = -1;
+
+    while (j < len) {
+      const ch = text[j];
+      if (ch === '\n' && text[j + 1] === '\n') {
+        break;
+      }
+      if (ch === '\\') {
+        j += 2;
+        continue;
+      }
+      if (ch === '`') {
+        let tickCount = 1;
+        while (j + tickCount < len && text[j + tickCount] === '`') {
+          tickCount += 1;
+        }
+        const closingTicks = '`'.repeat(tickCount);
+        const closeIdx = text.indexOf(closingTicks, j + tickCount);
+        const blankIdx = text.indexOf('\n\n', j + tickCount);
+        if (closeIdx !== -1 && (blankIdx === -1 || closeIdx < blankIdx)) {
+          j = closeIdx + tickCount;
+          continue;
+        }
+        j += tickCount;
+        continue;
+      }
+      if (ch === '[') {
+        depth += 1;
+      } else if (ch === ']') {
+        depth -= 1;
+        if (depth === 0) {
+          matchedEnd = j + 1;
+          break;
+        }
+      }
+      j += 1;
+    }
+
+    if (matchedEnd !== -1 && matchedEnd > i + 3) {
+      results.push({ start: i, end: matchedEnd });
+      i = matchedEnd - 1;
+    }
+  }
+
+  return results;
+}
+
 export function encodeMarkdownPassthroughTokens(lfBody: string): string {
   if (!lfBody) return lfBody;
 
   // 1. Build exact AST-informed exclusion & structural maps (`P0-1`, `P0-2`, `P0-4`, `P1-6`, `P1-7`)
+  // Separate hard code/link-destination exclusions from bare autolinks, and extract GFM footnotes directly
+  // from AST so links/URLs/code/images inside `[^id]: ...` NEVER block footnote protection!
+  const codeAndFenceRanges: OffsetRange[] = [];
   const excludedCodeAndUrlRanges: OffsetRange[] = [];
+  const hardInlineExcludedRanges: OffsetRange[] = [];
   const phrasingSpanRanges: OffsetRange[] = [];
   const topLevelContainers: Array<OffsetRange & { type: string }> = [];
   const commonMarkDefinitions: OffsetRange[] = [];
+  const gfmFootnoteDefinitions: OffsetRange[] = [];
+  const gfmFootnoteReferences: OffsetRange[] = [];
 
   for (const fc of findFencedCodeRegions(lfBody)) {
+    codeAndFenceRanges.push({ start: fc.start, end: fc.end });
     excludedCodeAndUrlRanges.push({ start: fc.start, end: fc.end });
-  }
-  const inFence = createRegionLookup(
-    excludedCodeAndUrlRanges.map((r) => ({ ...r, type: 'fenced_code' as ProtectedRegion['type'] }))
-  );
-  for (const ic of scanInlineCode(lfBody)) {
-    if (!inFence(ic.start)) {
-      excludedCodeAndUrlRanges.push({ start: ic.start, end: ic.end });
-    }
+    hardInlineExcludedRanges.push({ start: fc.start, end: fc.end });
   }
 
+  let astParsedOk = false;
   try {
     const ast = astScanner.parse(lfBody) as AstNode;
+    astParsedOk = true;
     const walkAst = (node: AstNode, isTopLevel = false) => {
       const sOff = node.position?.start?.offset;
       const eOff = node.position?.end?.offset;
@@ -244,9 +319,27 @@ export function encodeMarkdownPassthroughTokens(lfBody: string): string {
         if (isTopLevel && (node.type === 'blockquote' || node.type === 'list')) {
           topLevelContainers.push({ start: sOff, end: eOff, type: node.type });
         }
+        // Authoritative GFM footnote definitions & references: capture full span and DO NOT recurse into children
+        // (recursing would add child links/URLs/inlineCode/images into `excludedCodeAndUrlRanges`, causing
+        // `remarkRehype` to silently discard the unreferenced `footnoteDefinition` at document end!)
+        if (node.type === 'footnoteDefinition') {
+          gfmFootnoteDefinitions.push({ start: sOff, end: eOff });
+          return;
+        }
+        if (node.type === 'footnoteReference') {
+          gfmFootnoteReferences.push({ start: sOff, end: eOff });
+          return;
+        }
         // Indented 4-space code blocks (`P0-2`), fenced code, inlineCode, and full `image` syntax (`![$x$](a.png)`, `P0-4`)
-        if (node.type === 'code' || node.type === 'inlineCode' || node.type === 'image') {
+        if (node.type === 'code') {
+          codeAndFenceRanges.push({ start: sOff, end: eOff });
           excludedCodeAndUrlRanges.push({ start: sOff, end: eOff });
+          hardInlineExcludedRanges.push({ start: sOff, end: eOff });
+          return;
+        }
+        if (node.type === 'inlineCode' || node.type === 'image') {
+          excludedCodeAndUrlRanges.push({ start: sOff, end: eOff });
+          hardInlineExcludedRanges.push({ start: sOff, end: eOff });
           return;
         }
         // Genuine CommonMark link reference definitions `[ref]: https://...` (`P1-6`)
@@ -266,10 +359,14 @@ export function encodeMarkdownPassthroughTokens(lfBody: string): string {
             if (closeBracketIdx !== -1 && closeBracketIdx < eOff) {
               // Exclude `](url "title")` including `](` so `]` is never split from `(`!
               excludedCodeAndUrlRanges.push({ start: closeBracketIdx, end: eOff });
+              hardInlineExcludedRanges.push({ start: closeBracketIdx, end: eOff });
             }
           } else {
             // Autolink `<https://...>` or bare URL `https://a.com/[^1]` -> exclude entire autolink!
             excludedCodeAndUrlRanges.push({ start: sOff, end: eOff });
+            if (rawLink.startsWith('<')) {
+              hardInlineExcludedRanges.push({ start: sOff, end: eOff });
+            }
           }
         } else if (
           node.type === 'strong' ||
@@ -290,11 +387,31 @@ export function encodeMarkdownPassthroughTokens(lfBody: string): string {
     // Fallback to fence/inline-code exclusions if AST parse fails
   }
 
+  // Also scan raw backtick inline code outside fences & outside AST footnoteDefinitions
+  gfmFootnoteDefinitions.sort((a, b) => a.start - b.start);
+  const inFence = createRegionLookup(
+    codeAndFenceRanges.map((r) => ({ ...r, type: 'fenced_code' as ProtectedRegion['type'] }))
+  );
+  for (const ic of scanInlineCode(lfBody)) {
+    if (!inFence(ic.start) && !overlapsRangeList(gfmFootnoteDefinitions, ic.start, ic.end)) {
+      excludedCodeAndUrlRanges.push({ start: ic.start, end: ic.end });
+      hardInlineExcludedRanges.push({ start: ic.start, end: ic.end });
+    }
+  }
+  void astParsedOk;
+
+  codeAndFenceRanges.sort((a, b) => a.start - b.start);
   excludedCodeAndUrlRanges.sort((a, b) => a.start - b.start);
+  hardInlineExcludedRanges.sort((a, b) => a.start - b.start);
   topLevelContainers.sort((a, b) => a.start - b.start);
 
   const isExcluded = (start: number, end: number): boolean =>
     overlapsRangeList(excludedCodeAndUrlRanges, start, end);
+  const isHardInlineExcluded = (start: number, end: number): boolean =>
+    overlapsRangeList(hardInlineExcludedRanges, start, end);
+  const isFootnoteStartExcluded = (start: number): boolean =>
+    overlapsRangeList(codeAndFenceRanges, start, start + 1) ||
+    overlapsRangeList(hardInlineExcludedRanges, start, start + 1);
 
   const findEnclosingContainer = (start: number, end: number): OffsetRange | null => {
     for (const c of topLevelContainers) {
@@ -316,10 +433,12 @@ export function encodeMarkdownPassthroughTokens(lfBody: string): string {
    * - If a multi-line block candidate sits inside a `blockquote` or `list` (e.g. `> $$\n> a+b\n> $$`),
    *   promote protection to the enclosing top-level `blockquote`/`list` so neither container nor formula is ever torn apart!
    */
-  const tryAddSpan = (start: number, end: number, wantBlock: boolean, kind: RawPassthroughKind) => {
-    if (start >= end) return;
-    if (isExcluded(start, end)) return;
-
+  const registerBlockOrContainerSpan = (
+    start: number,
+    end: number,
+    wantBlock: boolean,
+    kind: RawPassthroughKind
+  ) => {
     if (wantBlock) {
       const container = findEnclosingContainer(start, end);
       if (container) {
@@ -357,6 +476,65 @@ export function encodeMarkdownPassthroughTokens(lfBody: string): string {
     if (overlapsAny(spans, start, end)) return;
     spans.push({ start, end, isBlock: wantBlock, kind });
   };
+
+  const tryAddSpan = (start: number, end: number, wantBlock: boolean, kind: RawPassthroughKind) => {
+    if (start >= end) return;
+    if (isExcluded(start, end)) return;
+    registerBlockOrContainerSpan(start, end, wantBlock, kind);
+  };
+
+  const tryAddFootnoteDefSpan = (start: number, end: number) => {
+    let realEnd = end;
+    while (realEnd > start && lfBody[realEnd - 1] === '\n') {
+      realEnd -= 1;
+    }
+    if (start >= realEnd) return;
+    if (isFootnoteStartExcluded(start)) return;
+    registerBlockOrContainerSpan(start, realEnd, true, 'footnote_def');
+  };
+
+  // 1.5. Authoritative Footnote definitions `[^id]: ...` MUST register FIRST before comments/math/HTML/links
+  // so internal `<!-- -->`, `$$...$$`, `<div>`, `[link](url)`, `` `code` ``, or `![img]()` inside a footnote
+  // NEVER fragment or disqualify the enclosing footnote definition!
+  if (gfmFootnoteDefinitions.length > 0) {
+    const trimmedDefs = gfmFootnoteDefinitions
+      .map((d) => {
+        let e = d.end;
+        while (e > d.start && lfBody[e - 1] === '\n') e -= 1;
+        return { start: d.start, end: e };
+      })
+      .filter((d) => d.end > d.start);
+
+    if (trimmedDefs.length > 0) {
+      let grpStart = trimmedDefs[0].start;
+      let grpEnd = trimmedDefs[0].end;
+      for (let i = 1; i < trimmedDefs.length; i += 1) {
+        const cur = trimmedDefs[i];
+        const canCoalesceAdjacentTopLevel =
+          !findEnclosingContainer(grpStart, grpEnd) &&
+          !findEnclosingContainer(cur.start, cur.end) &&
+          lfBody.slice(grpEnd, cur.start) === '\n';
+        if (canCoalesceAdjacentTopLevel) {
+          grpEnd = cur.end;
+        } else {
+          tryAddFootnoteDefSpan(grpStart, grpEnd);
+          grpStart = cur.start;
+          grpEnd = cur.end;
+        }
+      }
+      tryAddFootnoteDefSpan(grpStart, grpEnd);
+    }
+  }
+
+  // Fallback regex for non-GFM Obsidian footnote definitions (e.g. spaced labels `[^note 1]: ...` or AST fallback),
+  // supporting single `\t` or 2+ space continuation lines AND blank-line-separated 4-space/`\t` paragraphs.
+  const fnDefFallbackRe =
+    /^[ \t]{0,3}\[\^[^\]\r\n]+\]:[ \t]*[^\n]*(?:(?:\n(?:(?:[ \t]{2,}|\t)[^\n]*|[ \t]{0,3}\[\^[^\]\r\n]+\]:[ \t]*[^\n]*))|(?:\n[ \t]*\n(?:[ \t]{4,}|\t)[^\n]*))*/gm;
+  for (const m of lfBody.matchAll(fnDefFallbackRe)) {
+    if (m.index === undefined) continue;
+    const rawTrimmedEnd = m[0].replace(/\n+$/, '');
+    tryAddFootnoteDefSpan(m.index, m.index + rawTrimmedEnd.length);
+  }
 
   // 2. HTML comments `<!-- ... -->`
   for (const m of lfBody.matchAll(/<!--[\s\S]*?-->/g)) {
@@ -407,15 +585,6 @@ export function encodeMarkdownPassthroughTokens(lfBody: string): string {
     tryAddSpan(start, end, isStandalone, isStandalone ? 'math_block' : 'math_inline');
   }
 
-  // 5. Footnote definitions `[^id]: ...` (coalesce consecutive adjacent definitions to avoid blank-line inflation, `P1-6`)
-  const fnDefRe =
-    /^[ \t]{0,3}\[\^[^\]\s]+\]:[ \t]*[^\n]*(?:\n(?:[ \t]{2,}[^\n]*|[ \t]{0,3}\[\^[^\]\s]+\]:[ \t]*[^\n]*))*/gm;
-  for (const m of lfBody.matchAll(fnDefRe)) {
-    if (m.index === undefined) continue;
-    const rawTrimmedEnd = m[0].replace(/\n+$/, '');
-    tryAddSpan(m.index, m.index + rawTrimmedEnd.length, true, 'footnote_def');
-  }
-
   // 6. Genuine CommonMark link reference definitions from AST (`P1-6`: coalesce consecutive single-newline definitions)
   if (commonMarkDefinitions.length > 0) {
     commonMarkDefinitions.sort((a, b) => a.start - b.start);
@@ -447,7 +616,14 @@ export function encodeMarkdownPassthroughTokens(lfBody: string): string {
     tryAddSpan(m.index, m.index + m[0].length, false, 'obsidian_embed');
   }
 
-  // 9. Inline footnote references `[^id]` (not followed by `:`)
+  // 9. Inline footnote references `[^id]` (AST authoritative + fallback for orphan/spaced footnote refs)
+  for (const ref of gfmFootnoteReferences) {
+    tryAddSpan(ref.start, ref.end, false, 'footnote_ref');
+  }
+  for (const m of lfBody.matchAll(/\[\^[^\]\s][^\]\r\n]*\](?![:(])/g)) {
+    if (m.index === undefined) continue;
+    tryAddSpan(m.index, m.index + m[0].length, false, 'footnote_ref');
+  }
   for (const m of lfBody.matchAll(/\[\^[^\]\s]+\](?!:)/g)) {
     if (m.index === undefined) continue;
     tryAddSpan(m.index, m.index + m[0].length, false, 'footnote_ref');
@@ -479,6 +655,18 @@ export function encodeMarkdownPassthroughTokens(lfBody: string): string {
     const lineText = lfBody.slice(lineStart, nextNl === -1 ? lfBody.length : nextNl);
     if (/^\s*\|/.test(lineText) && /(?<!\\)\|/.test(content)) continue;
     tryAddSpan(start, end, false, 'math_inline');
+  }
+
+  // 11.5. Obsidian / Pandoc inline footnotes `^[...]` (registered AFTER `$...$` & `$$...$$` so `$x^[2]$` stays math!)
+  for (const fnInline of scanObsidianInlineFootnotes(lfBody, isHardInlineExcluded)) {
+    if (!overlapsAny(spans, fnInline.start, fnInline.end)) {
+      spans.push({
+        start: fnInline.start,
+        end: fnInline.end,
+        isBlock: false,
+        kind: 'footnote_inline',
+      });
+    }
   }
 
   // 12. Paired inline non-TipTap HTML elements

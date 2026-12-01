@@ -55,8 +55,10 @@ function sanitizeProseForCounting(markdownBody: string): string {
       .replace(/<!--[\s\S]*?-->/g, ' ')
       // Replace `![alt](url)` and `[label](url)` with `alt` / `label` (disjoint branches -> O(N) guaranteed)
       .replace(/!?\[([^\][\n]{0,500})\]\((?:[^()\s]|\([^()\s]{0,500}\))*\)/g, '$1')
-      // Strip reference link definitions `[id]: https://...`
-      .replace(/^[ \t]{0,3}\[[^\][\n]{1,200}\]:[ \t]*\S+[^\n]*$/gm, ' ')
+      // Strip reference link definitions `[id]: https://...` (but keep `[^id]: footnote prose`!)
+      .replace(/^[ \t]{0,3}\[(?!\^)[^\][\n]{1,200}\]:[ \t]*\S+[^\n]*$/gm, ' ')
+      // Strip footnote markers `[^id]:` and `[^id]` while keeping footnote body words
+      .replace(/\[\^[^\][\n]{1,200}\]:?/g, ' ')
       // Strip fence delimiter lines (` ```ts ` / ` ~~~ `) while keeping code content lines
       .replace(/^[ \t]{0,3}(?:`{3,}|~{3,})[^\n]*$/gm, ' ')
   );

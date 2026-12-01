@@ -1,6 +1,7 @@
-import { Node } from '@tiptap/core';
+import { Node, type Editor } from '@tiptap/core';
 import {
   decodeUtf8Base64,
+  encodeUtf8Base64,
   type RawPassthroughKind,
 } from '../../shared/markdownPassthrough.js';
 import {
@@ -169,6 +170,271 @@ function attachMediaImageElement(
   };
 }
 
+export interface ParsedFootnoteEntry {
+  id: string;
+  normalizedId: string;
+  bodyLines: string[];
+  plainSummary: string;
+}
+
+interface FootnoteUiStrings {
+  badgeTitle: string;
+  editBtn: string;
+  doneBtn: string;
+  cancelBtn: string;
+  jumpBackTitle: string;
+  jumpToDefHint: string;
+  missingDefHint: string;
+  dblClickEditHint: string;
+  emptyBodyPlaceholder: string;
+  inlineFootnotePrefix: string;
+}
+
+function getFootnoteUiStrings(locale?: string): FootnoteUiStrings {
+  if (locale === 'en') {
+    return {
+      badgeTitle: 'Footnotes',
+      editBtn: 'Edit',
+      doneBtn: 'Done',
+      cancelBtn: 'Cancel',
+      jumpBackTitle: 'Jump back to reference in text',
+      jumpToDefHint: 'Click to jump to footnote at bottom',
+      missingDefHint: 'No matching footnote definition found',
+      dblClickEditHint: 'Double-click to edit footnote Markdown',
+      emptyBodyPlaceholder: '(Empty footnote)',
+      inlineFootnotePrefix: 'Inline footnote',
+    };
+  }
+  if (locale === 'ja') {
+    return {
+      badgeTitle: '脚注',
+      editBtn: '編集',
+      doneBtn: '完了',
+      cancelBtn: 'キャンセル',
+      jumpBackTitle: '本文の参照位置へ戻る',
+      jumpToDefHint: 'クリックして文末の脚注へ移動',
+      missingDefHint: '対応する脚注定義が見つかりません',
+      dblClickEditHint: 'ダブルクリックで脚注ソースを編集',
+      emptyBodyPlaceholder: '（空の脚注）',
+      inlineFootnotePrefix: 'インライン脚注',
+    };
+  }
+  return {
+    badgeTitle: '脚注',
+    editBtn: '编辑',
+    doneBtn: '完成',
+    cancelBtn: '取消',
+    jumpBackTitle: '返回正文引用位置',
+    jumpToDefHint: '点击跳转至文末对应脚注',
+    missingDefHint: '未找到对应的文末脚注定义',
+    dblClickEditHint: '双击可直接编辑脚注源码',
+    emptyBodyPlaceholder: '（空脚注）',
+    inlineFootnotePrefix: '行内脚注',
+  };
+}
+
+export function parseFootnoteDefinitions(raw: string): ParsedFootnoteEntry[] {
+  const lines = raw.replace(/\r\n/g, '\n').split('\n');
+  const entries: Array<{ id: string; normalizedId: string; bodyLines: string[] }> = [];
+  let current: { id: string; normalizedId: string; bodyLines: string[] } | null = null;
+
+  const defStartRe = /^[ \t]{0,3}\[\^([^\]\r\n]+)\]:[ \t]*(.*)$/;
+  for (const line of lines) {
+    const m = defStartRe.exec(line);
+    if (m) {
+      const id = m[1].trim();
+      const firstBody = m[2] ?? '';
+      current = {
+        id,
+        normalizedId: id.toLowerCase(),
+        bodyLines: firstBody.length > 0 ? [firstBody] : [],
+      };
+      entries.push(current);
+    } else if (current) {
+      current.bodyLines.push(line.replace(/^(?: {1,4}|\t)/, ''));
+    }
+  }
+
+  return entries.map((entry) => {
+    const rawJoined = entry.bodyLines.join('\n').trim();
+    const plain = rawJoined
+      .replace(/!\[([^\]]*)\]\([^)]*\)/g, (_m, alt: string) => alt || '[image]')
+      .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '$1 ($2)')
+      .replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, '$2')
+      .replace(/\[\[([^\]]+)\]\]/g, '$1')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const plainSummary = plain.length > 280 ? `${plain.slice(0, 278)}…` : plain;
+    return {
+      ...entry,
+      plainSummary,
+    };
+  });
+}
+
+function appendInlineFootnoteRuns(parent: HTMLElement, text: string): void {
+  const tokenRe =
+    /`([^`\n]+)`|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|\[\[([^\]|\n]+)(?:\|([^\]\n]+))?\]\]|\*\*([^*\n]+)\*\*|==([^=\n]+)==|(https?:\/\/[^\s<>()]+)/g;
+  let cursor = 0;
+  let m: RegExpExecArray | null;
+
+  while ((m = tokenRe.exec(text)) !== null) {
+    if (m.index > cursor) {
+      parent.appendChild(document.createTextNode(text.slice(cursor, m.index)));
+    }
+    if (m[1] !== undefined) {
+      const codeEl = document.createElement('code');
+      codeEl.className = 'vmark-footnote-code';
+      codeEl.textContent = m[1];
+      parent.appendChild(codeEl);
+      cursor = m.index + m[0].length;
+    } else if (m[2] !== undefined && m[3] !== undefined) {
+      const a = document.createElement('a');
+      a.className = 'vmark-footnote-link';
+      a.href = m[3];
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.textContent = m[2];
+      a.title = m[3];
+      parent.appendChild(a);
+      cursor = m.index + m[0].length;
+    } else if (m[4] !== undefined) {
+      const span = document.createElement('span');
+      span.className = 'vmark-footnote-wikilink';
+      span.textContent = m[5] ? m[5].trim() : m[4].trim();
+      span.title = `[[${m[4]}${m[5] ? `|${m[5]}` : ''}]]`;
+      parent.appendChild(span);
+      cursor = m.index + m[0].length;
+    } else if (m[6] !== undefined) {
+      const strong = document.createElement('strong');
+      strong.textContent = m[6];
+      parent.appendChild(strong);
+      cursor = m.index + m[0].length;
+    } else if (m[7] !== undefined) {
+      const mark = document.createElement('mark');
+      mark.className = 'vmark-footnote-mark';
+      mark.textContent = m[7];
+      parent.appendChild(mark);
+      cursor = m.index + m[0].length;
+    } else if (m[8] !== undefined) {
+      const rawUrl = m[8];
+      const trimmedUrl = rawUrl.replace(/[.,;:!?)\]】》”’。，；：！？]+$/, '');
+      const trailing = rawUrl.slice(trimmedUrl.length);
+      const a = document.createElement('a');
+      a.className = 'vmark-footnote-link';
+      a.href = trimmedUrl;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.textContent = trimmedUrl;
+      parent.appendChild(a);
+      if (trailing) {
+        parent.appendChild(document.createTextNode(trailing));
+      }
+      cursor = m.index + m[0].length;
+    }
+  }
+
+  if (cursor < text.length) {
+    parent.appendChild(document.createTextNode(text.slice(cursor)));
+  }
+}
+
+function appendFormattedFootnoteBody(
+  container: HTMLElement,
+  bodyLines: string[],
+  emptyPlaceholder: string
+): void {
+  // Trim leading/trailing blank lines
+  let start = 0;
+  let end = bodyLines.length;
+  while (start < end && !bodyLines[start].trim()) start += 1;
+  while (end > start && !bodyLines[end - 1].trim()) end -= 1;
+
+  if (start >= end) {
+    const emptyEl = document.createElement('span');
+    emptyEl.className = 'vmark-footnote-empty';
+    emptyEl.textContent = emptyPlaceholder;
+    container.appendChild(emptyEl);
+    return;
+  }
+
+  const paragraphs: string[][] = [];
+  let curPara: string[] = [];
+  for (let i = start; i < end; i += 1) {
+    const line = bodyLines[i];
+    if (!line.trim()) {
+      if (curPara.length > 0) {
+        paragraphs.push(curPara);
+        curPara = [];
+      }
+    } else {
+      curPara.push(line);
+    }
+  }
+  if (curPara.length > 0) {
+    paragraphs.push(curPara);
+  }
+
+  paragraphs.forEach((paraLines) => {
+    const p = document.createElement('p');
+    p.className = 'vmark-footnote-para';
+    paraLines.forEach((line, idx) => {
+      if (idx > 0) {
+        p.appendChild(document.createElement('br'));
+      }
+      appendInlineFootnoteRuns(p, line);
+    });
+    container.appendChild(p);
+  });
+}
+
+function findFootnoteSummaryInEditor(editor: Editor | undefined, normalizedId: string): string | null {
+  if (!editor?.state?.doc || !normalizedId) return null;
+  let found: string | null = null;
+  editor.state.doc.descendants((n) => {
+    if (found !== null) return false;
+    if (
+      (n.type.name === 'amarkRawBlock' || n.type.name === 'amarkRawInline') &&
+      n.attrs?.rawKind === 'footnote_def'
+    ) {
+      const raw = decodeUtf8Base64(String(n.attrs.rawBase64 ?? ''));
+      const entries = parseFootnoteDefinitions(raw);
+      const match = entries.find((e) => e.normalizedId === normalizedId);
+      if (match) {
+        found = match.plainSummary;
+        return false;
+      }
+    }
+    return true;
+  });
+  return found;
+}
+
+function flashAndScrollToFootnoteAttr(
+  originEl: HTMLElement,
+  attrName: 'data-amark-fn-def-id' | 'data-amark-fn-ref-id',
+  normalizedId: string
+): boolean {
+  const scopeRoot =
+    (originEl.closest('.ProseMirror') as HTMLElement | null) ??
+    (originEl.ownerDocument?.body as HTMLElement | null);
+  if (!scopeRoot || !normalizedId) return false;
+
+  const candidates = Array.from(scopeRoot.querySelectorAll(`[${attrName}]`)) as HTMLElement[];
+  const target = candidates.find((el) => el.getAttribute(attrName) === normalizedId);
+  if (!target) return false;
+
+  target.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+  target.classList.remove('is-fn-flash');
+  // Force reflow so consecutive clicks re-trigger highlight animation
+  void target.offsetWidth;
+  target.classList.add('is-fn-flash');
+  setTimeout(() => {
+    target.classList.remove('is-fn-flash');
+  }, 1500);
+  return true;
+}
+
 export const RawMarkdownBlock = Node.create<PassthroughExtensionOptions, PassthroughStorage>({
   name: 'amarkRawBlock',
   group: 'block',
@@ -228,17 +494,47 @@ export const RawMarkdownBlock = Node.create<PassthroughExtensionOptions, Passthr
   },
 
   addNodeView() {
-    return ({ node }) => {
+    return ({ node, editor, getPos }) => {
       const dom = document.createElement('div');
       dom.contentEditable = 'false';
       let currentNode = node;
       let cleanupImg: (() => void) | null = null;
       let lastRenderSig = '';
+      let isEditingFootnote = false;
+
+      const commitRawMarkdown = (nextRawInput: string) => {
+        const cleaned = nextRawInput.replace(/\r\n/g, '\n').replace(/\n+$/, '');
+        isEditingFootnote = false;
+        lastRenderSig = '';
+        if (!cleaned.trim()) {
+          renderBlock();
+          return;
+        }
+        const nextB64 = encodeUtf8Base64(cleaned);
+        const pos = typeof getPos === 'function' ? getPos() : undefined;
+        if (typeof pos === 'number' && editor?.view && nextB64 !== currentNode.attrs.rawBase64) {
+          const tr = editor.state.tr.setNodeMarkup(pos, undefined, {
+            ...currentNode.attrs,
+            rawBase64: nextB64,
+          });
+          editor.view.dispatch(tr);
+        } else {
+          renderBlock();
+        }
+      };
+
+      const enterFootnoteEditMode = () => {
+        if (isEditingFootnote) return;
+        isEditingFootnote = true;
+        lastRenderSig = '';
+        renderBlock();
+      };
 
       const renderBlock = () => {
         const b64 = String(currentNode.attrs.rawBase64 ?? '');
         const kind = String(currentNode.attrs.rawKind ?? 'html_block') as RawPassthroughKind;
-        const sig = `${b64}|${kind}|${contextKey(this.options.getMediaContext?.())}`;
+        const ctx = this.options.getMediaContext?.();
+        const sig = `${b64}|${kind}|${isEditingFootnote ? 'edit' : 'view'}|${contextKey(ctx)}`;
         if (sig === lastRenderSig) return;
         lastRenderSig = sig;
 
@@ -246,7 +542,156 @@ export const RawMarkdownBlock = Node.create<PassthroughExtensionOptions, Passthr
         cleanupImg = null;
         dom.innerHTML = '';
         const raw = decodeUtf8Base64(b64);
-        dom.className = `vmark-raw-block is-${kind}`;
+        dom.className = `vmark-raw-block is-${kind}${isEditingFootnote ? ' is-editing' : ''}`;
+
+        if (kind === 'footnote_def') {
+          const ui = getFootnoteUiStrings(ctx?.locale);
+          if (isEditingFootnote) {
+            dom.title = '';
+            const wrap = document.createElement('div');
+            wrap.className = 'vmark-footnote-editor-wrap';
+
+            const textarea = document.createElement('textarea');
+            textarea.className = 'vmark-footnote-editor';
+            textarea.value = raw;
+            textarea.rows = Math.min(12, Math.max(2, raw.split('\n').length));
+            textarea.spellcheck = false;
+
+            const actions = document.createElement('div');
+            actions.className = 'vmark-footnote-actions';
+
+            const hint = document.createElement('span');
+            hint.className = 'vmark-footnote-shortcut-hint';
+            hint.textContent = 'Ctrl/⌘ + Enter';
+
+            const cancelBtn = document.createElement('button');
+            cancelBtn.type = 'button';
+            cancelBtn.className = 'vmark-footnote-btn is-secondary';
+            cancelBtn.textContent = ui.cancelBtn;
+            cancelBtn.addEventListener('click', (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              isEditingFootnote = false;
+              lastRenderSig = '';
+              renderBlock();
+            });
+
+            const doneBtn = document.createElement('button');
+            doneBtn.type = 'button';
+            doneBtn.className = 'vmark-footnote-btn is-primary';
+            doneBtn.textContent = ui.doneBtn;
+            doneBtn.addEventListener('click', (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              commitRawMarkdown(textarea.value);
+            });
+
+            textarea.addEventListener('keydown', (e) => {
+              e.stopPropagation();
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                isEditingFootnote = false;
+                lastRenderSig = '';
+                renderBlock();
+              } else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                e.preventDefault();
+                commitRawMarkdown(textarea.value);
+              }
+            });
+
+            actions.appendChild(hint);
+            actions.appendChild(cancelBtn);
+            actions.appendChild(doneBtn);
+            wrap.appendChild(textarea);
+            wrap.appendChild(actions);
+            dom.appendChild(wrap);
+
+            queueMicrotask(() => {
+              if (textarea.isConnected) {
+                textarea.focus();
+                textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+              }
+            });
+            return;
+          }
+
+          const entries = parseFootnoteDefinitions(raw);
+          if (entries.length > 0) {
+            dom.title = ui.dblClickEditHint;
+
+            const header = document.createElement('div');
+            header.className = 'vmark-footnote-header';
+
+            const badge = document.createElement('span');
+            badge.className = 'vmark-raw-badge is-footnote-badge';
+            badge.textContent =
+              entries.length > 1 ? `${ui.badgeTitle} · ${entries.length}` : ui.badgeTitle;
+
+            const editBtn = document.createElement('button');
+            editBtn.type = 'button';
+            editBtn.className = 'vmark-footnote-edit-btn';
+            editBtn.textContent = ui.editBtn;
+            editBtn.addEventListener('click', (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              enterFootnoteEditMode();
+            });
+
+            header.appendChild(badge);
+            header.appendChild(editBtn);
+            dom.appendChild(header);
+
+            const list = document.createElement('div');
+            list.className = 'vmark-footnote-list';
+
+            entries.forEach((entry) => {
+              const item = document.createElement('div');
+              item.className = 'vmark-footnote-item';
+              item.setAttribute('data-amark-fn-def-id', entry.normalizedId);
+
+              const idCol = document.createElement('div');
+              idCol.className = 'vmark-footnote-id-col';
+
+              const idBadge = document.createElement('span');
+              idBadge.className = 'vmark-footnote-id';
+              idBadge.textContent = `[${entry.id}]`;
+
+              const backBtn = document.createElement('button');
+              backBtn.type = 'button';
+              backBtn.className = 'vmark-footnote-backref';
+              backBtn.textContent = '↩';
+              backBtn.title = ui.jumpBackTitle;
+              backBtn.addEventListener('click', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                flashAndScrollToFootnoteAttr(dom, 'data-amark-fn-ref-id', entry.normalizedId);
+              });
+
+              idCol.appendChild(idBadge);
+              idCol.appendChild(backBtn);
+
+              const contentCol = document.createElement('div');
+              contentCol.className = 'vmark-footnote-content';
+              appendFormattedFootnoteBody(contentCol, entry.bodyLines, ui.emptyBodyPlaceholder);
+
+              item.addEventListener('dblclick', (e) => {
+                const t = e.target as HTMLElement | null;
+                if (t?.closest('a, button')) return;
+                e.preventDefault();
+                e.stopPropagation();
+                enterFootnoteEditMode();
+              });
+
+              item.appendChild(idCol);
+              item.appendChild(contentCol);
+              list.appendChild(item);
+            });
+
+            dom.appendChild(list);
+            return;
+          }
+        }
+
         dom.title = '原样保护区块（保存时 100% 原字节写回；如需编辑内部源码请切至「源码」模式）';
 
         if (kind === 'html_block') {
@@ -301,10 +746,16 @@ export const RawMarkdownBlock = Node.create<PassthroughExtensionOptions, Passthr
 
       return {
         dom,
+        ignoreMutation: () => true,
         stopEvent: (event) => {
+          if (isEditingFootnote) return true;
           const target = event.target as HTMLElement | null;
           if (!target) return false;
-          if (target.closest('.vmark-canvas-toolbar') || target.closest('.vmark-canvas-viewport')) {
+          if (
+            target.closest(
+              '.vmark-canvas-toolbar, .vmark-canvas-viewport, .vmark-footnote-edit-btn, .vmark-footnote-backref, .vmark-footnote-link, .vmark-footnote-editor-wrap'
+            )
+          ) {
             return true;
           }
           return false;
@@ -384,30 +835,174 @@ export const RawMarkdownInline = Node.create<PassthroughExtensionOptions, Passth
   },
 
   addNodeView() {
-    return ({ node }) => {
+    return ({ node, editor, getPos }) => {
       const dom = document.createElement('span');
       dom.contentEditable = 'false';
       let currentNode = node;
       let cleanupImg: (() => void) | null = null;
       let lastRenderSig = '';
+      let isEditingInlineFn = false;
+
+      const commitInlineRaw = (nextRaw: string) => {
+        isEditingInlineFn = false;
+        lastRenderSig = '';
+        if (!nextRaw.trim()) {
+          renderInline();
+          return;
+        }
+        const nextB64 = encodeUtf8Base64(nextRaw);
+        const pos = typeof getPos === 'function' ? getPos() : undefined;
+        if (typeof pos === 'number' && editor?.view && nextB64 !== currentNode.attrs.rawBase64) {
+          const tr = editor.state.tr.setNodeMarkup(pos, undefined, {
+            ...currentNode.attrs,
+            rawBase64: nextB64,
+          });
+          editor.view.dispatch(tr);
+        } else {
+          renderInline();
+        }
+      };
 
       const renderInline = () => {
         const b64 = String(currentNode.attrs.rawBase64 ?? '');
         const kind = String(currentNode.attrs.rawKind ?? 'html_inline') as RawPassthroughKind;
-        const sig = `${b64}|${kind}|${contextKey(this.options.getMediaContext?.())}`;
+        const ctx = this.options.getMediaContext?.();
+        const sig = `${b64}|${kind}|${isEditingInlineFn ? 'edit' : 'view'}|${contextKey(ctx)}`;
         if (sig === lastRenderSig) return;
         lastRenderSig = sig;
 
         cleanupImg?.();
         cleanupImg = null;
         dom.innerHTML = '';
+        dom.removeAttribute('data-amark-fn-ref-id');
+        dom.removeAttribute('data-amark-fn-def-id');
         const raw = decodeUtf8Base64(b64);
-        dom.className = `vmark-raw-inline is-${kind}`;
+        dom.className = `vmark-raw-inline is-${kind}${isEditingInlineFn ? ' is-editing' : ''}`;
         dom.title = raw;
 
         if (kind === 'escaped_char') {
           dom.textContent = raw.replace(/^\\/, '');
           return;
+        }
+
+        if (kind === 'footnote_ref') {
+          const ui = getFootnoteUiStrings(ctx?.locale);
+          const refId = raw.replace(/^\[\^/, '').replace(/\]$/, '').trim();
+          const normalizedId = refId.toLowerCase();
+          dom.setAttribute('data-amark-fn-ref-id', normalizedId);
+          dom.textContent = `[${refId || raw}]`;
+
+          const refreshRefTooltip = () => {
+            const summary = findFootnoteSummaryInEditor(editor, normalizedId);
+            if (summary !== null) {
+              dom.title = summary
+                ? `[^${refId}]: ${summary}\n(${ui.jumpToDefHint})`
+                : `[^${refId}] (${ui.jumpToDefHint})`;
+            } else {
+              dom.title = `[^${refId}] (${ui.missingDefHint})`;
+            }
+          };
+          refreshRefTooltip();
+          dom.onmouseenter = refreshRefTooltip;
+          dom.onclick = (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            flashAndScrollToFootnoteAttr(dom, 'data-amark-fn-def-id', normalizedId);
+          };
+          return;
+        }
+
+        if (kind === 'footnote_inline') {
+          const ui = getFootnoteUiStrings(ctx?.locale);
+          const inner = raw.startsWith('^[') && raw.endsWith(']') ? raw.slice(2, -1) : raw;
+          if (isEditingInlineFn) {
+            dom.title = '';
+            const input = document.createElement('input');
+            input.type = 'text';
+            input.className = 'vmark-footnote-inline-input';
+            input.value = inner;
+            input.size = Math.min(42, Math.max(12, inner.length + 2));
+            input.addEventListener('keydown', (e) => {
+              e.stopPropagation();
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                isEditingInlineFn = false;
+                lastRenderSig = '';
+                renderInline();
+              } else if (e.key === 'Enter') {
+                e.preventDefault();
+                const trimmedVal = input.value.trim();
+                if (!trimmedVal) {
+                  isEditingInlineFn = false;
+                  lastRenderSig = '';
+                  renderInline();
+                  return;
+                }
+                const formatted =
+                  trimmedVal.startsWith('^[') && trimmedVal.endsWith(']')
+                    ? trimmedVal
+                    : `^[${input.value}]`;
+                commitInlineRaw(formatted);
+              }
+            });
+            input.addEventListener('blur', () => {
+              if (!isEditingInlineFn) return;
+              const trimmedVal = input.value.trim();
+              if (trimmedVal && input.value !== inner) {
+                const formatted =
+                  trimmedVal.startsWith('^[') && trimmedVal.endsWith(']')
+                    ? trimmedVal
+                    : `^[${input.value}]`;
+                commitInlineRaw(formatted);
+              } else {
+                isEditingInlineFn = false;
+                lastRenderSig = '';
+                renderInline();
+              }
+            });
+            dom.appendChild(input);
+            queueMicrotask(() => {
+              if (input.isConnected) {
+                input.focus();
+                input.select();
+              }
+            });
+            return;
+          }
+
+          const compactInner = inner.replace(/\s+/g, ' ').trim();
+          const preview =
+            compactInner.length > 18 ? `${compactInner.slice(0, 16)}…` : compactInner || '⁺';
+          dom.textContent = `^[${preview}]`;
+          dom.title = `${ui.inlineFootnotePrefix}: ${compactInner || raw}\n(${ui.dblClickEditHint})`;
+          dom.ondblclick = (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            isEditingInlineFn = true;
+            lastRenderSig = '';
+            renderInline();
+          };
+          return;
+        }
+
+        if (kind === 'footnote_def') {
+          // Single-line footnote definition inside a Callout/Blockquote/List container
+          const ui = getFootnoteUiStrings(ctx?.locale);
+          const entries = parseFootnoteDefinitions(raw);
+          if (entries.length === 1) {
+            const entry = entries[0];
+            dom.setAttribute('data-amark-fn-def-id', entry.normalizedId);
+            dom.title = ui.dblClickEditHint;
+            const idBadge = document.createElement('span');
+            idBadge.className = 'vmark-footnote-id';
+            idBadge.textContent = `[${entry.id}]`;
+            const bodySpan = document.createElement('span');
+            bodySpan.className = 'vmark-footnote-inline-def-body';
+            appendInlineFootnoteRuns(bodySpan, entry.bodyLines.join(' ').trim());
+            dom.appendChild(idBadge);
+            dom.appendChild(bodySpan);
+            return;
+          }
         }
 
         if (kind === 'obsidian_embed') {
@@ -465,10 +1060,18 @@ export const RawMarkdownInline = Node.create<PassthroughExtensionOptions, Passth
 
       return {
         dom,
+        ignoreMutation: () => true,
         stopEvent: (event) => {
+          if (isEditingInlineFn) return true;
           const target = event.target as HTMLElement | null;
           if (!target) return false;
-          if (target.closest('.vmark-canvas-toolbar') || target.closest('.vmark-canvas-viewport')) {
+          if (
+            target.closest(
+              '.vmark-canvas-toolbar, .vmark-canvas-viewport, .vmark-footnote-link, .vmark-footnote-inline-input'
+            ) ||
+            (event.type === 'click' && dom.classList.contains('is-footnote_ref')) ||
+            (event.type === 'dblclick' && dom.classList.contains('is-footnote_inline'))
+          ) {
             return true;
           }
           return false;

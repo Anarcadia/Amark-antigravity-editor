@@ -2477,9 +2477,304 @@ body,
 }
 
 .vmark-raw-inline.is-footnote_ref {
-  font-size: 0.76em;
+  font-size: 0.74em;
+  line-height: 1;
+  padding: 1px 4px;
   vertical-align: super;
   color: var(--accent-primary);
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease, transform 0.12s ease;
+}
+
+.vmark-raw-inline.is-footnote_ref:hover {
+  background: color-mix(in srgb, var(--accent-primary) 12%, var(--bg-secondary));
+  border-color: color-mix(in srgb, var(--accent-primary) 45%, var(--border-secondary));
+}
+
+.vmark-raw-inline.is-footnote_inline {
+  font-family: var(--font-ui, inherit);
+  font-size: 0.76em;
+  line-height: 1.15;
+  padding: 1px 5px;
+  vertical-align: super;
+  color: var(--accent-primary);
+  cursor: pointer;
+  border-style: dashed;
+}
+
+.vmark-raw-inline.is-footnote_inline.is-editing {
+  vertical-align: baseline;
+  padding: 2px 4px;
+  border: 1.5px solid #65b678;
+  background: #f5fbf6;
+}
+
+html.dark .vmark-raw-inline.is-footnote_inline.is-editing,
+[data-theme="dark"] .vmark-raw-inline.is-footnote_inline.is-editing {
+  border-color: #4f9e63;
+  background: rgba(79, 158, 99, 0.14);
+}
+
+.vmark-footnote-inline-input {
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.35;
+  min-width: 110px;
+}
+
+.vmark-raw-inline.is-footnote_def {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 2px 7px;
+  margin: 2px 0;
+  font-family: inherit;
+  font-size: 0.9em;
+  color: var(--text-secondary);
+  user-select: text;
+}
+
+/* Structured Document-End Footnote Definition Cards */
+.vmark-raw-block.is-footnote_def {
+  margin: 14px 0 8px;
+  padding: 10px 14px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--bg-secondary) 72%, transparent);
+  border: 1px solid var(--border-secondary);
+  user-select: text;
+}
+
+.vmark-raw-block.is-footnote_def.is-editing {
+  border: 1.5px solid #65b678;
+  background: #f5fbf6;
+  box-shadow: 0 0 0 3px rgba(101, 182, 120, 0.14);
+}
+
+html.dark .vmark-raw-block.is-footnote_def.is-editing,
+[data-theme="dark"] .vmark-raw-block.is-footnote_def.is-editing {
+  border-color: #4f9e63;
+  background: rgba(79, 158, 99, 0.11);
+  box-shadow: 0 0 0 3px rgba(79, 158, 99, 0.18);
+}
+
+.vmark-footnote-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  padding-bottom: 5px;
+  border-bottom: 1px dashed var(--border-secondary);
+}
+
+.vmark-raw-badge.is-footnote-badge {
+  margin-bottom: 0;
+}
+
+.vmark-footnote-edit-btn {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: color 0.14s ease, background 0.14s ease, border-color 0.14s ease;
+}
+
+.vmark-footnote-edit-btn:hover {
+  color: var(--text-primary);
+  background: var(--bg-tertiary);
+  border-color: var(--border-secondary);
+}
+
+.vmark-footnote-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.vmark-footnote-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+  transition: background 0.2s ease;
+}
+
+.vmark-footnote-item:hover {
+  background: color-mix(in srgb, var(--bg-tertiary) 55%, transparent);
+}
+
+.vmark-footnote-id-col {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+  padding-top: 1px;
+}
+
+.vmark-footnote-id {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--accent-primary);
+}
+
+.vmark-footnote-backref {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  line-height: 1;
+  padding: 1px 3px;
+  border-radius: 3px;
+  cursor: pointer;
+  opacity: 0.72;
+}
+
+.vmark-footnote-backref:hover {
+  opacity: 1;
+  color: var(--accent-primary);
+  background: var(--bg-tertiary);
+}
+
+.vmark-footnote-content {
+  flex: 1 1 auto;
+  min-width: 0;
+  word-break: break-word;
+}
+
+.vmark-footnote-para {
+  margin: 0;
+}
+
+.vmark-footnote-para + .vmark-footnote-para {
+  margin-top: 5px;
+}
+
+.vmark-footnote-code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+
+.vmark-footnote-link {
+  color: var(--accent-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  word-break: break-all;
+}
+
+.vmark-footnote-wikilink {
+  padding: 0 4px;
+  border-radius: 4px;
+  color: var(--accent-primary);
+  background: color-mix(in srgb, var(--accent-primary) 10%, transparent);
+}
+
+.vmark-footnote-mark {
+  padding: 0 2px;
+  border-radius: 2px;
+  background: rgba(250, 204, 21, 0.3);
+  color: inherit;
+}
+
+.vmark-footnote-empty {
+  font-style: italic;
+  color: var(--text-tertiary);
+}
+
+.vmark-footnote-editor-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.vmark-footnote-editor {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  min-height: 54px;
+  padding: 7px 9px;
+  border-radius: 6px;
+  border: 1px solid #a8d8b4;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.55;
+  outline: none;
+}
+
+.vmark-footnote-editor:focus {
+  border-color: #65b678;
+}
+
+html.dark .vmark-footnote-editor,
+[data-theme="dark"] .vmark-footnote-editor {
+  border-color: rgba(114, 196, 134, 0.42);
+}
+
+.vmark-footnote-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.vmark-footnote-shortcut-hint {
+  margin-right: auto;
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+.vmark-footnote-btn {
+  appearance: none;
+  border-radius: 5px;
+  font-size: 11.5px;
+  padding: 3px 10px;
+  cursor: pointer;
+  border: 1px solid var(--border-secondary);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+}
+
+.vmark-footnote-btn.is-primary {
+  border-color: #5ca96e;
+  background: #5ca96e;
+  color: #ffffff;
+}
+
+.vmark-footnote-btn.is-primary:hover {
+  background: #4e9860;
+}
+
+@keyframes amarkFootnoteFlash {
+  0% {
+    background-color: rgba(101, 182, 120, 0.34);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+.is-fn-flash {
+  animation: amarkFootnoteFlash 1.4s ease-out;
 }
 
 .vmark-raw-inline.is-ref_link {
