@@ -8,6 +8,8 @@ import {
   computeCursorTooltipPosition,
 } from '../src/ui/components/CursorTooltipHost.js';
 
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
 describe('CursorTooltipHost (zero-delay cursor-following explanation tooltip)', () => {
   let hostEl: HTMLDivElement;
   let root: Root;
