@@ -151,6 +151,40 @@ describe('SelectionBubbleBar left-top narrow drawer lifecycle', () => {
     expect(anchor.style.top).toBe('80px');
   });
 
+  it('dynamically clears the top-floating live selection capsule when .vmark-stage-frame is mounted', () => {
+    const stageFrame = document.createElement('div');
+    stageFrame.className = 'vmark-stage-frame';
+    stageFrame.getBoundingClientRect = () =>
+      ({
+        top: 44,
+        bottom: 760,
+        left: 0,
+        right: 600,
+        width: 600,
+        height: 716,
+        x: 0,
+        y: 44,
+        toJSON: () => ({}),
+      }) as DOMRect;
+    document.body.appendChild(stageFrame);
+
+    try {
+      // anchorTop = 108 (< 44 + 80 = 124) flips below selection to avoid colliding with top live-selection pill
+      renderBar(makePosition({ selKey: 41, anchorTop: 108, anchorBottom: 130 }));
+      const flippedAnchor = container.querySelector('.vmark-floating-drawer-anchor') as HTMLElement;
+      expect(flippedAnchor.style.transform).toBe('');
+      expect(flippedAnchor.style.top).toBe('136px');
+
+      // anchorTop = 150 (>= 124) renders cleanly above selection
+      renderBar(makePosition({ selKey: 42, anchorTop: 150, anchorBottom: 172 }));
+      const normalAnchor = container.querySelector('.vmark-floating-drawer-anchor') as HTMLElement;
+      expect(normalAnchor.style.transform).toBe('translateY(-100%)');
+      expect(normalAnchor.style.top).toBe('144px');
+    } finally {
+      stageFrame.remove();
+    }
+  });
+
   it('collapses on scroll and hides when selection scrolls out of viewport', () => {
     renderBar(makePosition({ selKey: 5 }));
     expect(container.querySelector('.vmark-floating-ai')).not.toBeNull();

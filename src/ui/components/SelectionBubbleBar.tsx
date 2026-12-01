@@ -189,7 +189,11 @@ export const SelectionBubbleBar: React.FC<SelectionBubbleBarProps> = ({
 
   const vw = window.innerWidth;
   const vh = window.innerHeight;
-  const placeBelow = anchorTop < 96;
+  const stageEl =
+    typeof document !== 'undefined' ? document.querySelector('.vmark-stage-frame') : null;
+  const stageTop = stageEl ? stageEl.getBoundingClientRect().top : 0;
+  const minTopClearance = stageTop > 0 ? stageTop + 80 : 96;
+  const placeBelow = anchorTop < minTopClearance;
 
   // Narrow vertical drawer tucked right at the upper-left corner of the selection start
   const drawerLeft = Math.max(

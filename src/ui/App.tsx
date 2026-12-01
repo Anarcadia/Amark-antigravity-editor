@@ -1514,6 +1514,8 @@ export const AppRoot: React.FC<AppRootProps> = ({
           onToggleToc={handleToggleToc}
         />
 
+        {caps.canMessage && renderPinnedBar()}
+
         {errorBanner && <div className="vmark-alert-warn">⚠️ {errorBanner}</div>}
         {activatedChatBanner && (
           <div className="vmark-global-handoff-banner">
@@ -1667,73 +1669,120 @@ export const AppRoot: React.FC<AppRootProps> = ({
           <FrontmatterBar frontmatter={fmSplit.frontmatter} onChange={handleFrontmatterChange} />
         )}
 
-        <div
-          className="vmark-editor-stage"
-          data-typo-template={activeSettings.cjkTemplateId ?? 'vmark-default'}
-          lang={
-            activeSettings.cjkTemplateId === 'ja-standard' ||
-            activeSettings.cjkTemplateId === 'ja-novel'
-              ? 'ja'
-              : activeSettings.cjkTemplateId === 'english-prose'
-                ? 'en'
-                : undefined
-          }
-        >
-          {mode === 'wysiwyg' ? (
-            <WysiwygCanvas
-              key={snapshot.docId}
-              docId={snapshot.docId}
-              filePath={snapshot.filePath}
-              sessionId={snapshot.sessionId}
-              wsPort={bootConfig.wsPort}
-              mediaToken={bootConfig.mediaToken}
-              wsToken={bootConfig.wsToken}
-              fullMarkdown={localContent}
-              bodyMarkdown={fmSplit.body}
-              cjkVisualSpacing={activeSettings.cjkVisualSpacing}
-              tocItems={tocItems}
-              jumpRequest={tocJumpRequest}
-              onJumpHandled={handleTocJumpHandled}
-              onActiveHeadingIndexChange={setWysiwygActiveHeadingIdx}
-              onReadMediaFallback={(params) =>
-                transportRef.current
-                  ? transportRef.current.readMediaFallback(params)
-                  : Promise.resolve({ ok: false, error: 'Transport not ready' })
-              }
-              onReadCanvasFallback={(params) =>
-                transportRef.current
-                  ? transportRef.current.readCanvasFallback(params)
-                  : Promise.resolve({ ok: false, error: 'Transport not ready' })
-              }
-              onReadVendorChunkFallback={(asset, chunkIndex) =>
-                transportRef.current
-                  ? transportRef.current.readVendorChunkFallback(asset, chunkIndex)
-                  : Promise.resolve({ ok: false, error: 'Transport not ready' })
-              }
-              onBodyChange={handleBodyChange}
-              onSelectionChange={handleSelectionChange}
-              canPinSelection={caps.canMessage}
-              onPinSelection={handlePinSelection}
-              onQuickAiAction={handleQuickAiAction}
-              onRequestRefinedSelection={handleRequestRefinedSelection}
-              onRequestNewChatAsk={handleRequestNewChatAsk}
-            />
-          ) : (
-            <SourceCanvas
-              docId={snapshot.docId}
-              fullMarkdown={localContent}
-              jumpRequest={tocJumpRequest}
-              onJumpHandled={handleTocJumpHandled}
-              onViewportLineChange={setSourceViewportLine}
-              onFullChange={handleFullContentUpdate}
-              onSelectionChange={handleSelectionChange}
-              canPinSelection={caps.canMessage}
-              onPinSelection={handlePinSelection}
-              onQuickAiAction={handleQuickAiAction}
-              onRequestRefinedSelection={handleRequestRefinedSelection}
-              onRequestNewChatAsk={handleRequestNewChatAsk}
-            />
+        <div className="vmark-stage-frame">
+          {hasLiveSelection && selection && (
+            <div className="vmark-live-glow-wrap">
+              <div className="vmark-live-glow-pill" title={m.app.liveSelectionTitle}>
+                <span className="vmark-live-orb" />
+                <span className="vmark-live-tag">
+                  {caps.canMessage ? m.app.liveSelectionTag : m.app.liveSelectionStandaloneTag}
+                </span>
+                <span className="vmark-live-preview">
+                  "{summarizeSelectionHeadTail(selection.text, 12)}"
+                </span>
+                <span className="vmark-live-meta">
+                  {formatMsg(
+                    caps.canMessage ? m.app.liveSelectionMeta : m.app.liveSelectionStandaloneMeta,
+                    {
+                      count: liveStats.selectionUnits || selection.text.trim().length,
+                    }
+                  )}
+                </span>
+                {caps.canMessage ? (
+                  <button
+                    type="button"
+                    className="vmark-live-pin-btn"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => handlePinSelection(selection)}
+                    title={m.app.livePinTitle}
+                  >
+                    <Pin size={10} />
+                    <span>{m.floatingAi.pinButton}</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="vmark-live-pin-btn"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => handleRequestNewChatAsk(selection)}
+                    title={m.startChat.askNewWindowTip}
+                  >
+                    <MessageSquarePlus size={10} />
+                    <span>+ {m.startChat.askNewWindowBadge}</span>
+                  </button>
+                )}
+              </div>
+            </div>
           )}
+
+          <div
+            className="vmark-editor-stage"
+            data-typo-template={activeSettings.cjkTemplateId ?? 'vmark-default'}
+            lang={
+              activeSettings.cjkTemplateId === 'ja-standard' ||
+              activeSettings.cjkTemplateId === 'ja-novel'
+                ? 'ja'
+                : activeSettings.cjkTemplateId === 'english-prose'
+                  ? 'en'
+                  : undefined
+            }
+          >
+            {mode === 'wysiwyg' ? (
+              <WysiwygCanvas
+                key={snapshot.docId}
+                docId={snapshot.docId}
+                filePath={snapshot.filePath}
+                sessionId={snapshot.sessionId}
+                wsPort={bootConfig.wsPort}
+                mediaToken={bootConfig.mediaToken}
+                wsToken={bootConfig.wsToken}
+                fullMarkdown={localContent}
+                bodyMarkdown={fmSplit.body}
+                cjkVisualSpacing={activeSettings.cjkVisualSpacing}
+                tocItems={tocItems}
+                jumpRequest={tocJumpRequest}
+                onJumpHandled={handleTocJumpHandled}
+                onActiveHeadingIndexChange={setWysiwygActiveHeadingIdx}
+                onReadMediaFallback={(params) =>
+                  transportRef.current
+                    ? transportRef.current.readMediaFallback(params)
+                    : Promise.resolve({ ok: false, error: 'Transport not ready' })
+                }
+                onReadCanvasFallback={(params) =>
+                  transportRef.current
+                    ? transportRef.current.readCanvasFallback(params)
+                    : Promise.resolve({ ok: false, error: 'Transport not ready' })
+                }
+                onReadVendorChunkFallback={(asset, chunkIndex) =>
+                  transportRef.current
+                    ? transportRef.current.readVendorChunkFallback(asset, chunkIndex)
+                    : Promise.resolve({ ok: false, error: 'Transport not ready' })
+                }
+                onBodyChange={handleBodyChange}
+                onSelectionChange={handleSelectionChange}
+                canPinSelection={caps.canMessage}
+                onPinSelection={handlePinSelection}
+                onQuickAiAction={handleQuickAiAction}
+                onRequestRefinedSelection={handleRequestRefinedSelection}
+                onRequestNewChatAsk={handleRequestNewChatAsk}
+              />
+            ) : (
+              <SourceCanvas
+                docId={snapshot.docId}
+                fullMarkdown={localContent}
+                jumpRequest={tocJumpRequest}
+                onJumpHandled={handleTocJumpHandled}
+                onViewportLineChange={setSourceViewportLine}
+                onFullChange={handleFullContentUpdate}
+                onSelectionChange={handleSelectionChange}
+                canPinSelection={caps.canMessage}
+                onPinSelection={handlePinSelection}
+                onQuickAiAction={handleQuickAiAction}
+                onRequestRefinedSelection={handleRequestRefinedSelection}
+                onRequestNewChatAsk={handleRequestNewChatAsk}
+              />
+            )}
+          </div>
         </div>
 
         <TocOutlinePanel
@@ -1758,57 +1807,6 @@ export const AppRoot: React.FC<AppRootProps> = ({
           onSubmit={handleSubmitStartChatModal}
           onCancel={() => setStartChatTarget(null)}
         />
-
-        {caps.canMessage && renderPinnedBar()}
-
-        {hasLiveSelection && selection && (
-          <div
-            className={`vmark-live-glow-wrap${
-              caps.canMessage && pinnedQuotes.length > 0 ? ' has-pinned-strip' : ''
-            }`}
-          >
-            <div className="vmark-live-glow-pill" title={m.app.liveSelectionTitle}>
-              <span className="vmark-live-orb" />
-              <span className="vmark-live-tag">
-                {caps.canMessage ? m.app.liveSelectionTag : m.app.liveSelectionStandaloneTag}
-              </span>
-              <span className="vmark-live-preview">
-                "{summarizeSelectionHeadTail(selection.text, 12)}"
-              </span>
-              <span className="vmark-live-meta">
-                {formatMsg(
-                  caps.canMessage ? m.app.liveSelectionMeta : m.app.liveSelectionStandaloneMeta,
-                  {
-                    count: liveStats.selectionUnits || selection.text.trim().length,
-                  }
-                )}
-              </span>
-              {caps.canMessage ? (
-                <button
-                  type="button"
-                  className="vmark-live-pin-btn"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => handlePinSelection(selection)}
-                  title={m.app.livePinTitle}
-                >
-                  <Pin size={10} />
-                  <span>{m.floatingAi.pinButton}</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="vmark-live-pin-btn"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => handleRequestNewChatAsk(selection)}
-                  title={m.startChat.askNewWindowTip}
-                >
-                  <MessageSquarePlus size={10} />
-                  <span>+ {m.startChat.askNewWindowBadge}</span>
-                </button>
-              )}
-            </div>
-          </div>
-        )}
 
         <EditorStatusBar
           stats={liveStats}

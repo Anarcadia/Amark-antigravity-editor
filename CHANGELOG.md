@@ -2,6 +2,12 @@
 
 All notable changes to **Amark** (`Amark-antigravity-editor`) are documented in this file.
 
+## [0.4.1-beta.1] - 2026-12-01
+
+### Public Beta — Maximized Side-Pane Floating Composer & Voice Input De-Confliction
+- **Top-Docked Pinned Quotes & Top-Stage Live Selection Capsule (100% Bottom-Center Clearance)**: Relocated `.vmark-pinned-strip` (`对话框引用`) directly beneath `TopToolbar` and anchored `.vmark-live-glow-wrap` (`Agent已实时看到你框选内容`) inside a non-scrolling `.vmark-stage-frame` overlay at the top-center of the editor canvas, permanently clearing the bottom-center region for Antigravity's maximized side-pane floating composer, voice dictation bar, and live voice teleprompter without requiring host CDP hooks.
+- **Dynamic Top-Capsule Selection Drawer Flip, Status-Bar Center Corridor & Scroll Margin**: Updated `SelectionBubbleBar` to measure `.vmark-stage-frame` top clearance dynamically (`stageTop + 80px`) so the AI drawer automatically flips below selections near the top capsule, reserved a `312px` center corridor in `.vmark-status-bar` on wide/maximized viewports (`>= 720px`), and expanded WYSIWYG/Source bottom scroll padding to `148px` so end-of-document prose always scrolls cleanly above floating host controls.
+
 ## [0.4.0-beta.2] - 2026-12-01
 
 ### Public Beta — Embedded Obsidian JSON Canvas (`.canvas`) Read-Only Whiteboard Preview
