@@ -15,6 +15,8 @@ export interface StartConversationTarget {
 interface StartConversationModalProps {
   target: StartConversationTarget | null;
   submitting: boolean;
+  canHostMessage?: boolean;
+  canBridgeCreate?: boolean;
   onSubmit: (filePath: string | null, prompt: string, selection?: SelectionInfo | null) => void;
   onCancel: () => void;
 }
@@ -22,6 +24,8 @@ interface StartConversationModalProps {
 export const StartConversationModal: React.FC<StartConversationModalProps> = ({
   target,
   submitting,
+  canHostMessage = false,
+  canBridgeCreate = false,
   onSubmit,
   onCancel,
 }) => {
@@ -56,6 +60,10 @@ export const StartConversationModal: React.FC<StartConversationModalProps> = ({
 
   const wsName = target.preview?.workspaceName || '...';
   const hasPrompt = prompt.trim().length > 0;
+  const isCrossWs = Boolean(target.preview?.isCrossWorkspace);
+  const bridgeReady = Boolean(target.preview?.bridgeReady ?? canBridgeCreate);
+  const canNativeMessageCreate = Boolean(canHostMessage && !isCrossWs);
+  const canAutoCreate = bridgeReady || (canNativeMessageCreate && hasPrompt);
   const activeSel =
     target.selection && !target.selection.isEmpty && target.selection.text.trim()
       ? target.selection
@@ -206,8 +214,26 @@ export const StartConversationModal: React.FC<StartConversationModalProps> = ({
           }}
         />
 
-        <p className="vmark-modal-sub" style={{ marginBottom: 10 }}>
-          {m.startChat.modalHint}
+        <p
+          className="vmark-modal-sub"
+          style={
+            canAutoCreate
+              ? { marginBottom: 10 }
+              : {
+                  marginBottom: 10,
+                  padding: '6px 8px',
+                  borderRadius: 6,
+                  background: 'var(--color-background-warning, rgba(245, 158, 11, 0.12))',
+                  color: 'var(--color-text-warning, #b45309)',
+                  border: '1px solid var(--color-border-warning, rgba(245, 158, 11, 0.28))',
+                }
+          }
+        >
+          {canAutoCreate
+            ? m.startChat.modalHint
+            : canNativeMessageCreate && !hasPrompt
+              ? m.startChat.modalBlankFallbackHint
+              : m.startChat.modalQueueFallbackHint}
         </p>
 
         <div className="vmark-modal-actions">
@@ -222,8 +248,12 @@ export const StartConversationModal: React.FC<StartConversationModalProps> = ({
               {submitting
                 ? m.startChat.submittingBtn
                 : hasPrompt
-                  ? m.startChat.submitWithPromptBtn
-                  : m.startChat.submitBlankBtn}
+                  ? canAutoCreate
+                    ? m.startChat.submitWithPromptBtn
+                    : m.startChat.submitQueueWithPromptBtn
+                  : canAutoCreate
+                    ? m.startChat.submitBlankBtn
+                    : m.startChat.submitQueueBlankBtn}
             </span>
           </button>
           <button type="button" className="vmark-btn" disabled={submitting} onClick={onCancel}>

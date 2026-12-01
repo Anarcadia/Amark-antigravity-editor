@@ -1,8 +1,10 @@
+import { z } from 'zod';
 import type { App } from '@modelcontextprotocol/ext-apps';
 import type {
   AmarkSettings,
   BootConfig,
   DocumentSnapshot,
+  NativeNewConversationPrepared,
   PendingHookDirective,
   SelectionInfo,
   StartConversationResult,
@@ -277,6 +279,16 @@ export class AdaptiveEditorTransport {
               if (p) {
                 this.pendingWsRpcResolvers.delete(msg.requestId);
                 p.resolve(msg.preview);
+              }
+            }
+            return;
+          }
+          if (msg.type === 'native_new_prepared') {
+            if (msg.requestId) {
+              const p = this.pendingWsRpcResolvers.get(msg.requestId);
+              if (p) {
+                this.pendingWsRpcResolvers.delete(msg.requestId);
+                p.resolve(msg.prepared);
               }
             }
             return;
@@ -955,6 +967,158 @@ export class AdaptiveEditorTransport {
     return res?.preview ?? null;
   }
 
+  private async prepareNativeNewConversation(params: {
+    filePath?: string;
+    prompt?: string;
+    selection?: SelectionInfo | null;
+    pendingDirective?: PendingHookDirective | null;
+  }): Promise<NativeNewConversationPrepared | null> {
+    if (this.destroyed) return null;
+    const reqId = `prep_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+
+    if (this.wsReady && this.ws && this.ws.readyState === WebSocket.OPEN) {
+      let wsTransmitted = false;
+      try {
+        return await new Promise<NativeNewConversationPrepared>((resolve, reject) => {
+          const timer = setTimeout(() => {
+            this.pendingWsRpcResolvers.delete(reqId);
+            reject(new Error('prepare_native_new timed out'));
+          }, 8000);
+          this.pendingWsRpcResolvers.set(reqId, {
+            resolve: (val) => {
+              clearTimeout(timer);
+              resolve(val as NativeNewConversationPrepared);
+            },
+            reject: (err) => {
+              clearTimeout(timer);
+              reject(err);
+            },
+          });
+          if (
+            this.sendWs({
+              type: 'prepare_native_new_conversation',
+              requestId: reqId,
+              sessionId: this.sessionId,
+              ...(params.filePath ? { filePath: params.filePath } : {}),
+              ...(params.prompt !== undefined ? { prompt: params.prompt } : {}),
+              ...(params.selection ? { selection: params.selection } : {}),
+              ...(params.pendingDirective ? { pendingDirective: params.pendingDirective } : {}),
+            })
+          ) {
+            wsTransmitted = true;
+          } else {
+            clearTimeout(timer);
+            this.pendingWsRpcResolvers.delete(reqId);
+            reject(new Error('WS send failed'));
+          }
+        });
+      } catch (err) {
+        if (wsTransmitted) throw err;
+      }
+    }
+
+    const res = await this.callAppTool<{ prepared?: NativeNewConversationPrepared }>(
+      'amark_app_conversation',
+      {
+        action: 'prepare_native_new',
+        ...(params.filePath ? { filePath: params.filePath } : {}),
+        ...(params.prompt !== undefined ? { prompt: params.prompt } : {}),
+        ...(params.selection ? { selection: params.selection } : {}),
+        ...(params.pendingDirective ? { pendingDirective: params.pendingDirective } : {}),
+      }
+    );
+    return res?.prepared ?? null;
+  }
+
+  private async commitNativeNewConversation(params: {
+    handoffId: string;
+    conversationId: string;
+    filePath?: string;
+    selection?: SelectionInfo | null;
+  }): Promise<StartConversationResult | null> {
+    if (this.destroyed) return null;
+    const reqId = `commit_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+
+    if (this.wsReady && this.ws && this.ws.readyState === WebSocket.OPEN) {
+      let wsTransmitted = false;
+      try {
+        return await new Promise<StartConversationResult>((resolve, reject) => {
+          const timer = setTimeout(() => {
+            this.pendingWsRpcResolvers.delete(reqId);
+            reject(new Error('commit_native_new timed out'));
+          }, 8000);
+          this.pendingWsRpcResolvers.set(reqId, {
+            resolve: (val) => {
+              clearTimeout(timer);
+              resolve(val as StartConversationResult);
+            },
+            reject: (err) => {
+              clearTimeout(timer);
+              reject(err);
+            },
+          });
+          if (
+            this.sendWs({
+              type: 'commit_native_new_conversation',
+              requestId: reqId,
+              sessionId: this.sessionId,
+              handoffId: params.handoffId,
+              conversationId: params.conversationId,
+              ...(params.filePath ? { filePath: params.filePath } : {}),
+              ...(params.selection ? { selection: params.selection } : {}),
+            })
+          ) {
+            wsTransmitted = true;
+          } else {
+            clearTimeout(timer);
+            this.pendingWsRpcResolvers.delete(reqId);
+            reject(new Error('WS send failed'));
+          }
+        });
+      } catch (err) {
+        if (wsTransmitted) throw err;
+      }
+    }
+
+    const res = await this.callAppTool<{
+      result?: StartConversationResult;
+      snapshot?: DocumentSnapshot;
+    }>('amark_app_conversation', {
+      action: 'commit_native_new',
+      handoffId: params.handoffId,
+      conversationId: params.conversationId,
+      ...(params.filePath ? { filePath: params.filePath } : {}),
+      ...(params.selection ? { selection: params.selection } : {}),
+    });
+    if (res?.snapshot && res.snapshot.workspace) {
+      this.deliverSnapshot(res.snapshot);
+    }
+    return res?.result ?? null;
+  }
+
+  private async abortNativeNewConversation(handoffId: string): Promise<void> {
+    if (!handoffId || this.destroyed) return;
+    if (this.wsReady && this.ws && this.ws.readyState === WebSocket.OPEN) {
+      if (
+        this.sendWs({
+          type: 'abort_native_new_conversation',
+          sessionId: this.sessionId,
+          handoffId,
+        })
+      ) {
+        return;
+      }
+    }
+    try {
+      await this.callAppTool('amark_app_conversation', {
+        action: 'abort_native_new',
+        handoffId,
+      });
+    } catch {
+      // ignore cleanup error
+    }
+  }
+
   async startConversation(params: {
     filePath?: string;
     prompt?: string;
@@ -962,9 +1126,82 @@ export class AdaptiveEditorTransport {
     model?: string;
     selection?: SelectionInfo | null;
     pendingDirective?: PendingHookDirective | null;
+    isCrossWorkspace?: boolean;
   }): Promise<StartConversationResult | null> {
     if (this.destroyed) return null;
     await this.flushPendingSync();
+
+    // Primary Sanctioned Path (macOS & Windows):
+    // When running in a chat-owned pane (`hostCapabilities.message` present), same workspace/project,
+    // and non-empty prompt, invoke Antigravity's native `ui/message` with
+    // `_meta: { "com.google.antigravity/message": { "target": "new" } }`.
+    // Requires zero LS HTTP port or CSRF env vars!
+    const cleanPrompt = params.prompt?.trim() ?? '';
+    const canHostMessage = Boolean(this.app.getHostCapabilities()?.message);
+    if (canHostMessage && !params.isCrossWorkspace && cleanPrompt.length > 0) {
+      const prepared = await this.prepareNativeNewConversation({
+        filePath: params.filePath,
+        prompt: cleanPrompt,
+        selection: params.selection,
+        pendingDirective: params.pendingDirective,
+      });
+      if (prepared?.ok && prepared.handoffId) {
+        try {
+          const msgRes = await this.app.request(
+            {
+              method: 'ui/message',
+              params: {
+                role: 'user',
+                content: [{ type: 'text', text: cleanPrompt }],
+                _meta: {
+                  'com.google.antigravity/message': { target: 'new' },
+                },
+              },
+            },
+            z
+              .object({
+                isError: z.boolean().optional(),
+                _meta: z.record(z.string(), z.unknown()).optional(),
+              })
+              .passthrough()
+          );
+          const agMeta = msgRes?._meta?.['com.google.antigravity/message'] as
+            | { conversationId?: unknown }
+            | undefined;
+          const newCid =
+            !msgRes?.isError && typeof agMeta?.conversationId === 'string'
+              ? agMeta.conversationId.trim()
+              : '';
+          if (newCid) {
+            const committed = await this.commitNativeNewConversation({
+              handoffId: prepared.handoffId,
+              conversationId: newCid,
+              filePath: params.filePath,
+              selection: params.selection,
+            });
+            if (committed) {
+              return committed;
+            }
+          }
+          await this.abortNativeNewConversation(prepared.handoffId);
+          // If host accepted `ui/message` (`!isError`) without returning `conversationId` (older host
+          // that routed to the owning chat), do NOT double-submit or create a duplicate handoff!
+          if (!msgRes?.isError) {
+            return null;
+          }
+        } catch {
+          await this.abortNativeNewConversation(prepared.handoffId);
+          // Fall through to ConversationBridge / fallback handoff if `filePath` is available
+        }
+      }
+      if (!params.filePath) {
+        return null;
+      }
+    }
+
+    if (!params.filePath) {
+      return null;
+    }
 
     const idempotencyKey = `conv_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 

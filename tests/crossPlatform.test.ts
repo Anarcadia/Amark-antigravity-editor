@@ -1,8 +1,11 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { DocumentStore } from '../src/server/documentStore.js';
+import { runHookFromPayload } from '../src/hook/index.js';
 import {
   getPortableFilenameError,
   isInternalPluginOrHiddenDirPlatform,
@@ -191,5 +194,118 @@ describe('Portable release bundle contract (zero bash dependency)', () => {
       }
     );
     expect(JSON.parse(stdout.trim())).toEqual({});
+  });
+});
+
+describe('Cross-platform global handoff isolation (Windows old-chat hijack regression)', () => {
+  it('blocks originating and existing multi-turn sessions from stealing _global_handoff.json while allowing a newly started session to claim it', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'amark-win-handoff-'));
+    try {
+      const dataDir = path.join(tmpRoot, 'plugin_data');
+      const wsRoot = path.join(tmpRoot, 'WorkspaceA');
+      fs.mkdirSync(wsRoot, { recursive: true });
+      const docPath = path.join(wsRoot, 'article.md');
+      fs.writeFileSync(docPath, '# Title\nSelected paragraph to explain.\n', 'utf8');
+
+      const oldOriginCid = '04770d3c-9e05-428e-a82c-24eb482383d9';
+      const oldPeerCid = 'peer-multi-turn-session-001';
+
+      // 1. Seed existing sessions (originating session + an already multi-turn peer session in same workspace)
+      runHookFromPayload(
+        { conversationId: oldOriginCid, workspacePaths: [wsRoot], invocationNum: 1 },
+        'pre-invocation',
+        dataDir,
+        {}
+      );
+      runHookFromPayload(
+        { conversationId: oldPeerCid, workspacePaths: [wsRoot], invocationNum: 1 },
+        'pre-invocation',
+        dataDir,
+        {}
+      );
+
+      // 2. Store runs without LS env vars (reproducing Windows desktop fallback_handoff)
+      const store = new DocumentStore({
+        dataDir,
+        workspaceDir: wsRoot,
+        env: {},
+      });
+      store.openFile(docPath, { sessionId: oldOriginCid });
+
+      const { result, snapshot } = await store.startConversationForFile({
+        sessionId: oldOriginCid,
+        filePath: docPath,
+        prompt: '请解释这个（针对框选段落直接回答，无需修改正文）',
+        selection: {
+          text: 'Selected paragraph to explain.',
+          isEmpty: false,
+          fromLine: 2,
+          toLine: 2,
+          mode: 'wysiwyg',
+        },
+      });
+
+      expect(result.ok).toBe(false);
+      expect(result.mode).toBe('fallback_handoff');
+      expect(snapshot.pendingGlobalHandoff?.originSessionId).toBe(oldOriginCid);
+      expect(snapshot.pendingGlobalHandoff?.excludedSessionIds).toContain(oldOriginCid);
+      expect(snapshot.pendingGlobalHandoff?.excludedSessionIds).toContain(oldPeerCid);
+
+      const globalHandoffPath = path.join(dataDir, 'focus', '_global_handoff.json');
+      expect(fs.existsSync(globalHandoffPath)).toBe(true);
+
+      // 3. User sends messages in oldOriginCid AND oldPeerCid -> MUST NOT claim or delete `_global_handoff.json`!
+      const originTurn1 = runHookFromPayload(
+        { conversationId: oldOriginCid, workspacePaths: [wsRoot], invocationNum: 1 },
+        'pre-invocation',
+        dataDir,
+        {}
+      );
+      const originTurn2 = runHookFromPayload(
+        { conversationId: oldOriginCid, workspacePaths: [wsRoot], invocationNum: 1 },
+        'pre-invocation',
+        dataDir,
+        {}
+      );
+      const peerTurn = runHookFromPayload(
+        { conversationId: oldPeerCid, workspacePaths: [wsRoot], invocationNum: 1 },
+        'pre-invocation',
+        dataDir,
+        {}
+      );
+
+      expect(JSON.stringify(originTurn1)).not.toContain('接力');
+      expect(JSON.stringify(originTurn2)).not.toContain('接力');
+      expect(JSON.stringify(peerTurn)).not.toContain('接力');
+      expect(fs.existsSync(globalHandoffPath)).toBe(true);
+      expect(store.getSnapshot(oldOriginCid).pendingGlobalHandoff).not.toBeNull();
+
+      // 4. User manually creates a brand-new conversation (`SessionStart` initially lacks workspacePaths,
+      //    then Turn-1 `PreInvocation` supplies `workspacePaths: [wsRoot]`) -> MUST claim cleanly!
+      const brandNewCid = 'brand-new-session-999';
+      const newStartNoWs = runHookFromPayload(
+        { conversationId: brandNewCid, workspacePaths: [] },
+        'session-start',
+        dataDir,
+        {}
+      );
+      expect(newStartNoWs).toEqual({});
+      expect(fs.existsSync(globalHandoffPath)).toBe(true);
+
+      const newTurn1Claim = runHookFromPayload(
+        { conversationId: brandNewCid, workspacePaths: [wsRoot], invocationNum: 1 },
+        'pre-invocation',
+        dataDir,
+        {}
+      );
+      expect(JSON.stringify(newTurn1Claim)).toContain('article.md');
+      expect(JSON.stringify(newTurn1Claim)).toContain('Selected paragraph to explain.');
+      expect(fs.existsSync(globalHandoffPath)).toBe(false);
+
+      // Server snapshot immediately reflects that `_global_handoff.json` was consumed on disk!
+      expect(store.getSnapshot(oldOriginCid).pendingGlobalHandoff).toBeNull();
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
   });
 });

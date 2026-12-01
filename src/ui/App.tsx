@@ -159,6 +159,8 @@ export const AppRoot: React.FC<AppRootProps> = ({
     }) | null
   >(null);
   const [startChatTarget, setStartChatTarget] = useState<StartConversationTarget | null>(null);
+  const startChatTargetRef = useRef<StartConversationTarget | null>(null);
+  startChatTargetRef.current = startChatTarget;
   const [startingChat, setStartingChat] = useState(false);
   const [activatedChatBanner, setActivatedChatBanner] = useState<string | null>(null);
   const [tocOpen, setTocOpen] = useState(false);
@@ -864,6 +866,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
       if (startingChatInFlightRef.current) return;
       startingChatInFlightRef.current = true;
       setStartingChat(true);
+      const modalIsCrossWorkspace = startChatTargetRef.current?.preview?.isCrossWorkspace;
       void (async () => {
         try {
           const cur = snapshotRef.current;
@@ -880,6 +883,10 @@ export const AppRoot: React.FC<AppRootProps> = ({
                   curLocale
                 )}`.trim()
               : trimmedPrompt;
+          const isCrossWs = Boolean(
+            modalIsCrossWorkspace ??
+              (cur?.activeDocWorkspace?.isCrossWorkspace && !cur?.isArtifactFile)
+          );
 
           if (cur && cur.hasActiveDocument && cur.docId && effectiveSel) {
             transportRef.current?.scheduleSync({
@@ -892,21 +899,38 @@ export const AppRoot: React.FC<AppRootProps> = ({
             await transportRef.current?.flushPendingSync();
           }
 
-          if (filePath) {
+          if (filePath || (caps.canMessage && finalPrompt.length > 0)) {
             const res = await transportRef.current?.startConversation({
-              filePath,
+              ...(filePath ? { filePath } : {}),
               prompt: finalPrompt,
               selection: effectiveSel,
+              isCrossWorkspace: isCrossWs,
             });
-            setStartChatTarget(null);
-            if (res?.ok && res.conversationId) {
-              notifyOuterConversationActivated(res.conversationId);
+            if (res) {
+              setStartChatTarget(null);
+              if (res.ok && res.conversationId) {
+                notifyOuterConversationActivated(res.conversationId);
+              }
+              if (res.mode === 'fallback_handoff') {
+                if (finalPrompt) {
+                  try {
+                    void navigator.clipboard?.writeText(finalPrompt);
+                  } catch {
+                    // clipboard optional
+                  }
+                }
+                setActivatedChatBanner(
+                  snapshotRef.current?.pendingGlobalHandoff ? null : res.message
+                );
+              } else if (res.message) {
+                setActivatedChatBanner(res.message);
+              }
+              return;
             }
-            if (res?.message) {
-              setActivatedChatBanner(res.message);
-            }
-          } else if (effectiveSel) {
-            // Unmapped virtual buffer fallback (`antigravity-file://` outside workspace)
+          }
+
+          if (effectiveSel) {
+            // Unmapped virtual buffer fallback (`antigravity-file://` outside workspace when host message unavailable)
             if (finalPrompt) {
               try {
                 void navigator.clipboard?.writeText(finalPrompt);
@@ -928,7 +952,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
         }
       })();
     },
-    [caps.canContext, notifyOuterConversationActivated]
+    [caps.canContext, caps.canMessage, notifyOuterConversationActivated]
   );
 
   const handleQuickAiAction = useCallback(
@@ -1001,13 +1025,15 @@ export const AppRoot: React.FC<AppRootProps> = ({
               curLocale
             )}`.trim();
 
-      // Reverse-activate a workspace-matched new conversation if document has a real filePath
-      if (cur?.filePath) {
+      const isCrossWs = Boolean(cur?.activeDocWorkspace?.isCrossWorkspace && !cur?.isArtifactFile);
+
+      // Reverse-activate a workspace-matched new conversation via native `ui/message(target="new")` or ConversationBridge
+      if (cur?.filePath || caps.canMessage) {
         if (startingChatInFlightRef.current) return;
         startingChatInFlightRef.current = true;
         void (async () => {
           try {
-            if (cur.hasActiveDocument && cur.docId) {
+            if (cur && cur.hasActiveDocument && cur.docId) {
               transportRef.current?.scheduleSync({
                 docId: cur.docId,
                 content: localContentRef.current,
@@ -1018,16 +1044,41 @@ export const AppRoot: React.FC<AppRootProps> = ({
               await transportRef.current?.flushPendingSync();
             }
             const res = await transportRef.current?.startConversation({
-              filePath: cur.filePath!,
+              ...(cur?.filePath ? { filePath: cur.filePath } : {}),
               prompt: handoffPrompt,
               selection: sel,
               pendingDirective: quickTranslateDirective,
+              isCrossWorkspace: isCrossWs,
             });
-            if (res?.ok && res.conversationId) {
-              notifyOuterConversationActivated(res.conversationId);
+            if (res) {
+              if (res.ok && res.conversationId) {
+                notifyOuterConversationActivated(res.conversationId);
+              }
+              if (res.mode === 'fallback_handoff') {
+                try {
+                  void navigator.clipboard?.writeText(handoffPrompt);
+                } catch {
+                  // clipboard optional
+                }
+                setActivatedChatBanner(
+                  snapshotRef.current?.pendingGlobalHandoff ? null : res.message
+                );
+              } else if (res.message) {
+                setActivatedChatBanner(res.message);
+              }
+              return;
             }
-            if (res?.message) {
-              setActivatedChatBanner(res.message);
+            if (!cur?.filePath) {
+              try {
+                void navigator.clipboard?.writeText(handoffPrompt);
+              } catch {
+                // clipboard optional
+              }
+              await transportRef.current?.queueGlobalHandoff(
+                handoffPrompt,
+                sel,
+                quickTranslateDirective
+              );
             }
           } finally {
             startingChatInFlightRef.current = false;
@@ -1174,7 +1225,9 @@ export const AppRoot: React.FC<AppRootProps> = ({
         mode,
       };
 
-      if (cur.filePath) {
+      const isCrossWs = Boolean(cur.activeDocWorkspace?.isCrossWorkspace && !cur.isArtifactFile);
+
+      if (cur.filePath || caps.canMessage) {
         if (startingChatInFlightRef.current) return;
         startingChatInFlightRef.current = true;
         void (async () => {
@@ -1190,16 +1243,37 @@ export const AppRoot: React.FC<AppRootProps> = ({
               await transportRef.current?.flushPendingSync();
             }
             const res = await transportRef.current?.startConversation({
-              filePath: cur.filePath!,
+              ...(cur.filePath ? { filePath: cur.filePath } : {}),
               prompt: msg,
               selection: fallbackSel,
               pendingDirective: directive,
+              isCrossWorkspace: isCrossWs,
             });
-            if (res?.ok && res.conversationId) {
-              notifyOuterConversationActivated(res.conversationId);
+            if (res) {
+              if (res.ok && res.conversationId) {
+                notifyOuterConversationActivated(res.conversationId);
+              }
+              if (res.mode === 'fallback_handoff') {
+                try {
+                  void navigator.clipboard?.writeText(msg);
+                } catch {
+                  // clipboard optional
+                }
+                setActivatedChatBanner(
+                  snapshotRef.current?.pendingGlobalHandoff ? null : res.message
+                );
+              } else if (res.message) {
+                setActivatedChatBanner(res.message);
+              }
+              return;
             }
-            if (res?.message) {
-              setActivatedChatBanner(res.message);
+            if (!cur.filePath) {
+              try {
+                void navigator.clipboard?.writeText(msg);
+              } catch {
+                // clipboard optional
+              }
+              await transportRef.current?.queueGlobalHandoff(msg, fallbackSel, directive);
             }
           } finally {
             startingChatInFlightRef.current = false;
@@ -1447,6 +1521,30 @@ export const AppRoot: React.FC<AppRootProps> = ({
               </button>
             </div>
           )}
+          {snapshot.pendingGlobalHandoff && (
+            <div className="vmark-global-handoff-banner">
+              <div style={{ minWidth: 0 }}>
+                <strong>{m.app.handoffTitle}</strong>
+                <span>
+                  {formatMsg(m.app.handoffBodyPrefix, {
+                    prompt: snapshot.pendingGlobalHandoff.promptPrefix,
+                    from: snapshot.pendingGlobalHandoff.fromLine,
+                    to: snapshot.pendingGlobalHandoff.toLine,
+                  })}
+                  <strong>{m.app.handoffBodyNewChat}</strong>
+                  {m.app.handoffBodySuffix}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="vmark-btn"
+                style={{ height: 22, fontSize: 11, flexShrink: 0 }}
+                onClick={() => void transportRef.current?.clearGlobalHandoff()}
+              >
+                {m.toolbar.cancelBtn}
+              </button>
+            </div>
+          )}
           <WorkspaceHome
             workspace={snapshot.workspace}
             recentFiles={snapshot.recentFiles}
@@ -1469,6 +1567,8 @@ export const AppRoot: React.FC<AppRootProps> = ({
           <StartConversationModal
             target={startChatTarget}
             submitting={startingChat}
+            canHostMessage={caps.canMessage}
+            canBridgeCreate={Boolean(snapshot.canCreateConversation)}
             onSubmit={handleSubmitStartChatModal}
             onCancel={() => setStartChatTarget(null)}
           />
@@ -1591,7 +1691,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
             </div>
           </div>
         )}
-        {!caps.canMessage && snapshot.pendingGlobalHandoff && (
+        {snapshot.pendingGlobalHandoff && (
           <div className="vmark-global-handoff-banner">
             <div style={{ minWidth: 0 }}>
               <strong>{m.app.handoffTitle}</strong>
@@ -1804,6 +1904,8 @@ export const AppRoot: React.FC<AppRootProps> = ({
         <StartConversationModal
           target={startChatTarget}
           submitting={startingChat}
+          canHostMessage={caps.canMessage}
+          canBridgeCreate={Boolean(snapshot.canCreateConversation)}
           onSubmit={handleSubmitStartChatModal}
           onCancel={() => setStartChatTarget(null)}
         />

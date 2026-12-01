@@ -369,6 +369,10 @@ export const EN_MESSAGES: AmarkMessages = {
     modalSelectionAttachedLabel: 'Selection attached ({count} words): "{quote}"',
     modalHint:
       'Creates a conversation in the article’s workspace and automatically mounts this document in the right Amark pane on Turn 1 (⌘Enter / Ctrl+Enter).',
+    modalBlankFallbackHint:
+      'Enter an opening prompt to create a new conversation automatically; leaving it blank queues a handoff (click "New Conversation" in the left sidebar and send any message to resume).',
+    modalQueueFallbackHint:
+      'Direct conversation creation is unavailable in this view: clicking below queues this document & selection (and copies your prompt) — then click "New Conversation" in the left sidebar and send any message to resume.',
     starterReviewLabel: 'Review & Critique',
     starterReviewPrompt:
       'Please read "{doc}" thoroughly and suggest concrete improvements for structure, flow, and clarity.',
@@ -381,6 +385,8 @@ export const EN_MESSAGES: AmarkMessages = {
     cancelBtn: 'Cancel',
     submitBlankBtn: 'Create Blank Chat',
     submitWithPromptBtn: 'Start Conversation',
+    submitQueueBlankBtn: 'Queue Blank Handoff',
+    submitQueueWithPromptBtn: 'Queue Writing Handoff',
     submittingBtn: 'Activating…',
     askNewWindowTip:
       'Open a new conversation in this article’s workspace with your current selection attached',

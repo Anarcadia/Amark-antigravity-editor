@@ -340,5 +340,84 @@ describe('SelectionBubbleBar left-top narrow drawer lifecycle', () => {
       '帮我把这段待办拆成早晚两块',
       pos.sel
     );
+
+    // When bridgeReady=false & canHostMessage=false (Global standalone view), modal explicitly warns and switches button to "写入接力队列"
+    act(() => {
+      root.render(
+        React.createElement(I18nProvider, {
+          locale: 'zh-CN',
+          children: React.createElement(StartConversationModal, {
+            target: {
+              filePath: 'C:\\Users\\bao\\Vault\\计划.md',
+              fileName: '计划.md',
+              preview: {
+                filePath: 'C:\\Users\\bao\\Vault\\计划.md',
+                workspaceRoot: 'C:\\Users\\bao\\Vault',
+                workspaceName: 'Vault',
+                projectId: null,
+                isCrossWorkspace: false,
+                bridgeReady: false,
+              },
+              selection: pos.sel,
+            },
+            submitting: false,
+            canHostMessage: false,
+            canBridgeCreate: false,
+            onSubmit: onModalSubmit,
+            onCancel: vi.fn(),
+          }),
+        })
+      );
+    });
+    expect(container.textContent).toContain('未开放自动建窗接口');
+    const taGlobal = container.querySelector('textarea') as HTMLTextAreaElement;
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(
+        window.HTMLTextAreaElement.prototype,
+        'value'
+      )?.set;
+      setter?.call(taGlobal, '请解释这个');
+      taGlobal.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(container.textContent).toContain('写入接力队列');
+
+    // When bridgeReady=false BUT canHostMessage=true (aux_pane on Windows), entering a prompt promotes button to "发起新对话" (native ui/message target="new")
+    act(() => {
+      root.render(
+        React.createElement(I18nProvider, {
+          locale: 'zh-CN',
+          children: React.createElement(StartConversationModal, {
+            target: {
+              filePath: 'C:\\Users\\bao\\Vault\\计划.md',
+              fileName: '计划.md',
+              preview: {
+                filePath: 'C:\\Users\\bao\\Vault\\计划.md',
+                workspaceRoot: 'C:\\Users\\bao\\Vault',
+                workspaceName: 'Vault',
+                projectId: null,
+                isCrossWorkspace: false,
+                bridgeReady: false,
+              },
+              selection: pos.sel,
+            },
+            submitting: false,
+            canHostMessage: true,
+            canBridgeCreate: false,
+            onSubmit: onModalSubmit,
+            onCancel: vi.fn(),
+          }),
+        })
+      );
+    });
+    const taAux = container.querySelector('textarea') as HTMLTextAreaElement;
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(
+        window.HTMLTextAreaElement.prototype,
+        'value'
+      )?.set;
+      setter?.call(taAux, '请解释这个');
+      taAux.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(container.textContent).toContain('发起新对话');
   });
 });

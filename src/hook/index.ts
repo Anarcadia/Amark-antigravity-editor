@@ -65,7 +65,18 @@ interface ClaimableDirectiveRecord {
   revision?: string;
 }
 
+interface PersistedHookSessionRecord {
+  conversationId?: string;
+  workspaceRoot?: string;
+  projectId?: string;
+  artifactDirectoryPath?: string;
+  firstSeenAt?: string;
+  hasPriorTurn?: boolean;
+  updatedAt?: string;
+}
+
 const HANDOFF_TTL_MS = 20 * 60 * 1000;
+const NATIVE_NEW_HANDOFF_TTL_MS = 30 * 1000;
 const SELECTION_TTL_MS = 15 * 60 * 1000;
 const DIRECTIVE_TTL_MS = 5 * 60 * 1000;
 
@@ -296,20 +307,86 @@ function tryClaimDirectedHandoff(focusDir: string, cid: string): GlobalChatHando
 }
 
 /**
- * Atomically claim workspace-matched `_global_handoff.json` (manual fallback when ConversationService is offline).
+ * Verify that `cid` is a genuinely newly created conversation (never the originating session
+ * and never an already-active multi-turn conversation in the same workspace).
  */
-function tryClaimGlobalHandoff(
-  focusDir: string,
-  sessionsDir: string,
+function isSessionEligibleForUnboundHandoff(
+  peek: GlobalChatHandoff,
   cid: string,
-  resolvedWs: string
-): GlobalChatHandoff | null {
-  const handoffPath = path.join(focusDir, '_global_handoff.json');
+  resolvedWs: string,
+  prevSession: PersistedHookSessionRecord | null,
+  isPreInvocation: boolean,
+  hadPriorInjectedTrack: boolean
+): boolean {
+  // 1. Never allow the originating conversation to consume its own new-chat handoff
+  if (peek.originSessionId && cid === peek.originSessionId) {
+    return false;
+  }
+
+  // 2. Never allow any conversation that already existed when the handoff was queued
+  if (Array.isArray(peek.excludedSessionIds) && peek.excludedSessionIds.includes(cid)) {
+    return false;
+  }
+
+  // 3. Workspace boundary check:
+  //    - If handoff specifies a workspaceRoot, require `resolvedWs` to match it;
+  //    - If handoff has empty workspaceRoot (scratch/no-workspace chat), only allow no-workspace chats.
+  if (peek.workspaceRoot) {
+    if (!resolvedWs || !isSameFsPath(peek.workspaceRoot, resolvedWs)) {
+      return false;
+    }
+  } else if (resolvedWs) {
+    return false;
+  }
+
+  // 4. On PreInvocation, strictly reject conversations that already completed or started prior turns
+  if (isPreInvocation) {
+    if (prevSession?.hasPriorTurn || hadPriorInjectedTrack) {
+      return false;
+    }
+    const handoffCreatedMs = peek.createdAt ? Date.parse(peek.createdAt) : NaN;
+    const sessionFirstSeenMs = prevSession?.firstSeenAt ? Date.parse(prevSession.firstSeenAt) : NaN;
+    // Allow 1.5s clock skew tolerance for brand-new sessions whose SessionStart ran moments ago
+    if (
+      Number.isFinite(handoffCreatedMs) &&
+      Number.isFinite(sessionFirstSeenMs) &&
+      sessionFirstSeenMs < handoffCreatedMs - 1500
+    ) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+/**
+ * Atomically claim an unbound new-session handoff file (`_native_new_handoff.json` or `_global_handoff.json`).
+ */
+function tryClaimUnboundHandoffFile(params: {
+  handoffPath: string;
+  ttlMs: number;
+  sessionsDir: string;
+  cid: string;
+  resolvedWs: string;
+  prevSession: PersistedHookSessionRecord | null;
+  isPreInvocation: boolean;
+  hadPriorInjectedTrack: boolean;
+}): GlobalChatHandoff | null {
+  const {
+    handoffPath,
+    ttlMs,
+    sessionsDir,
+    cid,
+    resolvedWs,
+    prevSession,
+    isPreInvocation,
+    hadPriorInjectedTrack,
+  } = params;
   const peek = readJsonSafe<GlobalChatHandoff>(handoffPath);
   if (!peek) return null;
 
   const ageMs = peek.createdAt ? Date.now() - Date.parse(peek.createdAt) : Infinity;
-  if (ageMs < 0 || ageMs > HANDOFF_TTL_MS) {
+  if (ageMs < 0 || ageMs > ttlMs) {
     try {
       fs.unlinkSync(handoffPath);
     } catch {
@@ -318,16 +395,24 @@ function tryClaimGlobalHandoff(
     return null;
   }
 
-  // Do NOT allow an unrelated workspace or background worker to steal the user's global handoff
-  if (!resolvedWs || (peek.workspaceRoot && !isSameFsPath(peek.workspaceRoot, resolvedWs))) {
+  if (
+    !isSessionEligibleForUnboundHandoff(
+      peek,
+      cid,
+      resolvedWs,
+      prevSession,
+      isPreInvocation,
+      hadPriorInjectedTrack
+    )
+  ) {
     return null;
   }
 
-  const claimPath = `${handoffPath}.claim.${process.pid}.${cid}`;
+  const claimPath = `${handoffPath}.claim.${process.pid}.${cid}.${Date.now()}`;
   try {
     fs.renameSync(handoffPath, claimPath);
   } catch {
-    // Another session claimed it first
+    // Another eligible session claimed it first
     return null;
   }
 
@@ -347,6 +432,49 @@ function tryClaimGlobalHandoff(
     })
   );
   return claimed;
+}
+
+function tryClaimNewConversationHandoff(params: {
+  focusDir: string;
+  sessionsDir: string;
+  cid: string;
+  resolvedWs: string;
+  prevSession: PersistedHookSessionRecord | null;
+  isPreInvocation: boolean;
+  hadPriorInjectedTrack: boolean;
+}): GlobalChatHandoff | null {
+  const {
+    focusDir,
+    sessionsDir,
+    cid,
+    resolvedWs,
+    prevSession,
+    isPreInvocation,
+    hadPriorInjectedTrack,
+  } = params;
+
+  const nativeClaim = tryClaimUnboundHandoffFile({
+    handoffPath: path.join(focusDir, '_native_new_handoff.json'),
+    ttlMs: NATIVE_NEW_HANDOFF_TTL_MS,
+    sessionsDir,
+    cid,
+    resolvedWs,
+    prevSession,
+    isPreInvocation,
+    hadPriorInjectedTrack,
+  });
+  if (nativeClaim) return nativeClaim;
+
+  return tryClaimUnboundHandoffFile({
+    handoffPath: path.join(focusDir, '_global_handoff.json'),
+    ttlMs: HANDOFF_TTL_MS,
+    sessionsDir,
+    cid,
+    resolvedWs,
+    prevSession,
+    isPreInvocation,
+    hadPriorInjectedTrack,
+  });
 }
 
 export function runHookFromPayload(
@@ -383,6 +511,14 @@ export function runHookFromPayload(
   const focusDir = path.join(dataDir, 'focus');
   const exactFocusPath = cid ? path.join(focusDir, `${cid}.json`) : '';
   const focus = exactFocusPath ? readJsonSafe<FocusFilePayload>(exactFocusPath) : null;
+  const hadPriorInjectedTrack = cid
+    ? fs.existsSync(path.join(focusDir, `${cid}.injected.json`))
+    : false;
+  // Snapshot prior session state BEFORE updating `sessions/<cid>.json` so Turn-1 PreInvocation
+  // accurately sees `hasPriorTurn === false` while multi-turn sessions see `hasPriorTurn === true`!
+  const sessionFile = cid ? path.join(sessionsDir, `${cid}.json`) : '';
+  const prevSession = sessionFile ? readJsonSafe<PersistedHookSessionRecord>(sessionFile) : null;
+
   // Prefer lightweight `focus.locale` on PreInvocation hot path (`P2-7`); only read `state.json` if absent
   const rawLocale =
     focus?.locale ??
@@ -390,52 +526,56 @@ export function runHookFromPayload(
       ?.locale;
   const effLocale = resolveEffectiveLocale(rawLocale);
 
-  // Persist session -> workspaceRoot, projectId & artifactDirectoryPath only when absent or changed
-  if (cid && (resolvedWs || resolvedArtifactDir || resolvedProjectId)) {
-    const sessionFile = path.join(sessionsDir, `${cid}.json`);
-    const existing = readJsonSafe<{
-      workspaceRoot?: string;
-      projectId?: string;
-      artifactDirectoryPath?: string;
-    }>(sessionFile);
-    const nextWs = resolvedWs || existing?.workspaceRoot || '';
-    const nextArt = resolvedArtifactDir || existing?.artifactDirectoryPath || '';
-    const nextProj = resolvedProjectId || existing?.projectId || '';
+  // Persist session -> workspaceRoot, projectId, artifactDirectoryPath, firstSeenAt & hasPriorTurn
+  if (cid) {
+    const nowIso = new Date().toISOString();
+    const firstSeenAt = prevSession?.firstSeenAt || prevSession?.updatedAt || nowIso;
+    const nextHasPriorTurn = Boolean(prevSession?.hasPriorTurn || isPreInvocation);
+    const nextWs = resolvedWs || prevSession?.workspaceRoot || '';
+    const nextArt = resolvedArtifactDir || prevSession?.artifactDirectoryPath || '';
+    const nextProj = resolvedProjectId || prevSession?.projectId || '';
     const wsChanged = Boolean(
-      nextWs && (!existing?.workspaceRoot || !isSameFsPath(existing.workspaceRoot, nextWs))
+      nextWs && (!prevSession?.workspaceRoot || !isSameFsPath(prevSession.workspaceRoot, nextWs))
     );
     const artChanged = Boolean(
       nextArt &&
-        (!existing?.artifactDirectoryPath ||
-          !isSameFsPath(existing.artifactDirectoryPath, nextArt))
+        (!prevSession?.artifactDirectoryPath ||
+          !isSameFsPath(prevSession.artifactDirectoryPath, nextArt))
     );
-    const projChanged = Boolean(nextProj && existing?.projectId !== nextProj);
-    if (wsChanged || artChanged || projChanged) {
+    const projChanged = Boolean(nextProj && prevSession?.projectId !== nextProj);
+    const lifecycleChanged =
+      !prevSession?.firstSeenAt || Boolean(prevSession?.hasPriorTurn) !== nextHasPriorTurn;
+
+    if (wsChanged || artChanged || projChanged || lifecycleChanged) {
       const record = JSON.stringify(
         {
           conversationId: cid,
+          firstSeenAt,
+          hasPriorTurn: nextHasPriorTurn,
           ...(nextWs ? { workspaceRoot: nextWs } : {}),
           ...(nextProj ? { projectId: nextProj } : {}),
           ...(nextArt ? { artifactDirectoryPath: nextArt } : {}),
-          updatedAt: new Date().toISOString(),
+          updatedAt: nowIso,
         },
         null,
         2
       );
       atomicWriteFileSyncCrossPlatform(sessionFile, record);
-      if (!isPreInvocation) {
+      if (!isPreInvocation && (nextWs || nextProj || nextArt)) {
         atomicWriteFileSyncCrossPlatform(path.join(sessionsDir, '_latest.json'), record);
       }
-    } else if (!isPreInvocation) {
+    } else if (!isPreInvocation && (nextWs || nextProj || nextArt)) {
       atomicWriteFileSyncCrossPlatform(
         path.join(sessionsDir, '_latest.json'),
         JSON.stringify(
           {
             conversationId: cid,
+            firstSeenAt,
+            hasPriorTurn: nextHasPriorTurn,
             ...(nextWs ? { workspaceRoot: nextWs } : {}),
             ...(nextProj ? { projectId: nextProj } : {}),
             ...(nextArt ? { artifactDirectoryPath: nextArt } : {}),
-            updatedAt: new Date().toISOString(),
+            updatedAt: nowIso,
           },
           null,
           2
@@ -446,11 +586,19 @@ export function runHookFromPayload(
 
   if (!cid) return {};
 
-  // SessionStart: Check Targeted or Global -> New Conversation Handoff
+  // SessionStart: Check Targeted, Native-New, or Global -> New Conversation Handoff
   if (!isPreInvocation) {
     const handoff =
       tryClaimDirectedHandoff(focusDir, cid) ??
-      tryClaimGlobalHandoff(focusDir, sessionsDir, cid, resolvedWs);
+      tryClaimNewConversationHandoff({
+        focusDir,
+        sessionsDir,
+        cid,
+        resolvedWs,
+        prevSession,
+        isPreInvocation: false,
+        hadPriorInjectedTrack,
+      });
     if (handoff) {
       if (handoff.filePath) {
         atomicWriteFileSyncCrossPlatform(
@@ -555,12 +703,31 @@ export function runHookFromPayload(
   const isFirstStepOfTurn =
     typeof payload.invocationNum !== 'number' || payload.invocationNum <= 1;
 
-  // 0) Consume targeted `handoff_<cid>.json` (any step until claimed) or workspace-matched `_global_handoff.json` (first step only)
+  // 0) Consume targeted `handoff_<cid>.json` (any step until claimed) or strictly new-session-isolated `_native_new_handoff.json` / `_global_handoff.json` (Turn-1 Step-1 only)
   let handoffIncludedSelection = false;
   const handoff =
     tryClaimDirectedHandoff(focusDir, cid) ??
-    (isFirstStepOfTurn ? tryClaimGlobalHandoff(focusDir, sessionsDir, cid, resolvedWs) : null);
+    (isFirstStepOfTurn
+      ? tryClaimNewConversationHandoff({
+          focusDir,
+          sessionsDir,
+          cid,
+          resolvedWs,
+          prevSession,
+          isPreInvocation: true,
+          hadPriorInjectedTrack,
+        })
+      : null);
   if (handoff) {
+    if (handoff.filePath) {
+      atomicWriteFileSyncCrossPlatform(
+        path.join(sessionsDir, `${cid}.preload.json`),
+        JSON.stringify({
+          filePath: handoff.filePath,
+          workspaceRoot: resolvedWs || handoff.workspaceRoot,
+        })
+      );
+    }
     blocks.push(buildHandoffPromptBlock(handoff, resolvedWs || handoff.workspaceRoot, effLocale));
     if (handoff.selectedText && handoff.selectedText.trim()) {
       handoffIncludedSelection = true;

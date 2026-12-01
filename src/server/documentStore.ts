@@ -31,6 +31,7 @@ import {
   type DocumentSnapshot,
   type GlobalChatHandoff,
   type LastAiEditInfo,
+  type NativeNewConversationPrepared,
   type PendingHookDirective,
   type PinnedQuote,
   type PluginUpdateStatus,
@@ -1076,13 +1077,100 @@ export class DocumentStore {
   }
 
   private getActiveGlobalHandoff(): GlobalChatHandoff | null {
-    if (!this.pendingGlobalHandoff) return null;
-    const age = Date.now() - Date.parse(this.pendingGlobalHandoff.createdAt);
-    if (age < 0 || age > HANDOFF_TTL_MS) {
+    const handoffPath = path.join(this.focusDir, '_global_handoff.json');
+    if (!this.pendingGlobalHandoff) {
+      if (!fs.existsSync(handoffPath)) return null;
+      try {
+        const fromDisk = JSON.parse(fs.readFileSync(handoffPath, 'utf8')) as GlobalChatHandoff;
+        const diskAge = fromDisk?.createdAt ? Date.now() - Date.parse(fromDisk.createdAt) : Infinity;
+        if (diskAge >= 0 && diskAge <= HANDOFF_TTL_MS) {
+          this.pendingGlobalHandoff = fromDisk;
+          return fromDisk;
+        }
+      } catch {
+        // ignore malformed disk handoff
+      }
+      return null;
+    }
+    if (!fs.existsSync(handoffPath)) {
       this.pendingGlobalHandoff = null;
       return null;
     }
+    const age = Date.now() - Date.parse(this.pendingGlobalHandoff.createdAt);
+    if (age < 0 || age > HANDOFF_TTL_MS) {
+      this.pendingGlobalHandoff = null;
+      try {
+        fs.unlinkSync(handoffPath);
+      } catch {
+        // ignore
+      }
+      return null;
+    }
     return this.pendingGlobalHandoff;
+  }
+
+  private collectExistingConversationIds(originSessionId?: string | null): string[] {
+    const SAFE_CID_RE = /^[A-Za-z0-9._-]{1,128}$/;
+    const seen = new Set<string>();
+    const add = (raw?: string | null) => {
+      const clean = raw?.trim();
+      if (!clean || clean === DEFAULT_SESSION_ID || !SAFE_CID_RE.test(clean)) return;
+      seen.add(clean);
+    };
+
+    add(originSessionId);
+    for (const sid of this.sessions.keys()) {
+      add(sid);
+    }
+
+    try {
+      if (fs.existsSync(this.sessionsDir)) {
+        for (const name of fs.readdirSync(this.sessionsDir)) {
+          if (
+            !name.endsWith('.json') ||
+            name.startsWith('_') ||
+            name.endsWith('.preload.json') ||
+            name.endsWith('.consumed.json')
+          ) {
+            continue;
+          }
+          add(name.slice(0, -5));
+        }
+      }
+    } catch {
+      // ignore
+    }
+
+    try {
+      if (fs.existsSync(this.focusDir)) {
+        for (const name of fs.readdirSync(this.focusDir)) {
+          if (
+            !name.endsWith('.json') ||
+            name.startsWith('_') ||
+            name.startsWith('handoff_') ||
+            name.startsWith('directive_') ||
+            name.endsWith('.injected.json')
+          ) {
+            continue;
+          }
+          add(name.slice(0, -5));
+        }
+      }
+    } catch {
+      // ignore
+    }
+
+    const list = Array.from(seen);
+    if (list.length <= 250) return list;
+    const pinnedOrigin =
+      originSessionId && originSessionId !== DEFAULT_SESSION_ID && SAFE_CID_RE.test(originSessionId)
+        ? originSessionId
+        : null;
+    const sliced = list.slice(-250);
+    if (pinnedOrigin && !sliced.includes(pinnedOrigin)) {
+      sliced[0] = pinnedOrigin;
+    }
+    return sliced;
   }
 
   private toSnapshot(session: SessionView, doc: InternalDoc | null): DocumentSnapshot {
@@ -2540,8 +2628,10 @@ export class DocumentStore {
       session.sessionId,
       `rev-${doc.revisionNum}`
     );
+    const originSid = session.sessionId !== DEFAULT_SESSION_ID ? session.sessionId : null;
+    const excludedSessionIds = this.collectExistingConversationIds(originSid);
     const handoff: GlobalChatHandoff = {
-      id: `handoff_${Date.now().toString(36)}`,
+      id: `handoff_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
       filePath: doc.filePath.startsWith('antigravity-file://') ? null : doc.filePath,
       docTitle: doc.title,
       workspaceRoot: session.workspaceRoot,
@@ -2551,10 +2641,13 @@ export class DocumentStore {
       toLine: params.selection.toLine,
       promptPrefix: params.promptPrefix.trim(),
       ...(sanitizedDirective ? { pendingDirective: sanitizedDirective } : {}),
+      originSessionId: originSid,
+      preferNewSession: true,
+      excludedSessionIds,
       createdAt: new Date().toISOString(),
     };
     this.pendingGlobalHandoff = handoff;
-    atomicWriteFileSync(
+    atomicWriteFileSyncCrossPlatform(
       path.join(this.focusDir, '_global_handoff.json'),
       JSON.stringify(handoff, null, 2)
     );
@@ -3086,6 +3179,8 @@ export class DocumentStore {
     // Flush any edits made while `createConversation` was in flight and refresh revision
     this.flushAllDirtyToDisk();
     const finalRevision = targetDoc ? `rev-${targetDoc.revisionNum}` : initialRevision;
+    const originSid = session.sessionId !== DEFAULT_SESSION_ID ? session.sessionId : null;
+    const excludedSessionIds = this.collectExistingConversationIds(originSid);
 
     const handoff: GlobalChatHandoff = {
       id: `handoff_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
@@ -3100,6 +3195,9 @@ export class DocumentStore {
       ...(sanitizedDirective
         ? { pendingDirective: { ...sanitizedDirective, baseRevision: finalRevision } }
         : {}),
+      originSessionId: originSid,
+      preferNewSession: true,
+      excludedSessionIds,
       autoActivated: created.ok,
       promptAlreadySubmitted: created.ok && !isIdleOnly,
       idlePreloadOnly: isIdleOnly,
@@ -3114,10 +3212,10 @@ export class DocumentStore {
       this.emitSessionChange(session.sessionId);
       const fallbackMsg =
         loc === 'en'
-          ? `Queued handoff for "${resolved.workspaceName}" (ConversationService offline — click New Conversation in the left sidebar to resume).`
+          ? `Queued handoff for "${resolved.workspaceName}" (ConversationService offline — click New Conversation in the left sidebar and send any message to resume).`
           : loc === 'ja'
-            ? `「${resolved.workspaceName}」向けの連携指示を待機キューに保存しました（左サイドバーの「新しいチャット」から開始できます）。`
-            : `已为「${resolved.workspaceName}」排队写作指令（当前宿主未开放直连创建接口，点击左侧栏「新建对话」即可自动接力）。`;
+            ? `「${resolved.workspaceName}」向けの連携指示を待機キューに保存しました（左サイドバーの「新しいチャット」を作成して任意のメッセージを送信すると引き継ぎます）。`
+            : `已为「${resolved.workspaceName}」排队写作指令（当前环境未开放后台直连建窗，请点击左侧栏「新建对话」并发送任意消息自动接力）。`;
       return {
         result: {
           ok: false,
@@ -3132,59 +3230,14 @@ export class DocumentStore {
     }
 
     const newCid = created.conversationId;
-
-    // Write session-targeted `focus/handoff_<newCid>.json` directly (never touching `_global_handoff.json`!)
-    // so concurrent conversations or swarm workers in the same workspace can NEVER steal it!
-    atomicWriteFileSyncCrossPlatform(
-      path.join(this.focusDir, `handoff_${newCid}.json`),
-      JSON.stringify(handoff, null, 2)
-    );
-
-    // Bind new session -> workspaceRoot + preload file immediately on disk & in memory
-    atomicWriteFileSyncCrossPlatform(
-      path.join(this.sessionsDir, `${newCid}.json`),
-      JSON.stringify(
-        {
-          conversationId: newCid,
-          workspaceRoot: resolved.workspaceRoot,
-          ...(resolved.projectId ? { projectId: resolved.projectId } : {}),
-          updatedAt: new Date().toISOString(),
-        },
-        null,
-        2
-      )
-    );
-    atomicWriteFileSyncCrossPlatform(
-      path.join(this.sessionsDir, `${newCid}.preload.json`),
-      JSON.stringify({
-        filePath: canonPath,
-        workspaceRoot: resolved.workspaceRoot,
-      })
-    );
-    // Optional zero-coupling signal file for outer theme routers (auto-ignored if no listener exists)
-    atomicWriteFileSyncCrossPlatform(
-      path.join(this.focusDir, '_activated_chat.json'),
-      JSON.stringify({
-        conversationId: newCid,
-        workspaceRoot: resolved.workspaceRoot,
-        filePath: canonPath,
-        createdAt: new Date().toISOString(),
-      })
-    );
-
-    try {
-      this.bindSessionWorkspace(newCid, resolved.workspaceRoot);
-      this.openFile(canonPath, { sessionId: newCid, allowOutsideWorkspace: true });
-      if (sel && !sel.isEmpty) {
-        const newSess = this.ensureSession(newCid);
-        newSess.liveSelection = sel;
-        newSess.selectionUpdatedAt = new Date().toISOString();
-        const newDoc = newSess.activeDocId ? (this.docs.get(newSess.activeDocId) ?? null) : null;
-        this.writeSessionFocusFile(newSess, newDoc);
-      }
-    } catch {
-      // non-fatal prewarm
-    }
+    this.bindCreatedConversationOnDiskAndMemory({
+      newCid,
+      canonPath,
+      workspaceRoot: resolved.workspaceRoot,
+      projectId: resolved.projectId,
+      selection: sel,
+      handoffToWrite: handoff,
+    });
 
     const okMsg = isIdleOnly
       ? loc === 'en'
@@ -3210,6 +3263,300 @@ export class DocumentStore {
       },
       snapshot: this.getSnapshot(session.sessionId),
     };
+  }
+
+  private bindCreatedConversationOnDiskAndMemory(params: {
+    newCid: string;
+    canonPath: string | null;
+    workspaceRoot: string;
+    projectId: string | null;
+    selection?: SelectionInfo | null;
+    handoffToWrite?: GlobalChatHandoff | null;
+  }): void {
+    const { newCid, canonPath, workspaceRoot, projectId, selection, handoffToWrite } = params;
+    const nowIso = new Date().toISOString();
+
+    if (handoffToWrite) {
+      atomicWriteFileSyncCrossPlatform(
+        path.join(this.focusDir, `handoff_${newCid}.json`),
+        JSON.stringify(handoffToWrite, null, 2)
+      );
+    }
+
+    atomicWriteFileSyncCrossPlatform(
+      path.join(this.sessionsDir, `${newCid}.json`),
+      JSON.stringify(
+        {
+          conversationId: newCid,
+          firstSeenAt: nowIso,
+          hasPriorTurn: false,
+          ...(workspaceRoot ? { workspaceRoot } : {}),
+          ...(projectId ? { projectId } : {}),
+          updatedAt: nowIso,
+        },
+        null,
+        2
+      )
+    );
+
+    if (canonPath) {
+      atomicWriteFileSyncCrossPlatform(
+        path.join(this.sessionsDir, `${newCid}.preload.json`),
+        JSON.stringify({
+          filePath: canonPath,
+          workspaceRoot,
+        })
+      );
+      atomicWriteFileSyncCrossPlatform(
+        path.join(this.focusDir, '_activated_chat.json'),
+        JSON.stringify({
+          conversationId: newCid,
+          workspaceRoot,
+          filePath: canonPath,
+          createdAt: nowIso,
+        })
+      );
+    }
+
+    try {
+      if (workspaceRoot) {
+        this.bindSessionWorkspace(newCid, workspaceRoot);
+      }
+      if (canonPath) {
+        this.openFile(canonPath, { sessionId: newCid, allowOutsideWorkspace: true });
+      }
+      if (selection && !selection.isEmpty) {
+        const newSess = this.ensureSession(newCid);
+        newSess.liveSelection = selection;
+        newSess.selectionUpdatedAt = nowIso;
+        const newDoc = newSess.activeDocId ? (this.docs.get(newSess.activeDocId) ?? null) : null;
+        this.writeSessionFocusFile(newSess, newDoc);
+      }
+    } catch {
+      // non-fatal prewarm
+    }
+  }
+
+  /**
+   * Stage a short-lived new-session-only handoff (`focus/_native_new_handoff.json`) right before
+   * the frontend invokes `mcpApp.request({ method: 'ui/message', params: { _meta: { 'com.google.antigravity/message': { target: 'new' } } } })`.
+   * Guarantees zero race conditions even when Antigravity runs `SessionStart`/`PreInvocation` on the
+   * newly spawned conversation before `ui/message` resolves with `conversationId`.
+   */
+  prepareNativeNewConversation(params: {
+    sessionId?: string;
+    filePath?: string;
+    prompt?: string;
+    selection?: SelectionInfo | null;
+    pendingDirective?: PendingHookDirective | null;
+  }): NativeNewConversationPrepared {
+    this.flushAllDirtyToDisk();
+    const session = this.ensureSession(params.sessionId);
+    const activeDoc = session.activeDocId ? (this.docs.get(session.activeDocId) ?? null) : null;
+    const loc = this.settings.locale;
+
+    let canonPath: string | null = null;
+    let targetDoc: InternalDoc | null = activeDoc;
+    let workspaceRoot = session.workspaceRoot;
+    let workspaceName = path.basename(workspaceRoot) || workspaceRoot;
+
+    const rawFile = params.filePath?.trim();
+    if (rawFile && !rawFile.startsWith('antigravity-file://')) {
+      const auth = this.assertAuthorizedConversationTargetFile(rawFile, session);
+      canonPath = auth.canonPath;
+      targetDoc =
+        activeDoc &&
+        !activeDoc.filePath.startsWith('antigravity-file://') &&
+        isSameFsPath(activeDoc.filePath, canonPath)
+          ? activeDoc
+          : null;
+      if (!targetDoc) {
+        for (const d of this.docs.values()) {
+          if (!d.filePath.startsWith('antigravity-file://') && isSameFsPath(d.filePath, canonPath)) {
+            targetDoc = d;
+            break;
+          }
+        }
+      }
+      const preview = this.conversationBridge.resolveWorkspaceSync(
+        canonPath,
+        session.workspaceRoot,
+        auth.isArtifactFile
+      );
+      workspaceRoot = preview.workspaceRoot;
+      workspaceName = preview.workspaceName;
+    }
+
+    if (targetDoc?.diskConflict) {
+      throw new Error(
+        loc === 'en'
+          ? 'Please resolve the external disk conflict on this document before starting a new conversation.'
+          : loc === 'ja'
+            ? '新規チャットを開始する前に、この原稿の外部ディスク競合を解決してください。'
+            : '当前文档存在未解决的磁盘冲突，请先保留本地或重新加载后再发起新对话。'
+      );
+    }
+
+    const docTitle = targetDoc?.title ?? (canonPath ? path.basename(canonPath) : 'Document');
+    const finalRevision = targetDoc ? `rev-${targetDoc.revisionNum}` : 'rev-1';
+    const lineCount = targetDoc ? Math.max(1, targetDoc.content.split('\n').length) : 1;
+    const sel = params.selection ?? null;
+    const sanitizedDirective = this.sanitizePendingDirective(
+      params.pendingDirective,
+      session.sessionId,
+      finalRevision
+    );
+
+    const originSid = session.sessionId !== DEFAULT_SESSION_ID ? session.sessionId : null;
+    const excludedSessionIds = this.collectExistingConversationIds(originSid);
+    const handoffId = `native_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
+
+    const handoff: GlobalChatHandoff = {
+      id: handoffId,
+      filePath: canonPath,
+      docTitle,
+      workspaceRoot,
+      revision: finalRevision,
+      selectedText: sel?.text?.trim() ?? '',
+      fromLine: sel?.fromLine ?? 1,
+      toLine: sel?.toLine ?? lineCount,
+      promptPrefix: params.prompt?.trim() || docTitle,
+      ...(sanitizedDirective
+        ? { pendingDirective: { ...sanitizedDirective, baseRevision: finalRevision } }
+        : {}),
+      originSessionId: originSid,
+      preferNewSession: true,
+      excludedSessionIds,
+      autoActivated: true,
+      promptAlreadySubmitted: true,
+      idlePreloadOnly: false,
+      createdAt: new Date().toISOString(),
+    };
+
+    atomicWriteFileSyncCrossPlatform(
+      path.join(this.focusDir, '_native_new_handoff.json'),
+      JSON.stringify(handoff, null, 2)
+    );
+
+    return {
+      ok: true,
+      handoffId,
+      workspaceRoot,
+      workspaceName,
+      docTitle,
+      revision: finalRevision,
+    };
+  }
+
+  commitNativeNewConversation(params: {
+    sessionId?: string;
+    handoffId: string;
+    conversationId: string;
+    filePath?: string;
+    selection?: SelectionInfo | null;
+  }): { result: StartConversationResult; snapshot: DocumentSnapshot } {
+    const session = this.ensureSession(params.sessionId);
+    const newCid = params.conversationId?.trim() ?? '';
+    if (!newCid || newCid === DEFAULT_SESSION_ID || !/^[A-Za-z0-9._-]{1,128}$/.test(newCid)) {
+      throw new Error('Invalid conversationId returned from ui/message(target="new")');
+    }
+
+    const nativePath = path.join(this.focusDir, '_native_new_handoff.json');
+    let promotedHandoff: GlobalChatHandoff | null = null;
+    try {
+      if (fs.existsSync(nativePath)) {
+        const peek = JSON.parse(fs.readFileSync(nativePath, 'utf8')) as GlobalChatHandoff;
+        if (peek && peek.id === params.handoffId) {
+          promotedHandoff = peek;
+          try {
+            fs.unlinkSync(nativePath);
+          } catch {
+            // ignore if hook claimed concurrently
+          }
+        }
+      }
+    } catch {
+      // ignore if already claimed by Hook
+    }
+
+    let canonPath: string | null = promotedHandoff?.filePath ?? null;
+    if (!canonPath && params.filePath && !params.filePath.startsWith('antigravity-file://')) {
+      try {
+        canonPath = this.assertAuthorizedConversationTargetFile(params.filePath, session).canonPath;
+      } catch {
+        canonPath = null;
+      }
+    }
+
+    const preview = canonPath
+      ? this.conversationBridge.resolveWorkspaceSync(canonPath, session.workspaceRoot, false)
+      : null;
+    const workspaceRoot = promotedHandoff?.workspaceRoot || preview?.workspaceRoot || session.workspaceRoot;
+    const workspaceName = preview?.workspaceName || path.basename(workspaceRoot) || workspaceRoot;
+    const projectId = preview?.projectId ?? null;
+    const docTitle =
+      promotedHandoff?.docTitle || (canonPath ? path.basename(canonPath) : 'Document');
+
+    // Only write `handoff_<newCid>.json` if Hook hasn't already consumed `_native_new_handoff.json`
+    let alreadyConsumedByHook = false;
+    try {
+      const consumedPath = path.join(this.sessionsDir, '_handoff_consumed.json');
+      if (fs.existsSync(consumedPath)) {
+        const consumed = JSON.parse(fs.readFileSync(consumedPath, 'utf8')) as {
+          id?: string;
+          conversationId?: string;
+        };
+        if (consumed.id === params.handoffId || consumed.conversationId === newCid) {
+          alreadyConsumedByHook = true;
+        }
+      }
+    } catch {
+      // ignore
+    }
+
+    this.bindCreatedConversationOnDiskAndMemory({
+      newCid,
+      canonPath,
+      workspaceRoot,
+      projectId,
+      selection: params.selection,
+      handoffToWrite: alreadyConsumedByHook ? null : promotedHandoff,
+    });
+
+    const loc = this.settings.locale;
+    const okMsg =
+      loc === 'en'
+        ? `Activated new conversation in "${workspaceName}" — Agent is running on ${docTitle} (click the top conversation in the left sidebar to view).`
+        : loc === 'ja'
+          ? `ワークスペース「${workspaceName}」で新規チャットを起動し実行を開始しました —— 左サイドバー先頭のチャットをクリックして確認できます。`
+          : `已在「${workspaceName}」工作区激活新对话并开始执行 —— 点击左侧会话栏置顶的新对话即可切入查看。`;
+
+    return {
+      result: {
+        ok: true,
+        conversationId: newCid,
+        workspaceRoot,
+        workspaceName,
+        projectId,
+        mode: 'running',
+        message: okMsg,
+      },
+      snapshot: this.getSnapshot(session.sessionId),
+    };
+  }
+
+  abortNativeNewConversation(handoffId: string): void {
+    if (!handoffId) return;
+    const nativePath = path.join(this.focusDir, '_native_new_handoff.json');
+    try {
+      if (!fs.existsSync(nativePath)) return;
+      const peek = JSON.parse(fs.readFileSync(nativePath, 'utf8')) as GlobalChatHandoff;
+      if (peek?.id === handoffId) {
+        fs.unlinkSync(nativePath);
+      }
+    } catch {
+      // ignore
+    }
   }
 
   getUpdateStatus(): PluginUpdateStatus {

@@ -355,6 +355,10 @@ export const ZH_CN_MESSAGES = {
     modalSelectionAttachedLabel: '已附带框选内容（{count}字）：“{quote}”',
     modalHint:
       '发起后将自动在文章所属工作区创建新对话，并在首轮自动滑出右侧 Amark 面板挂载本文（快捷键 ⌘Enter / Ctrl+Enter）。',
+    modalBlankFallbackHint:
+      '输入任意首轮指令即可自动创建新对话；若留空则将写入待接力队列，请随后点击左侧栏「新建对话」发送任意消息触发。',
+    modalQueueFallbackHint:
+      '当前宿主模式未开放自动建窗接口：点击后将锁定本文与选区写入待接力队列（并复制指令），随后请点击左侧栏「新建对话」发送任意消息自动接力。',
     starterReviewLabel: '通读审阅提建议',
     starterReviewPrompt: '请通读《{doc}》，指出逻辑、节奏或表达上的问题并给出具体修改建议。',
     starterOutlineLabel: '梳理大纲与核心摘要',
@@ -364,6 +368,8 @@ export const ZH_CN_MESSAGES = {
     cancelBtn: '取消',
     submitBlankBtn: '创建空白对话',
     submitWithPromptBtn: '发起新对话',
+    submitQueueBlankBtn: '排队挂载空白对话',
+    submitQueueWithPromptBtn: '写入接力队列',
     submittingBtn: '正在激活…',
     askNewWindowTip: '带着当前框选内容与本文，在所属工作区开启一个全新对话窗口提问',
     askNewWindowBadge: '新对话提问',

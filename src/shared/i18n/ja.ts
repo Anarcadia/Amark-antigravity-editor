@@ -357,6 +357,10 @@ export const JA_MESSAGES: AmarkMessages = {
     modalSelectionAttachedLabel: '選択箇所を添付中（{count}文字）：「{quote}」',
     modalHint:
       '原稿の所属ワークスペースで新規チャットを作成し、初回応答で自動的に右側の Amark ペインにこの原稿を展開します（⌘Enter / Ctrl+Enter）。',
+    modalBlankFallbackHint:
+      '最初の指示を入力すると自動的に新規チャットを作成します（空欄のままの場合は待機キューに保存され、左サイドバーの「新しいチャット」から任意のメッセージ送信で開始します）。',
+    modalQueueFallbackHint:
+      'この表示モードでは自動チャット作成が未開放です：下のボタンを押すと原稿と選択箇所を待機キューに保存（指示もコピー）します。続いて左サイドバーの「新しいチャット」から任意のメッセージを送信して引き継いでください。',
     starterReviewLabel: '通読レビューと改善提案',
     starterReviewPrompt:
       '「{doc}」を通読し、構成・テンポ・表現の改善点と具体的な修正案を提示してください。',
@@ -368,6 +372,8 @@ export const JA_MESSAGES: AmarkMessages = {
     cancelBtn: 'キャンセル',
     submitBlankBtn: '空白チャットを作成',
     submitWithPromptBtn: '新規チャットを開始',
+    submitQueueBlankBtn: '空白連携をキューに保存',
+    submitQueueWithPromptBtn: '連携キューに保存',
     submittingBtn: '起動中…',
     askNewWindowTip:
       '現在の選択箇所と原稿を引き継いで、所属ワークスペースで新しいチャットウィンドウを起動して質問します',

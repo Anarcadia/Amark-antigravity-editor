@@ -173,13 +173,29 @@ export interface GlobalChatHandoff {
   toLine: number;
   promptPrefix: string;
   pendingDirective?: PendingHookDirective | null;
-  /** True when programmatically launched via ConversationService/CreateConversation */
+  /** Originating conversation ID so the source chat never steals its own handoff */
+  originSessionId?: string | null;
+  /** True when only a newly started session should claim this handoff */
+  preferNewSession?: boolean;
+  /** Snapshot of already-known conversation IDs at handoff creation time */
+  excludedSessionIds?: string[];
+  /** True when programmatically launched via ConversationService/CreateConversation or ui/message(target="new") */
   autoActivated?: boolean;
-  /** True when `prompt` was already submitted in CreateConversation so Hook does not duplicate user instruction text */
+  /** True when `prompt` was already submitted in CreateConversation / ui/message so Hook does not duplicate user instruction text */
   promptAlreadySubmitted?: boolean;
   /** True when user launched an idle blank conversation from file tree right-click */
   idlePreloadOnly?: boolean;
   createdAt: string;
+}
+
+export interface NativeNewConversationPrepared {
+  ok: boolean;
+  handoffId: string;
+  workspaceRoot: string;
+  workspaceName: string;
+  docTitle: string;
+  revision: string;
+  error?: string;
 }
 
 export interface WorkspaceProjectPreview {
@@ -362,6 +378,30 @@ export type WsClientMessage =
       selection?: SelectionInfo | null;
       pendingDirective?: PendingHookDirective | null;
     }
+  | {
+      type: 'prepare_native_new_conversation';
+      requestId?: string;
+      sessionId?: string;
+      filePath?: string;
+      prompt?: string;
+      selection?: SelectionInfo | null;
+      pendingDirective?: PendingHookDirective | null;
+    }
+  | {
+      type: 'commit_native_new_conversation';
+      requestId?: string;
+      sessionId?: string;
+      handoffId: string;
+      conversationId: string;
+      filePath?: string;
+      selection?: SelectionInfo | null;
+    }
+  | {
+      type: 'abort_native_new_conversation';
+      requestId?: string;
+      sessionId?: string;
+      handoffId: string;
+    }
   | { type: 'ping' };
 
 export type WsServerMessage =
@@ -382,6 +422,11 @@ export type WsServerMessage =
       type: 'workspace_preview';
       requestId?: string;
       preview: WorkspaceProjectPreview;
+    }
+  | {
+      type: 'native_new_prepared';
+      requestId?: string;
+      prepared: NativeNewConversationPrepared;
     }
   | {
       type: 'conversation_started';

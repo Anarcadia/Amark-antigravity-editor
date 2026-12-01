@@ -587,6 +587,43 @@ export class WsBridgeServer {
           });
           break;
         }
+        case 'prepare_native_new_conversation': {
+          const sid = this.resolveMsgSession(ws, msg.sessionId);
+          const prepared = this.store.prepareNativeNewConversation({
+            sessionId: sid,
+            filePath: msg.filePath,
+            prompt: msg.prompt,
+            selection: msg.selection,
+            pendingDirective: msg.pendingDirective,
+          });
+          this.send(ws, {
+            type: 'native_new_prepared',
+            requestId: msg.requestId,
+            prepared,
+          });
+          break;
+        }
+        case 'commit_native_new_conversation': {
+          const sid = this.resolveMsgSession(ws, msg.sessionId);
+          const { result, snapshot } = this.store.commitNativeNewConversation({
+            sessionId: sid,
+            handoffId: msg.handoffId,
+            conversationId: msg.conversationId,
+            filePath: msg.filePath,
+            selection: msg.selection,
+          });
+          this.send(ws, {
+            type: 'conversation_started',
+            requestId: msg.requestId,
+            result,
+            snapshot,
+          });
+          break;
+        }
+        case 'abort_native_new_conversation': {
+          this.store.abortNativeNewConversation(msg.handoffId);
+          break;
+        }
       }
     } catch (err) {
       this.send(ws, {

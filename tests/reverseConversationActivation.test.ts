@@ -2,11 +2,13 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { App } from '@modelcontextprotocol/ext-apps';
 import { parseLoopbackLsAddress } from '../src/server/conversationBridge.js';
 import { isSameFsPath } from '../src/server/fsPlatform.js';
 import { DocumentStore } from '../src/server/documentStore.js';
 import { runHookFromPayload } from '../src/hook/index.js';
+import { AdaptiveEditorTransport } from '../src/ui/transport.js';
 
 describe('Reverse conversation activation & workspace->projectId routing', () => {
   const tempDirs: string[] = [];
@@ -420,5 +422,220 @@ describe('Reverse conversation activation & workspace->projectId routing', () =>
         })
       ).rejects.toThrow();
     }
+  });
+
+  it('supports zero-credential native ui/message(target="new") handoff across both Hook-first and Commit-first timings', () => {
+    const baseHome = makeTempDir('amark-native-new-');
+    const dataDir = path.join(baseHome, 'data');
+    const wsRoot = path.join(baseHome, 'Workspace');
+    fs.mkdirSync(wsRoot, { recursive: true });
+    const docPath = path.join(wsRoot, 'spec.md');
+    fs.writeFileSync(docPath, '# Spec\n Key architecture paragraph.\n', 'utf8');
+
+    // Boot store with ZERO LS credentials (like Windows desktop)
+    const store = new DocumentStore({
+      dataDir,
+      workspaceDir: wsRoot,
+      env: {},
+    });
+    store.openFile(docPath, { sessionId: 'cid_origin' });
+
+    // Timing A: Host runs `SessionStart` on `cid_new_fast` BEFORE `ui/message` resolves in iframe
+    const prepA = store.prepareNativeNewConversation({
+      sessionId: 'cid_origin',
+      filePath: docPath,
+      prompt: '请解释这段架构设计',
+      selection: {
+        text: 'Key architecture paragraph.',
+        isEmpty: false,
+        fromLine: 2,
+        toLine: 2,
+        mode: 'wysiwyg',
+      },
+      pendingDirective: {
+        id: 'dir_native_1',
+        kind: 'quick_translate',
+        uiLocale: 'zh-CN',
+        targetLang: 'zh-CN',
+        createdAt: new Date().toISOString(),
+      },
+    });
+    expect(prepA.ok).toBe(true);
+
+    // Originating session MUST NOT steal `_native_new_handoff.json`
+    const originStealAttempt = runHookFromPayload(
+      { conversationId: 'cid_origin', workspacePaths: [wsRoot], invocationNum: 1 },
+      'pre-invocation',
+      dataDir,
+      {}
+    );
+    expect(JSON.stringify(originStealAttempt)).not.toContain('Key architecture paragraph.');
+
+    // Newly created `cid_new_fast` claims `_native_new_handoff.json` during SessionStart
+    const fastHook = runHookFromPayload(
+      { conversationId: 'cid_new_fast', workspacePaths: [wsRoot] },
+      'session-start',
+      dataDir,
+      {}
+    );
+    expect(JSON.stringify(fastHook)).toContain('amark_open');
+    expect(JSON.stringify(fastHook)).toContain('Key architecture paragraph.');
+    expect(JSON.stringify(fastHook)).toContain('[Amark 快速翻译后置不可见提示词]');
+
+    // `commitNativeNewConversation` resolves afterwards -> binds session without leaving duplicate `handoff_cid_new_fast.json`
+    const commitA = store.commitNativeNewConversation({
+      sessionId: 'cid_origin',
+      handoffId: prepA.handoffId,
+      conversationId: 'cid_new_fast',
+      filePath: docPath,
+    });
+    expect(commitA.result.ok).toBe(true);
+    expect(commitA.result.conversationId).toBe('cid_new_fast');
+    expect(fs.existsSync(path.join(dataDir, 'focus', 'handoff_cid_new_fast.json'))).toBe(false);
+
+    // Timing B: `commitNativeNewConversation` runs BEFORE `SessionStart`/`PreInvocation` fires
+    const prepB = store.prepareNativeNewConversation({
+      sessionId: 'cid_origin',
+      filePath: docPath,
+      prompt: '梳理大纲',
+    });
+    const commitB = store.commitNativeNewConversation({
+      sessionId: 'cid_origin',
+      handoffId: prepB.handoffId,
+      conversationId: 'cid_new_slow',
+      filePath: docPath,
+    });
+    expect(commitB.result.ok).toBe(true);
+    expect(fs.existsSync(path.join(dataDir, 'focus', '_native_new_handoff.json'))).toBe(false);
+    expect(fs.existsSync(path.join(dataDir, 'focus', 'handoff_cid_new_slow.json'))).toBe(true);
+
+    const slowHook = runHookFromPayload(
+      { conversationId: 'cid_new_slow', workspacePaths: [wsRoot], invocationNum: 1 },
+      'pre-invocation',
+      dataDir,
+      {}
+    );
+    expect(JSON.stringify(slowHook)).toContain('spec.md');
+    expect(fs.existsSync(path.join(dataDir, 'focus', 'handoff_cid_new_slow.json'))).toBe(false);
+
+    // Timing C: `abortNativeNewConversation` cleans up staged file when `ui/message` fails
+    const prepC = store.prepareNativeNewConversation({
+      sessionId: 'cid_origin',
+      filePath: docPath,
+      prompt: 'abort test',
+    });
+    expect(fs.existsSync(path.join(dataDir, 'focus', '_native_new_handoff.json'))).toBe(true);
+    store.abortNativeNewConversation(prepC.handoffId);
+    expect(fs.existsSync(path.join(dataDir, 'focus', '_native_new_handoff.json'))).toBe(false);
+  });
+
+  it('routes AdaptiveEditorTransport.startConversation through native ui/message(target="new") and falls back cleanly on host error', async () => {
+    const baseHome = makeTempDir('amark-transport-native-');
+    const dataDir = path.join(baseHome, 'data');
+    const wsRoot = path.join(baseHome, 'Workspace');
+    fs.mkdirSync(wsRoot, { recursive: true });
+    const docPath = path.join(wsRoot, 'note.md');
+    fs.writeFileSync(docPath, '# Note\nLine to discuss.\n', 'utf8');
+
+    const store = new DocumentStore({
+      dataDir,
+      workspaceDir: wsRoot,
+      env: {},
+    });
+    store.openFile(docPath, { sessionId: 'sid_owner' });
+
+    const uiMessagePayloads: unknown[] = [];
+    let failHostMessage = false;
+
+    const mockApp = {
+      getHostCapabilities: () => ({ message: {} }),
+      request: vi.fn(async (req: { method: string; params?: Record<string, unknown> }) => {
+        if (req.method === 'ui/message') {
+          uiMessagePayloads.push(req.params);
+          if (failHostMessage) {
+            return { isError: true };
+          }
+          return {
+            _meta: {
+              'com.google.antigravity/message': {
+                conversationId: 'cid_from_ui_message_77',
+              },
+            },
+          };
+        }
+        return {};
+      }),
+      callServerTool: vi.fn(async ({ name, arguments: args }: { name: string; arguments: Record<string, unknown> }) => {
+        if (name === 'amark_app_conversation') {
+          if (args.action === 'prepare_native_new') {
+            const prepared = store.prepareNativeNewConversation({
+              sessionId: 'sid_owner',
+              filePath: args.filePath as string | undefined,
+              prompt: args.prompt as string | undefined,
+            });
+            return { structuredContent: { prepared } };
+          }
+          if (args.action === 'commit_native_new') {
+            const out = store.commitNativeNewConversation({
+              sessionId: 'sid_owner',
+              handoffId: args.handoffId as string,
+              conversationId: args.conversationId as string,
+              filePath: args.filePath as string | undefined,
+            });
+            return { structuredContent: out };
+          }
+          if (args.action === 'abort_native_new') {
+            store.abortNativeNewConversation(args.handoffId as string);
+            return { structuredContent: { ok: true } };
+          }
+          if (args.action === 'create') {
+            const out = await store.startConversationForFile({
+              sessionId: 'sid_owner',
+              filePath: args.filePath as string | undefined,
+              prompt: args.prompt as string | undefined,
+            });
+            return { structuredContent: out };
+          }
+        }
+        return { structuredContent: {} };
+      }),
+    } as unknown as App;
+
+    const transport = new AdaptiveEditorTransport(mockApp, {}, 'sid_owner', {
+      onSnapshot: () => undefined,
+      onTransportKind: () => undefined,
+      onError: () => undefined,
+    });
+
+    // 1. Happy path on Windows/macOS side pane: succeeds via `ui/message(target="new")` with zero LS credentials!
+    const okRes = await transport.startConversation({
+      filePath: docPath,
+      prompt: '请解释这个',
+      isCrossWorkspace: false,
+    });
+    expect(okRes?.ok).toBe(true);
+    expect(okRes?.conversationId).toBe('cid_from_ui_message_77');
+    expect(uiMessagePayloads).toHaveLength(1);
+    expect(uiMessagePayloads[0]).toEqual({
+      role: 'user',
+      content: [{ type: 'text', text: '请解释这个' }],
+      _meta: {
+        'com.google.antigravity/message': { target: 'new' },
+      },
+    });
+
+    // 2. Fallback path: if host rejects `target="new"` (`isError: true`), aborts `_native_new_handoff.json` and queues isolated `_global_handoff.json`
+    failHostMessage = true;
+    const fbRes = await transport.startConversation({
+      filePath: docPath,
+      prompt: '请解释第二段',
+      isCrossWorkspace: false,
+    });
+    expect(fbRes?.ok).toBe(false);
+    expect(fbRes?.mode).toBe('fallback_handoff');
+    expect(fs.existsSync(path.join(dataDir, 'focus', '_native_new_handoff.json'))).toBe(false);
+    expect(fs.existsSync(path.join(dataDir, 'focus', '_global_handoff.json'))).toBe(true);
+
+    transport.destroy();
   });
 });

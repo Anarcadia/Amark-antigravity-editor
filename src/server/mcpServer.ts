@@ -964,7 +964,15 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
       inputSchema: {
         sessionId: z.string().optional(),
         idempotencyKey: z.string().max(128).optional(),
-        action: z.enum(['preview', 'create']),
+        action: z.enum([
+          'preview',
+          'create',
+          'prepare_native_new',
+          'commit_native_new',
+          'abort_native_new',
+        ]),
+        handoffId: z.string().max(128).optional(),
+        conversationId: z.string().max(128).optional(),
         filePath: z.string().max(4096).optional(),
         prompt: z.string().max(32000).optional(),
         title: z.string().max(200).optional(),
@@ -984,6 +992,50 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
         return {
           content: [{ type: 'text', text: `preview:${preview.workspaceName}` }],
           structuredContent: { preview } as unknown as Record<string, unknown>,
+        };
+      }
+
+      if (args.action === 'prepare_native_new') {
+        const prepared = store.prepareNativeNewConversation({
+          sessionId: sid,
+          filePath: args.filePath,
+          prompt: args.prompt,
+          selection: args.selection as SelectionInfo | null | undefined,
+          pendingDirective: args.pendingDirective as PendingHookDirective | null | undefined,
+        });
+        return {
+          content: [{ type: 'text', text: `prepared:${prepared.handoffId}` }],
+          structuredContent: { prepared } as unknown as Record<string, unknown>,
+        };
+      }
+
+      if (args.action === 'commit_native_new') {
+        if (!args.handoffId || !args.conversationId) {
+          throw new Error('handoffId and conversationId are required for action=commit_native_new');
+        }
+        const { result, snapshot } = store.commitNativeNewConversation({
+          sessionId: sid,
+          handoffId: args.handoffId,
+          conversationId: args.conversationId,
+          filePath: args.filePath,
+          selection: args.selection as SelectionInfo | null | undefined,
+        });
+        return {
+          content: [{ type: 'text', text: result.message }],
+          structuredContent: {
+            result,
+            snapshot: buildCompactStructuredSnapshot(snapshot),
+          } as unknown as Record<string, unknown>,
+        };
+      }
+
+      if (args.action === 'abort_native_new') {
+        if (args.handoffId) {
+          store.abortNativeNewConversation(args.handoffId);
+        }
+        return {
+          content: [{ type: 'text', text: 'aborted' }],
+          structuredContent: { ok: true },
         };
       }
 
