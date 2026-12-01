@@ -109,7 +109,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
     (cleanSavedExpand || m.floatingAi.expandDefaultPrompt);
 
   const reformatPresets = getReformatPresetList(locale);
-  const activeReformatId = settings.reformatPresetId ?? 'unicode-plain';
+  const activeReformatId = settings.reformatPresetId ?? 'markdown-repair';
   const activeReformatItem =
     reformatPresets.find((p) => p.id === activeReformatId) ?? reformatPresets[0];
 
