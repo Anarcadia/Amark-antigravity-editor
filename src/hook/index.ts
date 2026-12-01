@@ -196,9 +196,11 @@ function buildHandoffPromptBlock(
 
   if (loc === 'en') {
     const openCallHint = handoff.filePath
-      ? `In the very first step of your reply, call amark_open(filePath=${JSON.stringify(handoff.filePath)}${
-          resolvedWs ? `, workspaceDir=${JSON.stringify(resolvedWs)}` : ''
-        }) so the right side pane opens this document automatically, then fulfill the user's request:`
+      ? handoff.auxPaneAutoOpened
+        ? `The right-side Amark editor pane has already opened ${handoff.filePath} automatically (call amark_edit directly if editing prose, or answer directly if only asked a question):`
+        : `In the very first step of your reply, call amark_open(filePath=${JSON.stringify(handoff.filePath)}${
+            resolvedWs ? `, workspaceDir=${JSON.stringify(resolvedWs)}` : ''
+          }) so the right side pane opens this document automatically, then fulfill the user's request:`
       : `Please fulfill the user's request on "${handoff.docTitle}" opened in Amark:`;
 
     const instrLine = includeInstructionLine
@@ -221,9 +223,11 @@ function buildHandoffPromptBlock(
 
   if (loc === 'ja') {
     const openCallHint = handoff.filePath
-      ? `応答の最初のステップでただちに amark_open(filePath=${JSON.stringify(handoff.filePath)}${
-          resolvedWs ? `, workspaceDir=${JSON.stringify(resolvedWs)}` : ''
-        }) を呼び出して右サイドペインにこの原稿を自動で開き、その後でユーザーの指示を実行してください：`
+      ? handoff.auxPaneAutoOpened
+        ? `右サイドペインの Amark エディタには既に ${handoff.filePath} が自動で開かれています（本文を編集する場合は直接 amark_edit を呼び出し、質問への回答のみの場合はそのまま回答してください）：`
+        : `応答の最初のステップでただちに amark_open(filePath=${JSON.stringify(handoff.filePath)}${
+            resolvedWs ? `, workspaceDir=${JSON.stringify(resolvedWs)}` : ''
+          }) を呼び出して右サイドペインにこの原稿を自動で開き、その後でユーザーの指示を実行してください：`
       : `Amark フル画面で開かれている原稿「${handoff.docTitle}」に対してユーザーの指示を実行してください：`;
 
     const instrLine = includeInstructionLine
@@ -245,9 +249,11 @@ function buildHandoffPromptBlock(
   }
 
   const openCallHint = handoff.filePath
-    ? `请在本轮回复的第一步立即调用 amark_open(filePath=${JSON.stringify(handoff.filePath)}${
-        resolvedWs ? `, workspaceDir=${JSON.stringify(resolvedWs)}` : ''
-      })，使右侧辅助分屏自动滑出并显示该文章，然后再按要求执行用户请求：`
+    ? handoff.auxPaneAutoOpened
+      ? `右侧辅助分屏（Amark）已自动滑出并挂载文档 ${handoff.filePath}（若需修改正文请直接调用 amark_edit 原位生效；若仅提问分析则直接回答）：`
+      : `请在本轮回复的第一步立即调用 amark_open(filePath=${JSON.stringify(handoff.filePath)}${
+          resolvedWs ? `, workspaceDir=${JSON.stringify(resolvedWs)}` : ''
+        })，使右侧辅助分屏自动滑出并显示该文章，然后再按要求执行用户请求：`
     : `请针对用户在 Amark 全屏打开的文档（${handoff.docTitle}）完成用户请求：`;
 
   const instrLine = includeInstructionLine
@@ -301,6 +307,37 @@ function tryClaimDirectedHandoff(focusDir: string, cid: string): GlobalChatHando
       // ignore
     }
     return claimedDirected;
+  } catch {
+    return null;
+  }
+}
+
+function tryClaimTurn1SessionHandoff(sessionsDir: string, cid: string): GlobalChatHandoff | null {
+  if (!cid) return null;
+  const stagedPath = path.join(sessionsDir, `${cid}.turn1_handoff.json`);
+  const peek = readJsonSafe<GlobalChatHandoff>(stagedPath);
+  if (!peek) return null;
+
+  const age = peek.createdAt ? Date.now() - Date.parse(peek.createdAt) : Infinity;
+  if (age < -5000 || age > DIRECTED_HANDOFF_TTL_MS) {
+    try {
+      fs.unlinkSync(stagedPath);
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+
+  const claimPath = `${stagedPath}.claim.${process.pid}`;
+  try {
+    fs.renameSync(stagedPath, claimPath);
+    const claimed = readJsonSafe<GlobalChatHandoff>(claimPath) ?? peek;
+    try {
+      fs.unlinkSync(claimPath);
+    } catch {
+      // ignore
+    }
+    return claimed;
   } catch {
     return null;
   }
@@ -600,15 +637,34 @@ export function runHookFromPayload(
         hadPriorInjectedTrack,
       });
     if (handoff) {
+      const preloadSel =
+        handoff.selectedText && handoff.selectedText.trim()
+          ? {
+              text: handoff.selectedText,
+              isEmpty: false,
+              fromLine: handoff.fromLine,
+              toLine: handoff.toLine,
+              mode: 'wysiwyg' as const,
+            }
+          : undefined;
       if (handoff.filePath) {
         atomicWriteFileSyncCrossPlatform(
           path.join(sessionsDir, `${cid}.preload.json`),
           JSON.stringify({
             filePath: handoff.filePath,
             workspaceRoot: resolvedWs || handoff.workspaceRoot,
+            ...(preloadSel ? { selection: preloadSel } : {}),
           })
         );
       }
+      // Stage session-bound `turn1_handoff.json` so Turn-1 PreInvocation reliably injects the
+      // model prompt block on Antigravity Desktop (where SessionStart systemMessage is not persisted
+      // into turn trajectory), while setting `systemMessage: ""` here to avoid duplicate injection!
+      atomicWriteFileSyncCrossPlatform(
+        path.join(sessionsDir, `${cid}.turn1_handoff.json`),
+        JSON.stringify(handoff, null, 2)
+      );
+
       const linkMd = handoff.filePath
         ? `[${handoff.docTitle}](${toPortableFileUrl(handoff.filePath)})`
         : `**${handoff.docTitle}**`;
@@ -635,7 +691,7 @@ export function runHookFromPayload(
         injectSteps: [
           {
             systemMessage: {
-              systemMessage: buildHandoffPromptBlock(handoff, resolvedWs, effLocale),
+              systemMessage: '',
               metadata: { user_markdown: userBanner },
             },
           },
@@ -703,9 +759,10 @@ export function runHookFromPayload(
   const isFirstStepOfTurn =
     typeof payload.invocationNum !== 'number' || payload.invocationNum <= 1;
 
-  // 0) Consume targeted `handoff_<cid>.json` (any step until claimed) or strictly new-session-isolated `_native_new_handoff.json` / `_global_handoff.json` (Turn-1 Step-1 only)
+  // 0) Consume SessionStart-staged `turn1_handoff.json`, targeted `handoff_<cid>.json` (any step until claimed), or strictly new-session-isolated `_native_new_handoff.json` / `_global_handoff.json` (Turn-1 Step-1 only)
   let handoffIncludedSelection = false;
   const handoff =
+    (isFirstStepOfTurn ? tryClaimTurn1SessionHandoff(sessionsDir, cid) : null) ??
     tryClaimDirectedHandoff(focusDir, cid) ??
     (isFirstStepOfTurn
       ? tryClaimNewConversationHandoff({
@@ -719,12 +776,23 @@ export function runHookFromPayload(
         })
       : null);
   if (handoff) {
+    const preloadSel =
+      handoff.selectedText && handoff.selectedText.trim()
+        ? {
+            text: handoff.selectedText,
+            isEmpty: false,
+            fromLine: handoff.fromLine,
+            toLine: handoff.toLine,
+            mode: 'wysiwyg' as const,
+          }
+        : undefined;
     if (handoff.filePath) {
       atomicWriteFileSyncCrossPlatform(
         path.join(sessionsDir, `${cid}.preload.json`),
         JSON.stringify({
           filePath: handoff.filePath,
           workspaceRoot: resolvedWs || handoff.workspaceRoot,
+          ...(preloadSel ? { selection: preloadSel } : {}),
         })
       );
     }

@@ -381,6 +381,7 @@ export class ConversationBridge {
             !name.endsWith('.json') ||
             name.startsWith('_') ||
             name.endsWith('.preload.json') ||
+            name.endsWith('.turn1_handoff.json') ||
             name.endsWith('.consumed.json')
           ) {
             continue;

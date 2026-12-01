@@ -185,6 +185,8 @@ export interface GlobalChatHandoff {
   promptAlreadySubmitted?: boolean;
   /** True when user launched an idle blank conversation from file tree right-click */
   idlePreloadOnly?: boolean;
+  /** True when outer theme bridge automatically opens the right-side Amark aux_pane */
+  auxPaneAutoOpened?: boolean;
   createdAt: string;
 }
 

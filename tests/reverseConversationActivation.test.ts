@@ -266,7 +266,19 @@ describe('Reverse conversation activation & workspace->projectId routing', () =>
       }>
     )?.[0]?.systemMessage;
     expect(idleStep?.metadata?.user_markdown).toContain('notes.md');
-    expect(idleStep?.systemMessage).toContain('amark_open');
+    expect(idleStep?.systemMessage).toBe('');
+
+    const idleTurn1PreInvocation = runHookFromPayload(
+      {
+        conversationId: 'new_conv_2',
+        workspacePaths: [wsRoot],
+        invocationNum: 1,
+      },
+      'pre-invocation',
+      dataDir,
+      {}
+    );
+    expect(JSON.stringify(idleTurn1PreInvocation)).toContain('amark_open');
 
     // 5. Theme-bridge signal `_activated_chat.json` is written for 0-click outer router switch
     const activatedSignalPath = path.join(dataDir, 'focus', '_activated_chat.json');
@@ -471,16 +483,24 @@ describe('Reverse conversation activation & workspace->projectId routing', () =>
     );
     expect(JSON.stringify(originStealAttempt)).not.toContain('Key architecture paragraph.');
 
-    // Newly created `cid_new_fast` claims `_native_new_handoff.json` during SessionStart
+    // Newly created `cid_new_fast` claims `_native_new_handoff.json` during SessionStart and stages `turn1_handoff.json` for PreInvocation
     const fastHook = runHookFromPayload(
       { conversationId: 'cid_new_fast', workspacePaths: [wsRoot] },
       'session-start',
       dataDir,
       {}
     );
-    expect(JSON.stringify(fastHook)).toContain('amark_open');
-    expect(JSON.stringify(fastHook)).toContain('Key architecture paragraph.');
-    expect(JSON.stringify(fastHook)).toContain('[Amark 快速翻译后置不可见提示词]');
+    expect(JSON.stringify(fastHook)).toContain('spec.md');
+
+    const fastTurn1Hook = runHookFromPayload(
+      { conversationId: 'cid_new_fast', workspacePaths: [wsRoot], invocationNum: 1 },
+      'pre-invocation',
+      dataDir,
+      {}
+    );
+    expect(JSON.stringify(fastTurn1Hook)).toContain('amark_open');
+    expect(JSON.stringify(fastTurn1Hook)).toContain('Key architecture paragraph.');
+    expect(JSON.stringify(fastTurn1Hook)).toContain('[Amark 快速翻译后置不可见提示词]');
 
     // `commitNativeNewConversation` resolves afterwards -> binds session without leaving duplicate `handoff_cid_new_fast.json`
     const commitA = store.commitNativeNewConversation({
@@ -673,13 +693,14 @@ describe('Reverse conversation activation & workspace->projectId routing', () =>
     );
     expect(store.isThemeBridgeCreateReady()).toBe(false);
 
-    // Live PID in `_theme_bridge_caps.json` activates theme-bridge creation
+    // Live PID in `_theme_bridge_caps.json` activates theme-bridge creation + aux_pane retreat
     fs.writeFileSync(
       capsPath,
       JSON.stringify({
         bridge: 'chuanban-antigravity-theme',
-        version: 1,
+        version: 2,
         createConversation: true,
+        openAuxPane: true,
         pid: process.pid,
         updatedAt: new Date().toISOString(),
       }),
@@ -695,6 +716,13 @@ describe('Reverse conversation activation & workspace->projectId routing', () =>
       sessionId: 'default',
       filePath: docPath,
       prompt: '总结这份文稿的核心要点',
+      selection: {
+        text: 'Content here.',
+        isEmpty: false,
+        fromLine: 3,
+        toLine: 3,
+        mode: 'wysiwyg',
+      },
     });
     expect(result.ok).toBe(true);
     expect(result.mode).toBe('theme_bridge');
@@ -702,16 +730,51 @@ describe('Reverse conversation activation & workspace->projectId routing', () =>
 
     const reqFile = JSON.parse(
       fs.readFileSync(path.join(dataDir, 'focus', '_create_chat_request.json'), 'utf8')
-    ) as { requestId: string; workspaceName: string; prompt: string; autoSubmit: boolean };
+    ) as {
+      requestId: string;
+      workspaceName: string;
+      prompt: string;
+      autoSubmit: boolean;
+      openAuxPane: boolean;
+    };
     expect(reqFile.requestId).toBe(result.themeCreateRequestId);
     expect(reqFile.workspaceName).toBe('Root');
     expect(reqFile.prompt).toBe('总结这份文稿的核心要点');
     expect(reqFile.autoSubmit).toBe(true);
+    expect(reqFile.openAuxPane).toBe(true);
 
     const handoffFile = JSON.parse(
       fs.readFileSync(path.join(dataDir, 'focus', '_global_handoff.json'), 'utf8')
-    ) as { promptAlreadySubmitted: boolean; preferNewSession: boolean };
+    ) as { promptAlreadySubmitted: boolean; preferNewSession: boolean; auxPaneAutoOpened?: boolean };
     expect(handoffFile.promptAlreadySubmitted).toBe(true);
     expect(handoffFile.preferNewSession).toBe(true);
+    expect(handoffFile.auxPaneAutoOpened).toBe(true);
+
+    // Immediate UI retreat to right-side `aux_pane` (`markSessionActive('cid_new_aux')`) pre-mounts
+    // the document & selection even before SessionStart/PreInvocation runs, WITHOUT deleting `_global_handoff.json`!
+    store.markSessionActive('cid_new_aux');
+    const auxSnap = store.getSnapshot('cid_new_aux');
+    expect(auxSnap.hasActiveDocument).toBe(true);
+    expect(auxSnap.filePath).toBe(fs.realpathSync(docPath));
+    expect(fs.existsSync(path.join(dataDir, 'focus', '_global_handoff.json'))).toBe(true);
+
+    // Subsequent SessionStart -> Turn-1 PreInvocation still delivers full handoff context once (no duplicate liveSelection block!)
+    runHookFromPayload(
+      { conversationId: 'cid_new_aux', workspacePaths: [wsRoot] },
+      'session-start',
+      dataDir,
+      {}
+    );
+    const turn1Out = runHookFromPayload(
+      { conversationId: 'cid_new_aux', workspacePaths: [wsRoot], invocationNum: 1 },
+      'pre-invocation',
+      dataDir,
+      {}
+    );
+    const turn1Text = JSON.stringify(turn1Out);
+    expect(turn1Text).toContain('[Amark 全屏写作接力任务]');
+    expect(turn1Text).toContain('右侧辅助分屏（Amark）已自动滑出并挂载文档');
+    expect(turn1Text).toContain('Content here.');
+    expect(turn1Text).not.toContain('Amark 实时框选监控');
   });
 });

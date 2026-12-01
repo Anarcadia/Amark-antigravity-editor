@@ -366,7 +366,125 @@ export class DocumentStore {
       this.lastSessionId = resolvedId;
     }
     this.ensureSession(resolvedId);
+    if (resolvedId !== DEFAULT_SESSION_ID) {
+      this.hydratePendingSessionMount(resolvedId);
+    }
     return resolvedId;
+  }
+
+  private applyPreloadPayloadToSession(
+    sid: string,
+    preload: {
+      filePath?: string;
+      workspaceRoot?: string;
+      forceReplace?: boolean;
+      selection?: SelectionInfo | null;
+    }
+  ): void {
+    if (preload.workspaceRoot) {
+      this.bindSessionWorkspace(sid, preload.workspaceRoot);
+    }
+    if (preload.filePath && fs.existsSync(preload.filePath)) {
+      const sess = this.ensureSession(sid);
+      if (!sess.activeDocId || preload.forceReplace) {
+        this.flushAllDirtyToDisk();
+        this.openFile(preload.filePath, { sessionId: sid, allowOutsideWorkspace: true });
+      }
+      if (preload.selection && !preload.selection.isEmpty && preload.selection.text?.trim()) {
+        const refreshedSess = this.ensureSession(sid);
+        refreshedSess.liveSelection = preload.selection;
+        refreshedSess.selectionUpdatedAt = new Date().toISOString();
+        const doc = refreshedSess.activeDocId
+          ? (this.docs.get(refreshedSess.activeDocId) ?? null)
+          : null;
+        this.writeSessionFocusFile(refreshedSess, doc);
+        this.emitSessionChange(sid);
+      }
+    }
+  }
+
+  /**
+   * Synchronously hydrate a newly opened conversation's right-side `aux_pane` even when the UI
+   * opens `amark_open({})` a few milliseconds before `fs.watch` or `PreInvocation` fires.
+   * Never deletes `_global_handoff.json` so Turn-1 `PreInvocation` still injects prompt context!
+   */
+  private hydratePendingSessionMount(sid: string): void {
+    if (!sid || sid === DEFAULT_SESSION_ID) return;
+    const preloadPath = path.join(this.sessionsDir, `${sid}.preload.json`);
+    try {
+      if (fs.existsSync(preloadPath)) {
+        const raw = fs.readFileSync(preloadPath, 'utf8');
+        try {
+          fs.unlinkSync(preloadPath);
+        } catch {
+          // ignore
+        }
+        const preload = JSON.parse(raw) as {
+          filePath?: string;
+          workspaceRoot?: string;
+          forceReplace?: boolean;
+          selection?: SelectionInfo | null;
+        };
+        this.applyPreloadPayloadToSession(sid, preload);
+        return;
+      }
+    } catch {
+      // ignore
+    }
+
+    const sess = this.ensureSession(sid);
+    if (sess.activeDocId) return;
+
+    const pending = this.getActiveGlobalHandoff();
+    if (!pending || !pending.preferNewSession || !pending.filePath) return;
+    if (pending.originSessionId && sid === pending.originSessionId) return;
+    if (Array.isArray(pending.excludedSessionIds) && pending.excludedSessionIds.includes(sid)) {
+      return;
+    }
+    if (!fs.existsSync(pending.filePath)) return;
+
+    const hookWs = this.readHookWorkspaceForSession(sid);
+    if (pending.workspaceRoot && hookWs && !isSameFsPath(pending.workspaceRoot, hookWs)) {
+      return;
+    }
+
+    try {
+      const sessionMetaPath = path.join(this.sessionsDir, `${sid}.json`);
+      if (fs.existsSync(sessionMetaPath)) {
+        const meta = JSON.parse(fs.readFileSync(sessionMetaPath, 'utf8')) as {
+          hasPriorTurn?: boolean;
+          firstSeenAt?: string;
+        };
+        const handoffCreatedMs = pending.createdAt ? Date.parse(pending.createdAt) : NaN;
+        const firstSeenMs = meta.firstSeenAt ? Date.parse(meta.firstSeenAt) : NaN;
+        if (
+          meta.hasPriorTurn &&
+          Number.isFinite(handoffCreatedMs) &&
+          Number.isFinite(firstSeenMs) &&
+          firstSeenMs < handoffCreatedMs - 1500
+        ) {
+          return;
+        }
+      }
+    } catch {
+      // ignore
+    }
+
+    const sel: SelectionInfo | null = pending.selectedText?.trim()
+      ? {
+          text: pending.selectedText,
+          isEmpty: false,
+          fromLine: pending.fromLine,
+          toLine: pending.toLine,
+          mode: 'wysiwyg',
+        }
+      : null;
+
+    this.applyPreloadPayloadToSession(sid, {
+      filePath: pending.filePath,
+      workspaceRoot: pending.workspaceRoot || undefined,
+      selection: sel,
+    });
   }
 
   private emitSessionChange(sessionId: string, originClientId?: string): void {
@@ -401,6 +519,7 @@ export class DocumentStore {
           if (name.startsWith('_')) continue;
           if (
             name.endsWith('.preload.json') ||
+            name.endsWith('.turn1_handoff.json') ||
             name.endsWith('.consumed.json') ||
             name.endsWith('.injected.json') ||
             name.startsWith('handoff_') ||
@@ -455,22 +574,14 @@ export class DocumentStore {
               filePath?: string;
               workspaceRoot?: string;
               forceReplace?: boolean;
+              selection?: SelectionInfo | null;
             };
             try {
               fs.unlinkSync(preloadPath);
             } catch {
               // ignore
             }
-            if (preload.workspaceRoot) {
-              this.bindSessionWorkspace(sid, preload.workspaceRoot);
-            }
-            if (preload.filePath && fs.existsSync(preload.filePath)) {
-              const sess = this.ensureSession(sid);
-              if (!sess.activeDocId || preload.forceReplace) {
-                this.flushAllDirtyToDisk();
-                this.openFile(preload.filePath, { sessionId: sid, allowOutsideWorkspace: true });
-              }
-            }
+            this.applyPreloadPayloadToSession(sid, preload);
           } catch {
             // ignore
           }
@@ -1134,6 +1245,7 @@ export class DocumentStore {
             !name.endsWith('.json') ||
             name.startsWith('_') ||
             name.endsWith('.preload.json') ||
+            name.endsWith('.turn1_handoff.json') ||
             name.endsWith('.consumed.json')
           ) {
             continue;
@@ -1229,38 +1341,53 @@ export class DocumentStore {
   }
 
   /**
+   * Read verified live capabilities of the running `chuanban-antigravity-theme(-patch)` bridge.
+   */
+  private readThemeBridgeCaps(): { createConversation: boolean; openAuxPane: boolean } {
+    const none = { createConversation: false, openAuxPane: false };
+    if (!this.isChuanbanThemeActive()) return none;
+    const capsPath = path.join(this.focusDir, '_theme_bridge_caps.json');
+    try {
+      if (!fs.existsSync(capsPath)) return none;
+      const raw = fs.readFileSync(capsPath, 'utf8').replace(/^\uFEFF/, '');
+      const caps = JSON.parse(raw) as {
+        createConversation?: unknown;
+        openAuxPane?: unknown;
+        pid?: unknown;
+        updatedAt?: unknown;
+      };
+      if (!caps || typeof caps !== 'object') return none;
+      let alive = false;
+      if (typeof caps.pid === 'number' && Number.isInteger(caps.pid) && caps.pid > 0) {
+        try {
+          process.kill(caps.pid, 0);
+          alive = true;
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException)?.code;
+          alive = code === 'EPERM';
+        }
+      } else if (typeof caps.updatedAt === 'string') {
+        const ageMs = Date.now() - Date.parse(caps.updatedAt);
+        alive = Number.isFinite(ageMs) && ageMs >= -5000 && ageMs <= 24 * 60 * 60 * 1000;
+      } else {
+        alive = true;
+      }
+      if (!alive) return none;
+      return {
+        createConversation: caps.createConversation === true,
+        openAuxPane: caps.openAuxPane === true,
+      };
+    } catch {
+      return none;
+    }
+  }
+
+  /**
    * Detect whether the running `chuanban-antigravity-theme(-patch)` daemon currently advertises
    * front-half automated New Conversation creation (`focus/_theme_bridge_caps.json` with live PID).
    */
   isThemeBridgeCreateReady(): boolean {
-    if (!this.isChuanbanThemeActive()) return false;
-    const capsPath = path.join(this.focusDir, '_theme_bridge_caps.json');
-    try {
-      if (!fs.existsSync(capsPath)) return false;
-      const raw = fs.readFileSync(capsPath, 'utf8').replace(/^\uFEFF/, '');
-      const caps = JSON.parse(raw) as {
-        createConversation?: unknown;
-        pid?: unknown;
-        updatedAt?: unknown;
-      };
-      if (!caps || caps.createConversation !== true) return false;
-      if (typeof caps.pid === 'number' && Number.isInteger(caps.pid) && caps.pid > 0) {
-        try {
-          process.kill(caps.pid, 0);
-          return true;
-        } catch (err) {
-          const code = (err as NodeJS.ErrnoException)?.code;
-          return code === 'EPERM';
-        }
-      }
-      if (typeof caps.updatedAt === 'string') {
-        const ageMs = Date.now() - Date.parse(caps.updatedAt);
-        return Number.isFinite(ageMs) && ageMs >= -5000 && ageMs <= 24 * 60 * 60 * 1000;
-      }
-      return true;
-    } catch {
-      return false;
-    }
+    return this.readThemeBridgeCaps().createConversation;
   }
 
   private toSnapshot(session: SessionView, doc: InternalDoc | null): DocumentSnapshot {
@@ -3307,13 +3434,16 @@ export class DocumentStore {
       createdAt: new Date().toISOString(),
     };
 
+    const bridgeCaps = this.readThemeBridgeCaps();
+
     if (!created.ok) {
-      const themeBridgeReady = this.isThemeBridgeCreateReady();
+      const themeBridgeReady = bridgeCaps.createConversation;
       const queuedHandoff: GlobalChatHandoff = themeBridgeReady
         ? {
             ...handoff,
             autoActivated: true,
             promptAlreadySubmitted: !isIdleOnly,
+            ...(bridgeCaps.openAuxPane ? { auxPaneAutoOpened: true } : {}),
           }
         : handoff;
 
@@ -3337,6 +3467,7 @@ export class DocumentStore {
               filePath: canonPath,
               prompt: cleanPrompt,
               autoSubmit: !isIdleOnly,
+              openAuxPane: true,
               createdAt: new Date().toISOString(),
             },
             null,
@@ -3394,7 +3525,9 @@ export class DocumentStore {
       workspaceRoot: resolved.workspaceRoot,
       projectId: resolved.projectId,
       selection: sel,
-      handoffToWrite: handoff,
+      handoffToWrite: bridgeCaps.openAuxPane
+        ? { ...handoff, auxPaneAutoOpened: true }
+        : handoff,
     });
 
     const okMsg = isIdleOnly
@@ -3463,6 +3596,7 @@ export class DocumentStore {
         JSON.stringify({
           filePath: canonPath,
           workspaceRoot,
+          ...(selection && !selection.isEmpty ? { selection } : {}),
         })
       );
       atomicWriteFileSyncCrossPlatform(
@@ -3471,6 +3605,7 @@ export class DocumentStore {
           conversationId: newCid,
           workspaceRoot,
           filePath: canonPath,
+          openAuxPane: true,
           createdAt: nowIso,
         })
       );

@@ -857,34 +857,45 @@ export const AppRoot: React.FC<AppRootProps> = ({
     [handleOpenStartChatModal]
   );
 
-  const notifyOuterConversationActivated = useCallback((conversationId?: string) => {
-    if (!conversationId) return;
-    const payload = {
-      type: 'amark:activated-conversation',
-      conversationId,
-    };
-    try {
-      window.parent?.postMessage(payload, '*');
-    } catch {
-      // ignore sandbox postMessage restriction
-    }
-    try {
-      if (window.top && window.top !== window.parent) {
-        window.top.postMessage(payload, '*');
+  const notifyOuterConversationActivated = useCallback(
+    (conversationId?: string, openAuxPane = true) => {
+      if (!conversationId) return;
+      const payload = {
+        type: 'amark:activated-conversation',
+        conversationId,
+        openAuxPane,
+      };
+      try {
+        window.parent?.postMessage(payload, '*');
+      } catch {
+        // ignore sandbox postMessage restriction
       }
-    } catch {
-      // ignore sandbox postMessage restriction
-    }
-  }, []);
+      try {
+        if (window.top && window.top !== window.parent) {
+          window.top.postMessage(payload, '*');
+        }
+      } catch {
+        // ignore sandbox postMessage restriction
+      }
+    },
+    []
+  );
 
   const notifyOuterCreateConversation = useCallback(
-    (req: { requestId?: string; workspaceName?: string; prompt?: string; autoSubmit?: boolean }) => {
+    (req: {
+      requestId?: string;
+      workspaceName?: string;
+      prompt?: string;
+      autoSubmit?: boolean;
+      openAuxPane?: boolean;
+    }) => {
       const payload = {
         type: 'amark:create-conversation',
         ...(req.requestId ? { requestId: req.requestId } : {}),
         ...(req.workspaceName ? { workspaceName: req.workspaceName } : {}),
         prompt: req.prompt ?? '',
         autoSubmit: req.autoSubmit !== false,
+        openAuxPane: req.openAuxPane !== false,
       };
       try {
         window.parent?.postMessage(payload, '*');
@@ -1101,6 +1112,14 @@ export const AppRoot: React.FC<AppRootProps> = ({
             if (res) {
               if (res.ok && res.conversationId) {
                 notifyOuterConversationActivated(res.conversationId);
+              } else if (res.ok && res.mode === 'theme_bridge') {
+                notifyOuterCreateConversation({
+                  requestId: res.themeCreateRequestId,
+                  workspaceName: res.workspaceName,
+                  prompt: handoffPrompt,
+                  autoSubmit: handoffPrompt.length > 0,
+                  openAuxPane: true,
+                });
               }
               if (res.mode === 'fallback_handoff') {
                 try {
@@ -1143,7 +1162,13 @@ export const AppRoot: React.FC<AppRootProps> = ({
       }
       void transportRef.current?.queueGlobalHandoff(handoffPrompt, sel, quickTranslateDirective);
     },
-    [caps.canMessage, caps.canContext, mcpApp, notifyOuterConversationActivated]
+    [
+      caps.canMessage,
+      caps.canContext,
+      mcpApp,
+      notifyOuterConversationActivated,
+      notifyOuterCreateConversation,
+    ]
   );
 
   const handleRequestRefinedSelection = useCallback(
@@ -1300,6 +1325,14 @@ export const AppRoot: React.FC<AppRootProps> = ({
             if (res) {
               if (res.ok && res.conversationId) {
                 notifyOuterConversationActivated(res.conversationId);
+              } else if (res.ok && res.mode === 'theme_bridge') {
+                notifyOuterCreateConversation({
+                  requestId: res.themeCreateRequestId,
+                  workspaceName: res.workspaceName,
+                  prompt: msg,
+                  autoSubmit: msg.length > 0,
+                  openAuxPane: true,
+                });
               }
               if (res.mode === 'fallback_handoff') {
                 try {
@@ -1337,7 +1370,15 @@ export const AppRoot: React.FC<AppRootProps> = ({
       }
       void transportRef.current?.queueGlobalHandoff(msg, fallbackSel, directive);
     },
-    [pendingRefinedModal, caps.canMessage, caps.canContext, mcpApp, mode, notifyOuterConversationActivated]
+    [
+      pendingRefinedModal,
+      caps.canMessage,
+      caps.canContext,
+      mcpApp,
+      mode,
+      notifyOuterConversationActivated,
+      notifyOuterCreateConversation,
+    ]
   );
 
   const handleBackToWorkspace = useCallback(() => {
