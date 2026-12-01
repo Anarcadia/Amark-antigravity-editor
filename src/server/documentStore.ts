@@ -52,6 +52,7 @@ export interface DocumentStoreOptions {
   pluginRootDir?: string | null;
   loopbackUpdateOrigin?: string;
   runningVersion?: string;
+  themePatchDir?: string | null;
   env?: NodeJS.ProcessEnv;
 }
 
@@ -294,9 +295,12 @@ export class DocumentStore {
   private sessionsWatcher?: fs.FSWatcher;
   private readonly updater: PluginUpdater;
   private readonly conversationBridge: ConversationBridge;
+  private readonly explicitThemePatchDir: string | null | undefined;
+  private cachedChuanbanThemeProbe: { checkedAt: number; active: boolean } | null = null;
 
   constructor(options: DocumentStoreOptions) {
     this.dataDir = normalizeCanonicalPath(options.dataDir);
+    this.explicitThemePatchDir = options.themePatchDir;
     this.draftsDir = path.join(this.dataDir, 'drafts');
     this.sessionsDir = path.join(this.dataDir, 'sessions');
     this.focusDir = path.join(this.dataDir, 'focus');
@@ -1173,6 +1177,57 @@ export class DocumentStore {
     return sliced;
   }
 
+  /**
+   * Detect whether `chuanban-antigravity-theme` / `chuanban-antigravity-theme-patch`
+   * is currently installed (`core/daemon.mjs` present) and enabled (`user/config.json` `enabled !== false`).
+   * Cached for 5s so snapshot reads stay zero-I/O on hot paths.
+   */
+  isChuanbanThemeActive(force = false): boolean {
+    const now = Date.now();
+    if (!force && this.cachedChuanbanThemeProbe && now - this.cachedChuanbanThemeProbe.checkedAt < 5000) {
+      return this.cachedChuanbanThemeProbe.active;
+    }
+
+    const candidates: string[] = [];
+    if (this.explicitThemePatchDir === null) {
+      this.cachedChuanbanThemeProbe = { checkedAt: now, active: false };
+      return false;
+    }
+    if (typeof this.explicitThemePatchDir === 'string' && this.explicitThemePatchDir.trim()) {
+      candidates.push(normalizeCanonicalPath(this.explicitThemePatchDir));
+    } else {
+      // `this.dataDir` is typically `<appDataDir>/plugin_data/amark`, so `../..` is `<appDataDir>`
+      candidates.push(path.resolve(this.dataDir, '..', '..', 'theme-patch'));
+      const stdDir = path.join(os.homedir(), '.gemini', 'antigravity', 'theme-patch');
+      if (!candidates.some((c) => isSameFsPath(c, stdDir))) {
+        candidates.push(stdDir);
+      }
+    }
+
+    let active = false;
+    for (const dir of candidates) {
+      try {
+        const daemonPath = path.join(dir, 'core', 'daemon.mjs');
+        if (!fs.existsSync(daemonPath)) continue;
+        const userCfgPath = path.join(dir, 'user', 'config.json');
+        if (fs.existsSync(userCfgPath)) {
+          const raw = fs.readFileSync(userCfgPath, 'utf8').replace(/^\uFEFF/, '');
+          const cfg = JSON.parse(raw) as { enabled?: unknown };
+          if (cfg && cfg.enabled === false) {
+            continue;
+          }
+        }
+        active = true;
+        break;
+      } catch {
+        // ignore unreadable config and treat as active if core/daemon.mjs exists, or continue
+      }
+    }
+
+    this.cachedChuanbanThemeProbe = { checkedAt: now, active };
+    return active;
+  }
+
   private toSnapshot(session: SessionView, doc: InternalDoc | null): DocumentSnapshot {
     const workspace = this.buildWorkspaceState(session);
     const recentFiles = this.computeRecentFilesForRoot(session.workspaceRoot);
@@ -1186,6 +1241,7 @@ export class DocumentStore {
     );
     const activeHandoff = this.getActiveGlobalHandoff();
     const bridgeDiag = this.conversationBridge.getBridgeDiagnostics();
+    const chuanbanThemeActive = this.isChuanbanThemeActive();
 
     if (!doc) {
       return {
@@ -1214,6 +1270,7 @@ export class DocumentStore {
         canCreateConversation: bridgeDiag.ready,
         bridgeSource: bridgeDiag.source,
         knownProjectsCount: bridgeDiag.knownProjectsCount,
+        chuanbanThemeActive,
         recentFiles,
         externalRecentFiles,
         sessionArtifacts,
@@ -1265,6 +1322,7 @@ export class DocumentStore {
       canCreateConversation: bridgeDiag.ready,
       bridgeSource: bridgeDiag.source,
       knownProjectsCount: bridgeDiag.knownProjectsCount,
+      chuanbanThemeActive,
       recentFiles,
       externalRecentFiles,
       sessionArtifacts,

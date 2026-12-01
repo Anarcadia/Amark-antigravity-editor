@@ -244,6 +244,8 @@ export interface DocumentSnapshot {
   canCreateConversation?: boolean;
   bridgeSource?: 'server_env' | 'hook_bridge' | 'none';
   knownProjectsCount?: number;
+  /** True when `chuanban-antigravity-theme(-patch)` is installed and enabled (`enabled !== false`) */
+  chuanbanThemeActive?: boolean;
   recentFiles: string[];
   externalRecentFiles: string[];
   sessionArtifacts?: DirectoryEntry[];
@@ -258,6 +260,7 @@ export interface BootConfig {
   mediaToken?: string;
   defaultSessionId?: string;
   supportsSelectionOnlySync?: boolean;
+  chuanbanThemeActive?: boolean;
 }
 
 export type TransportKind = 'ws' | 'rpc' | 'connecting';

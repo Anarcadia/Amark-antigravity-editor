@@ -1,7 +1,8 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
-import { App, applyDocumentTheme } from '@modelcontextprotocol/ext-apps';
+import { App, applyDocumentTheme, applyHostFonts } from '@modelcontextprotocol/ext-apps';
 import type { BootConfig } from '../shared/protocol.js';
+import { detectWindowsClient } from '../shared/displayPaths.js';
 import { AMARK_VERSION } from '../shared/version.js';
 import { createBootstrapBridge, type HostAppEventTarget } from './bootstrapBridge.js';
 import { AppRoot } from './App.js';
@@ -38,9 +39,23 @@ async function bootstrap(): Promise<void> {
     return 'light';
   };
 
+  const bootCfg = window.__AMARK_BOOT__ ?? {};
+  const hostCtx = mcpApp.getHostContext();
+  if (hostCtx?.styles?.css?.fonts) {
+    applyHostFonts(hostCtx.styles.css.fonts);
+  }
+  const hostFontSans = String(hostCtx?.styles?.variables?.['--font-sans'] ?? '');
+  const bootChuanbanTheme = Boolean(
+    bootCfg.chuanbanThemeActive ??
+      bootState.latestToolSnapshot?.chuanbanThemeActive ??
+      /Sarasa|AgSarasaUI|Anthropic/i.test(hostFontSans)
+  );
+
   const bootTheme = resolveBootTheme();
   applyDocumentTheme(bootTheme);
   document.documentElement.dataset.theme = bootTheme;
+  document.documentElement.dataset.clientOs = detectWindowsClient() ? 'win32' : 'darwin';
+  document.documentElement.dataset.chuanbanTheme = bootChuanbanTheme ? 'on' : 'off';
   document.documentElement.classList.toggle('dark', bootTheme === 'dark');
 
   const rootEl = document.getElementById('root');
@@ -50,7 +65,7 @@ async function bootstrap(): Promise<void> {
     <React.StrictMode>
       <AppRoot
         mcpApp={mcpApp}
-        bootConfig={window.__AMARK_BOOT__ ?? {}}
+        bootConfig={bootCfg}
         bootstrapBridge={bootstrapBridge}
         initialSnapshot={bootState.latestToolSnapshot}
         initialHostFile={bootState.pendingHostFile?.file ?? null}

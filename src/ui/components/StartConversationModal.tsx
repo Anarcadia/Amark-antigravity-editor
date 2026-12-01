@@ -184,18 +184,8 @@ export const StartConversationModal: React.FC<StartConversationModalProps> = ({
 
         <textarea
           ref={textareaRef}
-          className="vmark-input"
+          className="vmark-input vmark-modal-textarea"
           rows={4}
-          style={{
-            width: '100%',
-            resize: 'vertical',
-            minHeight: 74,
-            padding: '7px 9px',
-            fontSize: 12.5,
-            lineHeight: 1.5,
-            marginBottom: 8,
-            boxSizing: 'border-box',
-          }}
           placeholder={
             activeSel
               ? m.startChat.modalSelectionPromptPlaceholder
@@ -215,19 +205,8 @@ export const StartConversationModal: React.FC<StartConversationModalProps> = ({
         />
 
         <p
-          className="vmark-modal-sub"
-          style={
-            canAutoCreate
-              ? { marginBottom: 10 }
-              : {
-                  marginBottom: 10,
-                  padding: '6px 8px',
-                  borderRadius: 6,
-                  background: 'var(--color-background-warning, rgba(245, 158, 11, 0.12))',
-                  color: 'var(--color-text-warning, #b45309)',
-                  border: '1px solid var(--color-border-warning, rgba(245, 158, 11, 0.28))',
-                }
-          }
+          className={`vmark-modal-sub${canAutoCreate ? '' : ' vmark-modal-fallback-note'}`}
+          style={{ marginBottom: 10 }}
         >
           {canAutoCreate
             ? m.startChat.modalHint

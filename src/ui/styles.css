@@ -1,3 +1,62 @@
+/* Local font-face bridges for zero-network linkage when `chuanban-antigravity-theme` is active */
+@font-face {
+  font-family: "Anthropic Serif";
+  src: local("AnthropicSerifWebWeb-TextRegular"), local("AnthropicSerifWebWeb-TextLight"),
+    local("Anthropic Serif Web"), local("Anthropic Serif Web Text Light"),
+    local("Anthropic Serif Web Display Light"), local("Anthropic Serif"),
+    local("Anthropic Serif Text"), local("Anthropic Serif Text Regular"),
+    local("AnthropicSerifText-Regular");
+  font-weight: 300 599;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Anthropic Serif";
+  src: local("AnthropicSerifWebWeb-TextSemibold"), local("AnthropicSerifWebWeb-TextBold"),
+    local("Anthropic Serif Bold"), local("Anthropic Serif Web Bold"),
+    local("Anthropic Serif Text Bold"), local("AnthropicSerifText-Bold"),
+    local("Anthropic Serif Web Display Light"), local("AnthropicSerifWebWeb-TextRegular");
+  font-weight: 600 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Anthropic Mono";
+  src: local("AnthropicMonoWebWeb-Regular"), local("Anthropic Mono Web Regular"),
+    local("Anthropic Mono Web"), local("Anthropic Mono");
+  font-weight: 400 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "AgSarasaUI";
+  src: local("Sarasa-UI-SC-Regular"), local("Sarasa UI SC"), local("更纱黑体 UI SC");
+  font-weight: 300 499;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "AgSarasaUI";
+  src: local("Sarasa-UI-SC-SemiBold"), local("Sarasa UI SC SemiBold"),
+    local("更纱黑体 UI SC SemiBold"), local("Sarasa-UI-SC-Bold"), local("Sarasa UI SC Bold"),
+    local("更纱黑体 UI SC Bold");
+  font-weight: 500 639;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "AgSarasaUI";
+  src: local("Sarasa-UI-SC-Bold"), local("Sarasa UI SC Bold"), local("更纱黑体 UI SC Bold");
+  font-weight: 640 900;
+  font-style: normal;
+  font-display: swap;
+}
+
 /* Standalone Built-in Default Skin: 草墨石砚 (Meadow Inkstone) × 幽林深色 (Forest Night) */
 :root {
   --bg-primary: #fafbf9;
@@ -13,8 +72,63 @@
   --accent-warning: #c98a2c;
   --accent-danger: #d64843;
   --selection-bg: rgba(78, 158, 96, 0.22);
-  --font-ui: "Google Sans Flex", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  /* Optimized cross-platform & Windows DirectWrite fallback stack (never falls into legacy SimSun/NSimSun) */
+  --font-ui: "Google Sans Flex", "Google Sans", "Segoe UI Variable Text", "Segoe UI",
+    -apple-system, BlinkMacSystemFont, system-ui, "PingFang SC", "Hiragino Sans GB",
+    "HarmonyOS Sans SC", "MiSans", "LXGW WenKai Screen", "Source Han Sans SC",
+    "Noto Sans CJK SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  --font-modal-input: var(--font-ui);
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, "Cascadia Mono", Consolas,
+    "HarmonyOS Sans SC", "Microsoft YaHei UI", "Microsoft YaHei", monospace;
+}
+
+/* Automatic Theme Font Linkage when `chuanban-antigravity-theme` is enabled:
+ * - macOS: Google Sans Flex × AgSarasaUI UI + Sarasa Mono Slab SC composer + Anthropic Serif prose;
+ * - Windows (`data-client-os="win32"`): DirectWrite fast path bypassing `@font-face local(AgSarasaUI)`
+ *   to avoid 791MB SuperTTC SkTypeface stalls, while keeping crisp `wght=400` rendering. */
+html[data-chuanban-theme="on"]:not([data-client-os="win32"]) {
+  --font-ui: "Google Sans Flex", "Google Sans", "AgSarasaUI", "Sarasa UI SC", "更纱黑体 UI SC",
+    "PingFang SC", "Hiragino Sans GB", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-modal-input: "Sarasa Mono Slab SC", "等距更纱黑体 Slab SC", "Anthropic Mono",
+    "Anthropic Mono Web", "Sarasa UI SC", "更纱黑体 UI SC", "PingFang SC", "Hiragino Sans GB",
+    sans-serif;
+  --font-mono: "Anthropic Mono", "Anthropic Mono Web", "Sarasa Mono Slab SC",
+    "等距更纱黑体 Slab SC", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+html[data-chuanban-theme="on"][data-client-os="win32"] {
+  --font-ui: "Google Sans Flex", "Google Sans", "Sarasa UI SC", "Segoe UI Variable Text",
+    "Segoe UI", "HarmonyOS Sans SC", "MiSans", "Source Han Sans SC", "Noto Sans CJK SC",
+    "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  --font-modal-input: "Sarasa Mono Slab SC", "Sarasa UI SC", "Anthropic Mono",
+    "Anthropic Mono Web", "Segoe UI Variable Text", "Segoe UI", "HarmonyOS Sans SC", "MiSans",
+    "Source Han Sans SC", "Noto Sans CJK SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  --font-mono: "Anthropic Mono", "Anthropic Mono Web", "Sarasa Mono Slab SC", ui-monospace,
+    "Cascadia Mono", Consolas, "Microsoft YaHei UI", monospace;
+}
+
+html[data-chuanban-theme="on"]:not([data-client-os="win32"])
+  .vmark-editor-stage:not([data-typo-template="ja-standard"]):not([data-typo-template="ja-novel"])
+  .ProseMirror {
+  font-family: "Anthropic Serif", "Anthropic Serif Web Display Light", "Anthropic Serif Web",
+    "Sarasa Mono Slab SC", "等距更纱黑体 Slab SC", "Sarasa Gothic SC", "更纱黑体 SC",
+    "PingFang SC", Georgia, serif;
+}
+
+html[data-chuanban-theme="on"][data-client-os="win32"]
+  .vmark-editor-stage:not([data-typo-template="ja-standard"]):not([data-typo-template="ja-novel"])
+  .ProseMirror {
+  font-family: "Anthropic Serif", "Anthropic Serif Web Display Light", "Anthropic Serif Web",
+    "Sarasa Mono Slab SC", Georgia, "HarmonyOS Sans SC", "Microsoft YaHei UI", serif;
+  font-variation-settings: "wght" 400, "opsz" 16;
+}
+
+html[data-chuanban-theme="on"][data-client-os="win32"]
+  .vmark-editor-stage:not([data-typo-template="ja-standard"]):not([data-typo-template="ja-novel"])
+  .ProseMirror
+  :is(strong, b, h1, h2, h3, h4, th) {
+  font-weight: 600;
+  font-variation-settings: "wght" 600, "opsz" 16;
 }
 
 [data-theme="dark"],
@@ -112,6 +226,13 @@
   box-sizing: border-box;
 }
 
+button,
+input,
+textarea,
+select {
+  font-family: inherit;
+}
+
 html,
 body,
 #root {
@@ -125,6 +246,7 @@ body,
   font-size: 13px;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
 }
 
 .vmark-shell {
@@ -382,7 +504,23 @@ body,
   border: 1px solid var(--border-primary);
   background: var(--bg-primary);
   color: var(--text-primary);
+  font-family: var(--font-ui);
   font-size: 12px;
+  outline: none;
+  transition: border-color 150ms ease, box-shadow 160ms ease, background-color 150ms ease;
+}
+
+.vmark-input:focus,
+.vmark-input:focus-visible {
+  outline: none;
+  border-color: #68b87b;
+  box-shadow: 0 0 0 2.5px rgba(104, 184, 123, 0.2);
+}
+
+[data-theme="dark"] .vmark-input:focus,
+[data-theme="dark"] .vmark-input:focus-visible {
+  border-color: #7ed68c;
+  box-shadow: 0 0 0 2.5px rgba(126, 214, 140, 0.22);
 }
 
 /* Workspace Home */
@@ -1977,8 +2115,8 @@ body,
 
 /* Native Japanese Font Stack (Eliminates Han Unification Chinese Glyph Bleed / 中華フォント回避)
    & JIS X 4051 Strict Kinsoku Shori (`line-break: strict`) + Furigana Ruby Rendering */
-:root[data-locale="ja"] {
-  --font-ui: "Google Sans Flex", -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Yu Gothic", "Meiryo", "Noto Sans JP", sans-serif;
+:root:not([data-chuanban-theme="on"])[data-locale="ja"] {
+  --font-ui: "Google Sans Flex", "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Yu Gothic", "Meiryo", "Noto Sans JP", sans-serif;
 }
 
 :root[data-locale="ja"] .ProseMirror,
@@ -2207,6 +2345,75 @@ body,
   font-size: 11.5px;
   line-height: 1.5;
   color: var(--text-secondary);
+}
+
+.vmark-modal-card .vmark-modal-textarea {
+  width: 100%;
+  height: auto;
+  resize: vertical;
+  min-height: 78px;
+  padding: 8px 10px;
+  margin-bottom: 8px;
+  box-sizing: border-box;
+  border-radius: 8px;
+  border: 1.5px solid #a8d8b4;
+  background: #f5fbf6;
+  color: var(--text-primary);
+  font-family: var(--font-modal-input);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.58;
+  letter-spacing: 0.01em;
+  font-variation-settings: normal;
+  outline: none;
+}
+
+.vmark-modal-card .vmark-modal-textarea::placeholder {
+  color: var(--text-tertiary);
+  opacity: 0.88;
+}
+
+.vmark-modal-card .vmark-modal-textarea:hover:not(:disabled):not(:focus) {
+  border-color: #8bc99b;
+}
+
+.vmark-modal-card .vmark-modal-textarea:focus,
+.vmark-modal-card .vmark-modal-textarea:focus-visible {
+  outline: none;
+  border-color: #65b678;
+  background: #fafdfb;
+  box-shadow: 0 0 0 3px rgba(101, 182, 120, 0.18);
+}
+
+[data-theme="dark"] .vmark-modal-card .vmark-modal-textarea {
+  border-color: rgba(126, 214, 140, 0.36);
+  background: rgba(92, 184, 112, 0.06);
+}
+
+[data-theme="dark"] .vmark-modal-card .vmark-modal-textarea:hover:not(:disabled):not(:focus) {
+  border-color: rgba(126, 214, 140, 0.5);
+}
+
+[data-theme="dark"] .vmark-modal-card .vmark-modal-textarea:focus,
+[data-theme="dark"] .vmark-modal-card .vmark-modal-textarea:focus-visible {
+  outline: none;
+  border-color: #7ed68c;
+  background: rgba(92, 184, 112, 0.09);
+  box-shadow: 0 0 0 3px rgba(126, 214, 140, 0.2);
+}
+
+.vmark-modal-sub.vmark-modal-fallback-note {
+  padding: 6px 9px;
+  border-radius: 7px;
+  background: rgba(101, 182, 120, 0.1);
+  border: 1px solid rgba(101, 182, 120, 0.34);
+  color: #245134;
+}
+
+[data-theme="dark"] .vmark-modal-sub.vmark-modal-fallback-note {
+  background: rgba(126, 214, 140, 0.11);
+  border-color: rgba(126, 214, 140, 0.32);
+  color: #b4e8be;
 }
 
 .vmark-modal-actions {

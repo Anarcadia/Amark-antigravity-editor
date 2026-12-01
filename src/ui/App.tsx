@@ -1,10 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { MessageSquarePlus, Pin, X } from 'lucide-react';
 import { z } from 'zod';
-import { applyDocumentTheme, type App } from '@modelcontextprotocol/ext-apps';
+import { applyDocumentTheme, applyHostFonts, type App } from '@modelcontextprotocol/ext-apps';
 import { joinFrontmatter, splitFrontmatter } from '../shared/frontmatter.js';
 import { optimizeCjkTypography } from '../shared/cjkTransform.js';
-import { isSameDisplayPath } from '../shared/displayPaths.js';
+import { detectWindowsClient, isSameDisplayPath } from '../shared/displayPaths.js';
 import { assessWysiwygCompatibility } from '../shared/markdownCodec.js';
 import {
   DEFAULT_AMARK_SETTINGS,
@@ -146,6 +146,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
     canMessage: false,
     canContext: false,
   });
+  const [hostChuanbanFont, setHostChuanbanFont] = useState<boolean>(false);
   const [cjkRollback, setCjkRollback] = useState<{
     docId: string;
     beforeContent: string;
@@ -397,11 +398,20 @@ export const AppRoot: React.FC<AppRootProps> = ({
   const effectiveTheme: 'light' | 'dark' =
     themeMode === 'dark' ? 'dark' : themeMode === 'light' ? 'light' : systemDark ? 'dark' : 'light';
 
+  const isChuanbanThemeActive = Boolean(
+    snapshot?.chuanbanThemeActive ?? bootConfig.chuanbanThemeActive ?? hostChuanbanFont
+  ) || hostChuanbanFont;
+
   useEffect(() => {
     applyDocumentTheme(effectiveTheme);
     document.documentElement.dataset.theme = effectiveTheme;
     document.documentElement.classList.toggle('dark', effectiveTheme === 'dark');
   }, [effectiveTheme]);
+
+  useEffect(() => {
+    document.documentElement.dataset.clientOs = detectWindowsClient() ? 'win32' : 'darwin';
+    document.documentElement.dataset.chuanbanTheme = isChuanbanThemeActive ? 'on' : 'off';
+  }, [isChuanbanThemeActive]);
 
   useEffect(() => {
     const syncHostContext = () => {
@@ -410,6 +420,12 @@ export const AppRoot: React.FC<AppRootProps> = ({
         canMessage: Boolean(hostCaps?.message),
         canContext: Boolean(hostCaps?.updateModelContext),
       });
+      const hostCtx = mcpApp.getHostContext();
+      if (hostCtx?.styles?.css?.fonts) {
+        applyHostFonts(hostCtx.styles.css.fonts);
+      }
+      const hostFontSans = String(hostCtx?.styles?.variables?.['--font-sans'] ?? '');
+      setHostChuanbanFont(/Sarasa|AgSarasaUI|Anthropic/i.test(hostFontSans));
     };
 
     syncHostContext();

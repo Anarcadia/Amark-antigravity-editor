@@ -171,6 +171,7 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
       const token = wsBridge?.getToken() ?? '';
       const mediaToken = wsBridge?.getMediaToken() ?? '';
       const defaultSessionId = store.getLastSessionId();
+      const chuanbanThemeActive = store.isChuanbanThemeActive();
       const injected = injectBootConfig(
         rawHtml,
         port > 0
@@ -180,8 +181,9 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
               mediaToken,
               defaultSessionId,
               supportsSelectionOnlySync: true,
+              chuanbanThemeActive,
             }
-          : { defaultSessionId, supportsSelectionOnlySync: true }
+          : { defaultSessionId, supportsSelectionOnlySync: true, chuanbanThemeActive }
       );
       return {
         contents: [

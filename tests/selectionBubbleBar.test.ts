@@ -318,6 +318,7 @@ describe('SelectionBubbleBar left-top narrow drawer lifecycle', () => {
     expect(chip!.textContent).toContain('天记得起床打包要卖的快递');
 
     const textarea = container.querySelector('textarea') as HTMLTextAreaElement;
+    expect(textarea.classList.contains('vmark-modal-textarea')).toBe(true);
     expect(textarea.placeholder).toContain('针对框选内容输入你的问题');
     act(() => {
       const setter = Object.getOwnPropertyDescriptor(

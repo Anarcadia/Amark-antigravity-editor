@@ -309,3 +309,57 @@ describe('Cross-platform global handoff isolation (Windows old-chat hijack regre
     }
   });
 });
+
+describe('Chuanban Antigravity Theme detection & Windows typography CSS contract', () => {
+  it('detects active/disabled/uninstalled chuanban-antigravity-theme state accurately', () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'amark-theme-probe-'));
+    try {
+      const dataDir = path.join(tmpRoot, 'plugin_data');
+      const wsRoot = path.join(tmpRoot, 'Workspace');
+      const fakeThemeDir = path.join(tmpRoot, 'theme-patch');
+      fs.mkdirSync(wsRoot, { recursive: true });
+
+      // 1. Not installed (`core/daemon.mjs` absent) -> false
+      const storeUninstalled = new DocumentStore({
+        dataDir,
+        workspaceDir: wsRoot,
+        themePatchDir: fakeThemeDir,
+        env: {},
+      });
+      expect(storeUninstalled.isChuanbanThemeActive(true)).toBe(false);
+      expect(storeUninstalled.getSnapshot().chuanbanThemeActive).toBe(false);
+
+      // 2. Installed (`core/daemon.mjs` present) & `enabled: true` -> true
+      fs.mkdirSync(path.join(fakeThemeDir, 'core'), { recursive: true });
+      fs.mkdirSync(path.join(fakeThemeDir, 'user'), { recursive: true });
+      fs.writeFileSync(path.join(fakeThemeDir, 'core', 'daemon.mjs'), '// daemon\n', 'utf8');
+      fs.writeFileSync(
+        path.join(fakeThemeDir, 'user', 'config.json'),
+        JSON.stringify({ enabled: true, preset: 'meadow' }),
+        'utf8'
+      );
+      expect(storeUninstalled.isChuanbanThemeActive(true)).toBe(true);
+      expect(storeUninstalled.getSnapshot().chuanbanThemeActive).toBe(true);
+
+      // 3. User sets `enabled: false` -> false
+      fs.writeFileSync(
+        path.join(fakeThemeDir, 'user', 'config.json'),
+        JSON.stringify({ enabled: false, preset: 'meadow' }),
+        'utf8'
+      );
+      expect(storeUninstalled.isChuanbanThemeActive(true)).toBe(false);
+
+      // 4. Verify CSS bundle contract: form-control inheritance, pale-green modal textarea, Windows fallbacks, and win32 DirectWrite-safe Sarasa linkage
+      const css = fs.readFileSync(path.join(repoRoot, 'src', 'ui', 'styles.css'), 'utf8');
+      expect(css).toContain('textarea,\nselect {\n  font-family: inherit;');
+      expect(css).toContain('.vmark-modal-card .vmark-modal-textarea');
+      expect(css).toContain('#a8d8b4');
+      expect(css).toContain('"Microsoft YaHei UI"');
+      expect(css).toContain('"HarmonyOS Sans SC"');
+      expect(css).toContain('html[data-chuanban-theme="on"][data-client-os="win32"]');
+      expect(css).toContain('"Sarasa Mono Slab SC"');
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+});
