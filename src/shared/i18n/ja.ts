@@ -33,6 +33,8 @@ export const JA_MESSAGES: AmarkMessages = {
     sessionArtifactsHeading: 'このチャットの Artifacts（計画・レポート）',
     sessionArtifactTip: 'このチャットの Artifact を通常の Amark 編集画面で開く：{path}',
     externalGrantedHeading: 'チャットから一時許可で開いたファイル',
+    externalGrantedNote:
+      'フォルダを切り替えずこの1ファイルだけを現在のチャットで一時的に開きます。AIは引き続き現在のワークスペースのルールで動作します（そのファイル側のワークスペース指示を使いたい場合は「新規チャットを開始」してください）。',
     reopenHostFileTitle: '直前にリンクから開いたドキュメントへ戻る',
     externalPathTitle: '外部パス：{path}',
     recentHeading: '最近開いたドキュメント',
@@ -348,8 +350,8 @@ export const JA_MESSAGES: AmarkMessages = {
     modalTitle: '原稿から新規チャットを開始',
     modalDocLabel: '対象原稿',
     modalWorkspaceLabel: '所属ワークスペース：{workspace}',
-    modalProjectMatchedBadge: 'プロジェクト連携済',
-    modalCrossWorkspaceBadge: '別ワークスペース',
+    modalProjectMatchedBadge: '現在のワークスペース指示を適用',
+    modalCrossWorkspaceBadge: '別ワークスペースの指示を自動適用',
     modalPromptPlaceholder:
       '最初の指示を入力（例：全体を読んで構成と表現の改善案を出してください／空欄のままなら原稿マウント済みの空白チャットを作成）…',
     modalSelectionPromptPlaceholder:

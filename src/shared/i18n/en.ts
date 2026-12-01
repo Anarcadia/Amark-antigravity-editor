@@ -33,6 +33,8 @@ export const EN_MESSAGES: AmarkMessages = {
     sessionArtifactsHeading: 'Session Artifacts (Plans & Reports)',
     sessionArtifactTip: 'Open and edit this session artifact in full Amark view: {path}',
     externalGrantedHeading: 'External / Linked Files in Session',
+    externalGrantedNote:
+      'Temporarily opens just this single file in the current chat without switching folders—AI still uses this workspace’s rules (to use the file’s own workspace prompts instead, start a new chat from it).',
     reopenHostFileTitle: 'Reopen document clicked from chat link',
     externalPathTitle: 'External path: {path}',
     recentHeading: 'Recent in Workspace',
@@ -360,8 +362,8 @@ export const EN_MESSAGES: AmarkMessages = {
     modalTitle: 'Start New Conversation from Article',
     modalDocLabel: 'Document',
     modalWorkspaceLabel: 'Target Workspace: {workspace}',
-    modalProjectMatchedBadge: 'Project Matched',
-    modalCrossWorkspaceBadge: 'Cross-Workspace',
+    modalProjectMatchedBadge: 'Workspace Prompt Matched',
+    modalCrossWorkspaceBadge: 'Matched Cross-Workspace Prompt',
     modalPromptPlaceholder:
       'Enter an opening prompt (e.g. Review structure & suggest edits; leave empty to create an idle chat pre-mounted with this document)…',
     modalSelectionPromptPlaceholder:

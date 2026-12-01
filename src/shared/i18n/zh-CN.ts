@@ -31,6 +31,8 @@ export const ZH_CN_MESSAGES = {
     sessionArtifactsHeading: '本对话 Artifacts 方案与产物',
     sessionArtifactTip: '在 Amark 完整界面中打开并编辑此会话 Artifact：{path}',
     externalGrantedHeading: '本次跨区 / 链接特许打开',
+    externalGrantedNote:
+      '仅在当前对话临时借阅这一篇外部文档，不切换文件夹、AI 仍按当前工作区规则工作（若需启用该文档所在工作区的专属提示词，请对其「发起新对话」）。',
     reopenHostFileTitle: '返回刚从对话链接打开的文档',
     externalPathTitle: '外部路径：{path}',
     recentHeading: '本工作区最近打开',
@@ -346,8 +348,8 @@ export const ZH_CN_MESSAGES = {
     modalTitle: '从文章发起新对话',
     modalDocLabel: '目标文章',
     modalWorkspaceLabel: '归属工作区：{workspace}',
-    modalProjectMatchedBadge: '已匹配项目环境',
-    modalCrossWorkspaceBadge: '跨工作区路由',
+    modalProjectMatchedBadge: '已匹配本工作区提示词',
+    modalCrossWorkspaceBadge: '已为你匹配跨工作区提示词',
     modalPromptPlaceholder:
       '输入首轮协作指令（如：通读全文并给出结构优化建议；留空可直接创建挂载本文的空白新对话）…',
     modalSelectionPromptPlaceholder:

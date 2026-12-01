@@ -552,6 +552,9 @@ body,
 }
 
 .vmark-pill-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
   font-size: 10.5px;
   font-weight: 500;
   padding: 1px 6px;
@@ -566,6 +569,31 @@ body,
   background: rgba(234, 239, 234, 0.08);
   border-color: rgba(234, 239, 234, 0.16);
   color: #B9C2BA;
+}
+
+.vmark-pill-tag.is-same-ws {
+  background: #E8F3E9;
+  border-color: rgba(56, 107, 75, 0.34);
+  color: #234930;
+}
+
+[data-theme="dark"] .vmark-pill-tag.is-same-ws {
+  background: rgba(70, 145, 85, 0.2);
+  border-color: rgba(115, 205, 148, 0.36);
+  color: #80C776;
+}
+
+.vmark-pill-tag.is-cross-ws {
+  background: #FDF1E6;
+  border-color: rgba(196, 85, 18, 0.34);
+  color: #B84D0E;
+  font-weight: 600;
+}
+
+[data-theme="dark"] .vmark-pill-tag.is-cross-ws {
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(251, 146, 60, 0.4);
+  color: #FDBA74;
 }
 
 .vmark-home-sub {
@@ -591,6 +619,28 @@ body,
   font-weight: 600;
   color: var(--text-secondary);
   margin-bottom: 6px;
+}
+
+.vmark-section-head.vmark-section-head-explain {
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: flex-start;
+  gap: 3px 8px;
+  margin-bottom: 7px;
+}
+
+.vmark-section-head-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.vmark-section-inline-note {
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.45;
+  color: var(--text-tertiary);
 }
 
 .vmark-recent-list {
@@ -2489,6 +2539,48 @@ body,
   font-weight: 600;
   line-height: 1.48;
   color: var(--text-primary);
+}
+
+.vmark-modal-doc-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+
+.vmark-modal-doc-icon {
+  flex-shrink: 0;
+}
+
+.vmark-modal-doc-icon.is-same-ws,
+.vmark-modal-doc-name.is-same-ws {
+  color: #234930;
+}
+
+[data-theme="dark"] .vmark-modal-doc-icon.is-same-ws,
+[data-theme="dark"] .vmark-modal-doc-name.is-same-ws {
+  color: #80C776;
+}
+
+.vmark-modal-doc-name.is-same-ws {
+  font-weight: 600;
+  word-break: break-all;
+}
+
+.vmark-modal-doc-icon.is-cross-ws,
+.vmark-modal-doc-name.is-cross-ws {
+  color: #C85A17;
+}
+
+[data-theme="dark"] .vmark-modal-doc-icon.is-cross-ws,
+[data-theme="dark"] .vmark-modal-doc-name.is-cross-ws {
+  color: #FB923C;
+}
+
+.vmark-modal-doc-name.is-cross-ws {
+  font-weight: 700;
+  word-break: break-all;
 }
 
 .vmark-modal-sub {
