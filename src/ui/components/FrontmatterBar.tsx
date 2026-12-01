@@ -7,7 +7,7 @@ interface FrontmatterBarProps {
   onChange: (nextFrontmatter: string) => void;
 }
 
-export const FrontmatterBar: React.FC<FrontmatterBarProps> = ({ frontmatter, onChange }) => {
+export const FrontmatterBar: React.FC<FrontmatterBarProps> = React.memo(({ frontmatter, onChange }) => {
   const { m, fmt } = useI18n();
   const [expanded, setExpanded] = useState(false);
 
@@ -44,4 +44,4 @@ export const FrontmatterBar: React.FC<FrontmatterBarProps> = ({ frontmatter, onC
       )}
     </div>
   );
-};
+});

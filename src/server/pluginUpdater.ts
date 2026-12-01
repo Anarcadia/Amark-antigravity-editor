@@ -27,6 +27,7 @@ const REQUIRED_PLUGIN_FILES = [
   'bin/server.mjs',
   'bin/hook.mjs',
   'ui/app.html',
+  'ui/mermaid.bundle.js',
 ] as const;
 
 export interface RemoteBundleMirror {

@@ -1572,12 +1572,26 @@ export class DocumentStore {
   private findMatchingWorkspaceFile(
     workspaceRoot: string,
     fileName: string,
-    contentHash: string
+    contentHash: string,
+    contentHashLf?: string
   ): string | null {
+    const nfcTarget = fileName.normalize('NFC');
+    const isCaseInsensitive = process.platform === 'win32' || process.platform === 'darwin';
+    const targetNameKey = isCaseInsensitive ? nfcTarget.toLowerCase() : nfcTarget;
+    const matchesFileName = (candidateBase: string): boolean => {
+      const nfcCand = candidateBase.normalize('NFC');
+      return (isCaseInsensitive ? nfcCand.toLowerCase() : nfcCand) === targetNameKey;
+    };
+    const matchesDiskHash = (rawText: string): boolean => {
+      if (sha256(rawText) === contentHash) return true;
+      if (contentHashLf && sha256(rawText.replace(/\r\n/g, '\n')) === contentHashLf) return true;
+      return false;
+    };
+
     for (const r of this.recentFiles) {
-      if (path.basename(r) === fileName && isWithinRoot(r, workspaceRoot) && fs.existsSync(r)) {
+      if (matchesFileName(path.basename(r)) && isWithinRoot(r, workspaceRoot) && fs.existsSync(r)) {
         try {
-          if (sha256(fs.readFileSync(r, 'utf8')) === contentHash) {
+          if (matchesDiskHash(fs.readFileSync(r, 'utf8'))) {
             return normalizeCanonicalPath(r);
           }
         } catch {
@@ -1609,9 +1623,9 @@ export class DocumentStore {
           if (IGNORED_DIRS.has(ent.name)) continue;
           const full = path.join(item.dir, ent.name);
           const kind = resolveDirentKind(full, ent);
-          if (kind === 'file' && !ent.name.startsWith('.') && ent.name === fileName) {
+          if (kind === 'file' && !ent.name.startsWith('.') && matchesFileName(ent.name)) {
             try {
-              if (sha256(fs.readFileSync(full, 'utf8')) === contentHash) {
+              if (matchesDiskHash(fs.readFileSync(full, 'utf8'))) {
                 return normalizeCanonicalPath(full);
               }
             } catch {
@@ -1637,6 +1651,7 @@ export class DocumentStore {
     this.flushAllDirtyToDisk();
     const session = this.ensureSession(params.sessionId);
     const contentHash = sha256(params.content);
+    const contentHashLf = sha256(params.content.replace(/\r\n/g, '\n'));
     const artifactDir = this.resolveSessionArtifactDir(session.sessionId);
     const globalSkillDirs = [
       path.join(os.homedir(), '.agents', 'skills'),
@@ -1644,11 +1659,51 @@ export class DocumentStore {
       path.join(os.homedir(), '.gemini', 'config', 'plugins'),
     ];
     let matchedLocal =
-      this.findMatchingWorkspaceFile(session.workspaceRoot, params.name, contentHash) ??
-      (artifactDir ? this.findMatchingWorkspaceFile(artifactDir, params.name, contentHash) : null);
+      this.findMatchingWorkspaceFile(session.workspaceRoot, params.name, contentHash, contentHashLf) ??
+      (artifactDir
+        ? this.findMatchingWorkspaceFile(artifactDir, params.name, contentHash, contentHashLf)
+        : null);
+
+    if (!matchedLocal) {
+      const nfcTarget = params.name.normalize('NFC');
+      const isCaseInsensitive = process.platform === 'win32' || process.platform === 'darwin';
+      const targetKey = isCaseInsensitive ? nfcTarget.toLowerCase() : nfcTarget;
+      for (const extFile of [...(session.externalGrantedFiles ?? []), ...this.recentFiles]) {
+        const baseNfc = path.basename(extFile).normalize('NFC');
+        const baseKey = isCaseInsensitive ? baseNfc.toLowerCase() : baseNfc;
+        if (baseKey === targetKey && fs.existsSync(extFile)) {
+          try {
+            const diskRaw = fs.readFileSync(extFile, 'utf8');
+            if (
+              sha256(diskRaw) === contentHash ||
+              sha256(diskRaw.replace(/\r\n/g, '\n')) === contentHashLf
+            ) {
+              matchedLocal = normalizeCanonicalPath(extFile);
+              break;
+            }
+          } catch {
+            // ignore
+          }
+        }
+      }
+    }
+
+    if (!matchedLocal) {
+      for (const knownRoot of this.conversationBridge.getKnownWorkspaceRoots()) {
+        if (isSameFsPath(knownRoot, session.workspaceRoot)) continue;
+        matchedLocal = this.findMatchingWorkspaceFile(
+          knownRoot,
+          params.name,
+          contentHash,
+          contentHashLf
+        );
+        if (matchedLocal) break;
+      }
+    }
+
     if (!matchedLocal) {
       for (const gd of globalSkillDirs) {
-        matchedLocal = this.findMatchingWorkspaceFile(gd, params.name, contentHash);
+        matchedLocal = this.findMatchingWorkspaceFile(gd, params.name, contentHash, contentHashLf);
         if (matchedLocal) break;
       }
     }
@@ -1973,7 +2028,7 @@ export class DocumentStore {
     sessionId?: string;
     clientId?: string;
     docId: string;
-    content: string;
+    content?: string;
     expectedRevision?: string;
     selection?: SelectionInfo | null;
     nativeContextActive?: boolean;
@@ -1982,6 +2037,8 @@ export class DocumentStore {
   }): {
     accepted: boolean;
     conflict: boolean;
+    revision: string;
+    dirty: boolean;
     snapshot: DocumentSnapshot;
   } {
     const session = this.ensureSession(params.sessionId);
@@ -1996,15 +2053,16 @@ export class DocumentStore {
     const doc = this.docs.get(params.docId);
     if (!doc) {
       this.writeSessionFocusFile(session, null);
+      const fallbackSnap = this.getSnapshot(session.sessionId);
       return {
         accepted: false,
         conflict: true,
-        snapshot: this.getSnapshot(session.sessionId),
+        revision: fallbackSnap.revision,
+        dirty: fallbackSnap.dirty,
+        snapshot: fallbackSnap,
       };
     }
 
-    const incomingLf = params.content.replace(/\r\n/g, '\n');
-    const currentLf = doc.content.replace(/\r\n/g, '\n');
     const currentRev = `rev-${doc.revisionNum}`;
 
     const emitDirectiveIfPresent = (activeRev: string) => {
@@ -2018,6 +2076,44 @@ export class DocumentStore {
         this.writeClaimableDirectiveFile(session, doc, sanitized);
       }
     };
+
+    const makeSuccessResult = () => {
+      const finalRev = `rev-${doc.revisionNum}`;
+      const finalDirty = doc.dirty;
+      let cachedSnap: DocumentSnapshot | undefined;
+      return {
+        accepted: true,
+        conflict: false,
+        revision: finalRev,
+        dirty: finalDirty,
+        get snapshot(): DocumentSnapshot {
+          if (!cachedSnap) {
+            cachedSnap = this_store.toSnapshot(session, doc);
+          }
+          return cachedSnap;
+        },
+      };
+    };
+    // eslint-disable-next-line @typescript-eslint/no-this-alias
+    const this_store = this;
+
+    // Fast path: selection-only / directive-only sync (no full-document content string sent over wire)
+    if (params.content === undefined) {
+      if (params.selection !== undefined) {
+        session.liveSelection = params.selection;
+        session.selectionUpdatedAt = new Date().toISOString();
+        doc.selection = params.selection;
+      }
+      this.writeSessionFocusFile(session, doc);
+      emitDirectiveIfPresent(currentRev);
+      if (params.pendingDirective?.kind === 'refined_document' && doc.dirty && !doc.diskConflict) {
+        this.flushAllDirtyToDisk();
+      }
+      return makeSuccessResult();
+    }
+
+    const incomingLf = params.content.replace(/\r\n/g, '\n');
+    const currentLf = doc.content.replace(/\r\n/g, '\n');
 
     if (params.expectedRevision && params.expectedRevision !== currentRev) {
       if (incomingLf !== currentLf) {
@@ -2045,10 +2141,13 @@ export class DocumentStore {
             }
             this.schedulePersistDoc(doc);
             this.emitDocChange(doc.docId);
+            const snap = this.toSnapshot(session, doc);
             return {
               accepted: true,
               conflict: true,
-              snapshot: this.toSnapshot(session, doc),
+              revision: snap.revision,
+              dirty: snap.dirty,
+              snapshot: snap,
             };
           }
         }
@@ -2060,10 +2159,13 @@ export class DocumentStore {
           this.writeSessionFocusFile(session, doc);
         }
         emitDirectiveIfPresent(currentRev);
+        const snap = this.toSnapshot(session, doc);
         return {
           accepted: false,
           conflict: true,
-          snapshot: this.toSnapshot(session, doc),
+          revision: snap.revision,
+          dirty: snap.dirty,
+          snapshot: snap,
         };
       }
     }
@@ -2092,18 +2194,14 @@ export class DocumentStore {
 
     if (params.pendingDirective?.kind === 'refined_document' && doc.dirty && !doc.diskConflict) {
       this.flushAllDirtyToDisk();
-    } else if (doc.dirty && !doc.diskConflict) {
+    } else if (changed && doc.dirty && !doc.diskConflict) {
       this.scheduleAutoSave(doc);
     }
-    this.schedulePersistDoc(doc);
     if (changed) {
+      this.schedulePersistDoc(doc);
       this.emitDocChange(doc.docId, params.clientId);
     }
-    return {
-      accepted: true,
-      conflict: false,
-      snapshot: this.toSnapshot(session, doc),
-    };
+    return makeSuccessResult();
   }
 
   addPinnedQuote(params: {

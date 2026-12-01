@@ -13,7 +13,7 @@ import type {
   TranslateTargetLang,
 } from '../../shared/protocol.js';
 import type { TocJumpRequest } from './WysiwygCanvas.js';
-import { SelectionBubbleBar } from './SelectionBubbleBar.js';
+import { SelectionBubbleBar, type SelectionBubblePosition } from './SelectionBubbleBar.js';
 
 interface SourceCanvasProps {
   docId: string;
@@ -23,6 +23,7 @@ interface SourceCanvasProps {
   onViewportLineChange?: (line: number) => void;
   onFullChange: (nextMarkdown: string) => void;
   onSelectionChange: (selection: SelectionInfo) => void;
+  canPinSelection?: boolean;
   onPinSelection: (selection: SelectionInfo) => void;
   onQuickAiAction: (
     actionKind: QuickAiActionKind,
@@ -36,6 +37,7 @@ interface SourceCanvasProps {
     selection: SelectionInfo,
     forceNewConversation?: boolean
   ) => void;
+  onRequestNewChatAsk?: (selection: SelectionInfo) => void;
 }
 
 export const SourceCanvas: React.FC<SourceCanvasProps> = ({
@@ -46,9 +48,11 @@ export const SourceCanvas: React.FC<SourceCanvasProps> = ({
   onViewportLineChange,
   onFullChange,
   onSelectionChange,
+  canPinSelection = true,
   onPinSelection,
   onQuickAiAction,
   onRequestRefinedSelection,
+  onRequestNewChatAsk,
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
@@ -65,12 +69,42 @@ export const SourceCanvas: React.FC<SourceCanvasProps> = ({
   const lastEmittedText = useRef(fullMarkdown.replace(/\r\n/g, '\n'));
   const lastDocId = useRef(docId);
 
-  const [bubblePos, setBubblePos] = useState<{
-    top: number;
-    left: number;
-    sel: SelectionInfo;
-  } | null>(null);
+  const [bubblePos, setBubblePos] = useState<SelectionBubblePosition | null>(null);
   const [justPinned, setJustPinned] = useState(false);
+
+  const isPointerSelectingRef = useRef(false);
+  const lastEmittedEmptyRef = useRef(true);
+  const pendingSelRef = useRef<{ from: number; sel: SelectionInfo } | null>(null);
+  const keyboardBubbleTimerRef = useRef<number | null>(null);
+  const pointerCommitRafRef = useRef<number | null>(null);
+  const selKeySeqRef = useRef(0);
+
+  const clearKeyboardBubbleTimer = () => {
+    if (keyboardBubbleTimerRef.current !== null) {
+      window.clearTimeout(keyboardBubbleTimerRef.current);
+      keyboardBubbleTimerRef.current = null;
+    }
+  };
+
+  const commitSourceBubble = (view: EditorView, from: number, sel: SelectionInfo) => {
+    const coords = view.coordsAtPos(from);
+    if (!coords) {
+      setBubblePos(null);
+      return;
+    }
+    const scrollRect = view.scrollDOM.getBoundingClientRect();
+    const outOfView = coords.bottom < scrollRect.top + 8 || coords.top > scrollRect.bottom - 8;
+    selKeySeqRef.current += 1;
+    setBubblePos({
+      anchorTop: coords.top,
+      anchorBottom: coords.bottom,
+      anchorLeft: coords.left,
+      selKey: selKeySeqRef.current,
+      preferCollapsed: false,
+      outOfView,
+      sel,
+    });
+  };
 
   const onFullChangeRef = useRef(onFullChange);
   onFullChangeRef.current = onFullChange;
@@ -82,7 +116,7 @@ export const SourceCanvas: React.FC<SourceCanvasProps> = ({
     highlightActiveLine(),
     drawSelection(),
     history(),
-    highlightSelectionMatches(),
+    highlightSelectionMatches({ minSelectionLength: 2, maxMatches: 60 }),
     syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
     markdown({ codeLanguages: languages }),
     EditorView.lineWrapping,
@@ -124,39 +158,88 @@ export const SourceCanvas: React.FC<SourceCanvasProps> = ({
         onFullChangeRef.current(text);
       }
       if (update.selectionSet) {
+        // While pointer button is held down, record zero selection state; commit once on `pointerup`.
+        if (isPointerSelectingRef.current) {
+          clearKeyboardBubbleTimer();
+          return;
+        }
+
         const main = update.state.selection.main;
-        const selected = update.state.sliceDoc(main.from, main.to);
         const fromLine = update.state.doc.lineAt(main.from).number;
-        const toLine = update.state.doc.lineAt(main.to).number;
-        const isEmpty = main.empty || !selected.trim();
-        const selInfo: SelectionInfo = {
-          text: selected.trim(),
-          isEmpty,
-          fromLine,
-          toLine,
-          mode: 'source',
-        };
-        onSelectionChangeRef.current(selInfo);
-        setJustPinned(false);
         if (!update.docChanged && fromLine !== lastViewportLineRef.current) {
           lastViewportLineRef.current = fromLine;
           onViewportLineChangeRef.current?.(fromLine);
         }
 
-        if (!isEmpty) {
-          const coords = update.view.coordsAtPos(main.from);
-          if (coords) {
-            setBubblePos({
-              top: Math.max(8, coords.top - 36),
-              left: Math.max(12, Math.min(coords.left, window.innerWidth - 150)),
-              sel: selInfo,
-            });
-          } else {
-            setBubblePos(null);
-          }
-        } else {
+        if (main.empty) {
+          clearKeyboardBubbleTimer();
+          pendingSelRef.current = null;
           setBubblePos(null);
+          if (!lastEmittedEmptyRef.current) {
+            lastEmittedEmptyRef.current = true;
+            onSelectionChangeRef.current({
+              text: '',
+              isEmpty: true,
+              fromLine,
+              toLine: fromLine,
+              mode: 'source',
+            });
+          }
+          return;
         }
+
+        clearKeyboardBubbleTimer();
+        keyboardBubbleTimerRef.current = window.setTimeout(() => {
+          keyboardBubbleTimerRef.current = null;
+          const v = viewRef.current;
+          if (!v || isPointerSelectingRef.current) return;
+          const curMain = v.state.selection.main;
+          const curFromLine = v.state.doc.lineAt(curMain.from).number;
+          if (curMain.empty) {
+            pendingSelRef.current = null;
+            setBubblePos(null);
+            if (!lastEmittedEmptyRef.current) {
+              lastEmittedEmptyRef.current = true;
+              onSelectionChangeRef.current({
+                text: '',
+                isEmpty: true,
+                fromLine: curFromLine,
+                toLine: curFromLine,
+                mode: 'source',
+              });
+            }
+            return;
+          }
+          const selected = v.state.sliceDoc(curMain.from, curMain.to).trim();
+          if (!selected) {
+            pendingSelRef.current = null;
+            setBubblePos(null);
+            if (!lastEmittedEmptyRef.current) {
+              lastEmittedEmptyRef.current = true;
+              onSelectionChangeRef.current({
+                text: '',
+                isEmpty: true,
+                fromLine: curFromLine,
+                toLine: curFromLine,
+                mode: 'source',
+              });
+            }
+            return;
+          }
+          const curToLine = v.state.doc.lineAt(curMain.to).number;
+          const selInfo: SelectionInfo = {
+            text: selected,
+            isEmpty: false,
+            fromLine: curFromLine,
+            toLine: curToLine,
+            mode: 'source',
+          };
+          pendingSelRef.current = { from: curMain.from, sel: selInfo };
+          lastEmittedEmptyRef.current = false;
+          onSelectionChangeRef.current(selInfo);
+          setJustPinned(false);
+          commitSourceBubble(v, curMain.from, selInfo);
+        }, 140);
       }
     }),
   ];
@@ -172,6 +255,83 @@ export const SourceCanvas: React.FC<SourceCanvasProps> = ({
     const view = new EditorView({ state, parent: hostRef.current });
     viewRef.current = view;
 
+    const handlePointerDown = (e: PointerEvent) => {
+      if (e.button !== 0) return;
+      if ((e.target as HTMLElement | null)?.closest('.vmark-floating-drawer-anchor')) {
+        return;
+      }
+      isPointerSelectingRef.current = true;
+      clearKeyboardBubbleTimer();
+      setBubblePos(null);
+    };
+
+    const handlePointerUp = () => {
+      if (!isPointerSelectingRef.current) return;
+      isPointerSelectingRef.current = false;
+      if (pointerCommitRafRef.current !== null) {
+        window.cancelAnimationFrame(pointerCommitRafRef.current);
+      }
+      pointerCommitRafRef.current = window.requestAnimationFrame(() => {
+        pointerCommitRafRef.current = null;
+        const v = viewRef.current;
+        if (!v) return;
+        const main = v.state.selection.main;
+        const fromLine = v.state.doc.lineAt(main.from).number;
+        if (fromLine !== lastViewportLineRef.current) {
+          lastViewportLineRef.current = fromLine;
+          onViewportLineChangeRef.current?.(fromLine);
+        }
+        if (main.empty) {
+          pendingSelRef.current = null;
+          setBubblePos(null);
+          if (!lastEmittedEmptyRef.current) {
+            lastEmittedEmptyRef.current = true;
+            onSelectionChangeRef.current({
+              text: '',
+              isEmpty: true,
+              fromLine,
+              toLine: fromLine,
+              mode: 'source',
+            });
+          }
+          return;
+        }
+        const selected = v.state.sliceDoc(main.from, main.to).trim();
+        if (!selected) {
+          pendingSelRef.current = null;
+          setBubblePos(null);
+          if (!lastEmittedEmptyRef.current) {
+            lastEmittedEmptyRef.current = true;
+            onSelectionChangeRef.current({
+              text: '',
+              isEmpty: true,
+              fromLine,
+              toLine: fromLine,
+              mode: 'source',
+            });
+          }
+          return;
+        }
+        const toLine = v.state.doc.lineAt(main.to).number;
+        const selInfo: SelectionInfo = {
+          text: selected,
+          isEmpty: false,
+          fromLine,
+          toLine,
+          mode: 'source',
+        };
+        pendingSelRef.current = { from: main.from, sel: selInfo };
+        lastEmittedEmptyRef.current = false;
+        onSelectionChangeRef.current(selInfo);
+        setJustPinned(false);
+        commitSourceBubble(v, main.from, selInfo);
+      });
+    };
+
+    view.dom.addEventListener('pointerdown', handlePointerDown);
+    window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', handlePointerUp);
+
     let rafId: number | null = null;
     const onScroll = () => {
       if (rafId !== null) return;
@@ -185,13 +345,48 @@ export const SourceCanvas: React.FC<SourceCanvasProps> = ({
           lastViewportLineRef.current = topLine;
           onViewportLineChangeRef.current?.(topLine);
         }
+
+        // Collapse bubble into left-top drawer handle & track selection anchor while scrolling
+        if (!isPointerSelectingRef.current && pendingSelRef.current && !v.state.selection.main.empty) {
+          const main = v.state.selection.main;
+          const coords = v.coordsAtPos(main.from);
+          const scrollRect = v.scrollDOM.getBoundingClientRect();
+          if (!coords) {
+            setBubblePos((prev) =>
+              prev ? { ...prev, preferCollapsed: true, outOfView: true } : null
+            );
+          } else {
+            const outOfView =
+              coords.bottom < scrollRect.top + 8 || coords.top > scrollRect.bottom - 8;
+            setBubblePos((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    anchorTop: coords.top,
+                    anchorBottom: coords.bottom,
+                    anchorLeft: coords.left,
+                    preferCollapsed: true,
+                    outOfView,
+                  }
+                : null
+            );
+          }
+        }
       });
     };
     view.scrollDOM.addEventListener('scroll', onScroll, { passive: true });
 
     return () => {
+      view.dom.removeEventListener('pointerdown', handlePointerDown);
+      window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerUp);
       view.scrollDOM.removeEventListener('scroll', onScroll);
       if (rafId !== null) window.cancelAnimationFrame(rafId);
+      if (pointerCommitRafRef.current !== null) {
+        window.cancelAnimationFrame(pointerCommitRafRef.current);
+        pointerCommitRafRef.current = null;
+      }
+      clearKeyboardBubbleTimer();
       view.destroy();
       viewRef.current = null;
     };
@@ -219,6 +414,10 @@ export const SourceCanvas: React.FC<SourceCanvasProps> = ({
     isApplyingExternal.current = true;
     try {
       if (docSwitched) {
+        clearKeyboardBubbleTimer();
+        pendingSelRef.current = null;
+        lastEmittedEmptyRef.current = true;
+        setBubblePos(null);
         // Fresh history stack when switching to a different file
         view.setState(
           EditorState.create({
@@ -269,16 +468,16 @@ export const SourceCanvas: React.FC<SourceCanvasProps> = ({
       <div ref={hostRef} className="vmark-source-host" />
       {bubblePos && (
         <SelectionBubbleBar
-          top={bubblePos.top}
-          left={bubblePos.left}
-          selection={bubblePos.sel}
+          position={bubblePos}
           justPinned={justPinned}
+          canPin={canPinSelection}
           onPin={() => {
             onPinSelection(bubblePos.sel);
             setJustPinned(true);
           }}
           onAiAction={onQuickAiAction}
           onRequestRefinedSelection={onRequestRefinedSelection}
+          onRequestNewChatAsk={onRequestNewChatAsk}
         />
       )}
     </div>

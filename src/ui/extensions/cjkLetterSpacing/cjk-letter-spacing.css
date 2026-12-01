@@ -6,12 +6,16 @@
  */
 
 /* CJK text runs get subtle letter-spacing for improved readability */
-.tiptap-editor .cjk-spacing {
+.tiptap-editor .cjk-spacing,
+.tiptap-editor .ProseMirror.cjk-spacing-doc-fallback {
   letter-spacing: var(--cjk-letter-spacing, 0.05em);
 }
 
 /* Disable in code blocks where spacing would break alignment */
 .tiptap-editor pre .cjk-spacing,
-.tiptap-editor code .cjk-spacing {
+.tiptap-editor code .cjk-spacing,
+.tiptap-editor .ProseMirror.cjk-spacing-doc-fallback pre,
+.tiptap-editor .ProseMirror.cjk-spacing-doc-fallback code,
+.vmark-editor-stage[data-typo-template="english-prose"] .ProseMirror.cjk-spacing-doc-fallback {
   letter-spacing: 0;
 }

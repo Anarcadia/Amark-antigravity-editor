@@ -116,6 +116,9 @@ export const EN_MESSAGES: AmarkMessages = {
       'Quickly translate selection into your current UI language ({lang}) and replace in place',
     refinedTranslateBtn: 'Refined',
     refinedTranslateTitle: 'Run refined translation on selection with target language & style preset',
+    pillLabel: 'AI',
+    pillTitle: 'Hover or click to slide open selection AI toolbar',
+    collapseTitle: 'Collapse into side drawer handle',
   },
   translate: {
     level2LangHeading: 'Translate Into',
@@ -176,8 +179,10 @@ export const EN_MESSAGES: AmarkMessages = {
     conflictBackupSuffix: '-conflict-backup.md',
     liveSelectionTitle:
       'Live Selection: tracks your cursor dynamically and feeds context to the Agent on send; clears when deselected',
-    liveSelectionTag: 'Live Selection',
-    liveSelectionMeta: 'L{from}–L{to} · {chars} chars',
+    liveSelectionTag: 'Agent sees your selection',
+    liveSelectionStandaloneTag: 'Selected',
+    liveSelectionMeta: '{count} words, just ask!',
+    liveSelectionStandaloneMeta: '{count} words — click "+ Ask in New Chat" on the right!',
     livePinTitle: 'Pin this selection as a persistent quote chip in chat',
   },
   guardReasons: {
@@ -359,6 +364,9 @@ export const EN_MESSAGES: AmarkMessages = {
     modalCrossWorkspaceBadge: 'Cross-Workspace',
     modalPromptPlaceholder:
       'Enter an opening prompt (e.g. Review structure & suggest edits; leave empty to create an idle chat pre-mounted with this document)…',
+    modalSelectionPromptPlaceholder:
+      'Ask a question or give instructions for the selected passage (leave empty to open a new chat with it attached)…',
+    modalSelectionAttachedLabel: 'Selection attached ({count} words): "{quote}"',
     modalHint:
       'Creates a conversation in the article’s workspace and automatically mounts this document in the right Amark pane on Turn 1 (⌘Enter / Ctrl+Enter).',
     starterReviewLabel: 'Review & Critique',
@@ -375,8 +383,8 @@ export const EN_MESSAGES: AmarkMessages = {
     submitWithPromptBtn: 'Start Conversation',
     submittingBtn: 'Activating…',
     askNewWindowTip:
-      'Force launching a fresh conversation in this article’s workspace instead of posting to the current chat',
-    askNewWindowBadge: 'New Chat',
+      'Open a new conversation in this article’s workspace with your current selection attached',
+    askNewWindowBadge: 'Ask in New Chat',
   },
   statsToc: {
     outlineBtn: 'Outline ({count})',
@@ -407,5 +415,21 @@ export const EN_MESSAGES: AmarkMessages = {
     detailParagraphs: 'Paragraphs',
     detailLines: 'Total Lines',
     detailSelectedUnits: 'Selected Words',
+  },
+  diagram: {
+    mermaidBadge: 'Mermaid',
+    loadingHint: 'Loading local diagram engine…',
+    editSourceBtn: 'Source',
+    hideSourceBtn: 'Hide Source',
+    zoomBtn: 'Zoom',
+    copyBtn: 'Copy',
+    copiedBtn: 'Copied',
+    syntaxErrorPrefix: 'Syntax error: ',
+    engineReloadHint: 'Diagram engine updated — reopen the Amark pane or reload the window to activate preview',
+    lightboxTitle: 'Diagram Viewer (Scroll to zoom, drag to pan)',
+    zoomInTip: 'Zoom in',
+    zoomOutTip: 'Zoom out',
+    zoomResetTip: 'Reset to 100%',
+    closeBtn: 'Close',
   },
 };

@@ -822,40 +822,18 @@ body,
 }
 
 .vmark-live-glow-wrap {
-  padding: 6px 12px 8px;
-  background: var(--bg-primary);
-  border-top: 1px solid var(--border-secondary);
-  flex-shrink: 0;
+  position: absolute;
+  left: 12px;
+  right: 18px;
+  bottom: 34px;
+  z-index: 22;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
 }
 
-@keyframes amark-live-glow-light {
-  0%, 100% {
-    box-shadow:
-      0 0 0 1px rgba(78, 158, 96, 0.56),
-      0 0 12px rgba(78, 158, 96, 0.22),
-      inset 0 0 8px rgba(78, 158, 96, 0.08);
-  }
-  50% {
-    box-shadow:
-      0 0 0 1.5px rgba(56, 107, 75, 0.88),
-      0 0 20px rgba(78, 158, 96, 0.4),
-      inset 0 0 12px rgba(78, 158, 96, 0.14);
-  }
-}
-
-@keyframes amark-live-glow-dark {
-  0%, 100% {
-    box-shadow:
-      0 0 0 1px rgba(92, 184, 112, 0.52),
-      0 0 14px rgba(92, 184, 112, 0.24),
-      inset 0 0 10px rgba(92, 184, 112, 0.08);
-  }
-  50% {
-    box-shadow:
-      0 0 0 1.5px rgba(115, 205, 148, 0.9),
-      0 0 22px rgba(92, 184, 112, 0.44),
-      inset 0 0 14px rgba(115, 205, 148, 0.15);
-  }
+.vmark-live-glow-wrap.has-pinned-strip {
+  bottom: 66px;
 }
 
 @keyframes amark-orb-pulse {
@@ -870,22 +848,26 @@ body,
 }
 
 .vmark-live-glow-pill {
+  pointer-events: auto;
   display: flex;
   align-items: center;
   gap: 7px;
+  max-width: min(680px, 100%);
   padding: 5px 8px 5px 11px;
   border-radius: 999px;
-  background: linear-gradient(90deg, #E5F3E6 0%, #EEF7EE 100%);
+  background: linear-gradient(90deg, rgba(229, 243, 230, 0.96) 0%, rgba(238, 247, 238, 0.96) 100%);
+  border: 1px solid rgba(78, 158, 96, 0.62);
+  box-shadow: 0 4px 14px rgba(20, 40, 26, 0.12);
   color: #234930;
   font-size: 11.5px;
-  animation: amark-live-glow-light 2.2s ease-in-out infinite;
   min-width: 0;
 }
 
 [data-theme="dark"] .vmark-live-glow-pill {
-  background: linear-gradient(90deg, rgba(70, 145, 85, 0.24) 0%, rgba(92, 184, 112, 0.11) 100%);
+  background: linear-gradient(90deg, rgba(30, 52, 36, 0.96) 0%, rgba(28, 44, 32, 0.96) 100%);
+  border-color: rgba(92, 184, 112, 0.56);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.36);
   color: #DCF2E1;
-  animation: amark-live-glow-dark 2.2s ease-in-out infinite;
 }
 
 .vmark-live-orb {
@@ -893,8 +875,9 @@ body,
   height: 7px;
   border-radius: 50%;
   background: #4E9E60;
-  box-shadow: 0 0 8px #4E9E60, 0 0 14px rgba(128, 199, 118, 0.85);
+  box-shadow: 0 0 8px #4E9E60;
   animation: amark-orb-pulse 1.6s ease-in-out infinite;
+  will-change: transform, opacity;
   flex-shrink: 0;
 }
 
@@ -915,10 +898,11 @@ body,
 }
 
 .vmark-live-meta {
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  color: #386B4B;
+  font-size: 11px;
+  font-weight: 560;
+  color: #2D5B3E;
   flex-shrink: 0;
+  white-space: nowrap;
 }
 
 [data-theme="dark"] .vmark-live-meta {
@@ -927,7 +911,7 @@ body,
 
 .vmark-live-preview {
   flex: 1;
-  min-width: 0;
+  min-width: 36px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -937,6 +921,21 @@ body,
 
 [data-theme="dark"] .vmark-live-preview {
   color: #B4DAB9;
+}
+
+.vmark-modal-selection-chip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  margin-bottom: 8px;
+  border-radius: 7px;
+  background: rgba(78, 158, 96, 0.11);
+  border: 1px solid rgba(78, 158, 96, 0.3);
+  color: var(--text-primary);
+  font-size: 11.5px;
+  line-height: 1.45;
+  word-break: break-word;
 }
 
 .vmark-live-pin-btn {
@@ -1103,18 +1102,112 @@ body,
   flex: 1;
 }
 
-/* Floating Quick AI Menu */
-.vmark-floating-ai {
+/* Floating Quick AI Drawer */
+@keyframes vmark-floating-enter {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes vmark-drawer-slide-open {
+  from {
+    opacity: 0;
+    transform: translateX(-6px) scaleX(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) scaleX(1);
+  }
+}
+
+.vmark-floating-drawer-anchor {
   position: fixed;
   z-index: 30;
+}
+
+.vmark-floating-ai {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 4px 6px;
-  border-radius: 8px;
+  padding: 4px 6px 4px 4px;
+  border-radius: 7px;
   background: var(--bg-secondary);
   border: 1px solid var(--border-primary);
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.14);
+  transform-origin: left center;
+  animation: vmark-drawer-slide-open 130ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.vmark-floating-drawer-handle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 32px;
+  padding: 0;
+  border-radius: 5px;
+  border: 1px solid rgba(56, 107, 75, 0.5);
+  background: #e5f3e6;
+  color: #234930;
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(24, 46, 30, 0.14);
+  transition: background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
+  animation: vmark-floating-enter 120ms ease-out;
+}
+
+.vmark-floating-drawer-handle:hover {
+  background: #d5ebd8;
+  border-color: rgba(56, 107, 75, 0.72);
+  box-shadow: 0 3px 12px rgba(24, 46, 30, 0.2);
+}
+
+[data-theme="dark"] .vmark-floating-drawer-handle,
+.dark .vmark-floating-drawer-handle {
+  background: #233828;
+  border-color: rgba(115, 205, 148, 0.52);
+  color: #a6e8ac;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.38);
+}
+
+[data-theme="dark"] .vmark-floating-drawer-handle:hover,
+.dark .vmark-floating-drawer-handle:hover {
+  background: #2b4531;
+}
+
+.vmark-floating-drawer-grip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 24px;
+  padding: 0;
+  margin-right: 1px;
+  border: none;
+  border-right: 1px solid var(--border-primary);
+  border-radius: 4px 0 0 4px;
+  background: rgba(56, 107, 75, 0.08);
+  color: var(--accent-primary);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.vmark-floating-drawer-grip:hover {
+  background: rgba(56, 107, 75, 0.18);
+}
+
+[data-theme="dark"] .vmark-floating-drawer-grip,
+.dark .vmark-floating-drawer-grip {
+  background: rgba(115, 205, 148, 0.12);
+  color: #8fd998;
+}
+
+[data-theme="dark"] .vmark-floating-drawer-grip:hover,
+.dark .vmark-floating-drawer-grip:hover {
+  background: rgba(115, 205, 148, 0.24);
 }
 
 .vmark-floating-ask-form {
@@ -2683,4 +2776,357 @@ body,
 
 [data-theme="dark"] .ProseMirror .vmark-toc-flash {
   animation: vmark-toc-heading-flash-dark 1.1s ease-out;
+}
+
+/* ==========================================================================
+   Batch 1 & 2: ASCII Box-Drawing Diagrams, Obsidian Callouts & Mermaid Cards
+   ========================================================================== */
+
+/* 1. Seamless ASCII / Unicode Box-Drawing Diagrams (`┌──┬──┐`, `│  ▼  │`) */
+.ProseMirror pre.is-box-diagram {
+  line-height: 1.18;
+  letter-spacing: 0;
+  font-variant-ligatures: none;
+  font-feature-settings: "liga" 0, "calt" 0;
+  white-space: pre;
+  overflow-x: auto;
+  font-family:
+    "Sarasa Mono SC",
+    "Iosevka",
+    "Cascadia Mono",
+    "SFMono-Regular",
+    Menlo,
+    Consolas,
+    "PingFang SC",
+    "Hiragino Sans GB",
+    "Microsoft YaHei",
+    monospace;
+}
+
+.ProseMirror pre.is-box-diagram code {
+  line-height: 1.18;
+  white-space: pre;
+  font-family: inherit;
+}
+
+/* 2. Obsidian Callout Semantic Blocks (`> [!note]`, foldable `+-`, nested) */
+.ProseMirror blockquote.vmark-callout {
+  --callout-rgb: 68, 138, 255;
+  margin: 0.9em 0;
+  padding: 0;
+  border-left: 3.5px solid rgb(var(--callout-rgb));
+  border-top: 1px solid rgba(var(--callout-rgb), 0.22);
+  border-right: 1px solid rgba(var(--callout-rgb), 0.22);
+  border-bottom: 1px solid rgba(var(--callout-rgb), 0.22);
+  border-radius: 7px;
+  background: rgba(var(--callout-rgb), 0.075);
+  color: var(--text-primary);
+  overflow: hidden;
+}
+
+[data-theme="dark"] .ProseMirror blockquote.vmark-callout {
+  background: rgba(var(--callout-rgb), 0.12);
+  border-top-color: rgba(var(--callout-rgb), 0.28);
+  border-right-color: rgba(var(--callout-rgb), 0.28);
+  border-bottom-color: rgba(var(--callout-rgb), 0.28);
+}
+
+.ProseMirror blockquote.vmark-callout.is-callout-note { --callout-rgb: 68, 138, 255; }
+.ProseMirror blockquote.vmark-callout.is-callout-abstract { --callout-rgb: 0, 168, 198; }
+.ProseMirror blockquote.vmark-callout.is-callout-info { --callout-rgb: 2, 136, 209; }
+.ProseMirror blockquote.vmark-callout.is-callout-todo { --callout-rgb: 2, 136, 209; }
+.ProseMirror blockquote.vmark-callout.is-callout-tip { --callout-rgb: 0, 158, 115; }
+.ProseMirror blockquote.vmark-callout.is-callout-success { --callout-rgb: 56, 142, 60; }
+.ProseMirror blockquote.vmark-callout.is-callout-question { --callout-rgb: 217, 130, 15; }
+.ProseMirror blockquote.vmark-callout.is-callout-warning { --callout-rgb: 230, 118, 18; }
+.ProseMirror blockquote.vmark-callout.is-callout-failure { --callout-rgb: 214, 72, 67; }
+.ProseMirror blockquote.vmark-callout.is-callout-danger { --callout-rgb: 211, 47, 47; }
+.ProseMirror blockquote.vmark-callout.is-callout-bug { --callout-rgb: 216, 27, 96; }
+.ProseMirror blockquote.vmark-callout.is-callout-example { --callout-rgb: 124, 77, 255; }
+.ProseMirror blockquote.vmark-callout.is-callout-quote { --callout-rgb: 120, 132, 124; }
+
+[data-theme="dark"] .ProseMirror blockquote.vmark-callout.is-callout-note { --callout-rgb: 108, 168, 255; }
+[data-theme="dark"] .ProseMirror blockquote.vmark-callout.is-callout-abstract { --callout-rgb: 77, 208, 225; }
+[data-theme="dark"] .ProseMirror blockquote.vmark-callout.is-callout-info { --callout-rgb: 79, 195, 247; }
+[data-theme="dark"] .ProseMirror blockquote.vmark-callout.is-callout-todo { --callout-rgb: 79, 195, 247; }
+[data-theme="dark"] .ProseMirror blockquote.vmark-callout.is-callout-tip { --callout-rgb: 86, 204, 157; }
+[data-theme="dark"] .ProseMirror blockquote.vmark-callout.is-callout-success { --callout-rgb: 115, 205, 148; }
+[data-theme="dark"] .ProseMirror blockquote.vmark-callout.is-callout-question { --callout-rgb: 245, 176, 65; }
+[data-theme="dark"] .ProseMirror blockquote.vmark-callout.is-callout-warning { --callout-rgb: 245, 158, 66; }
+[data-theme="dark"] .ProseMirror blockquote.vmark-callout.is-callout-failure { --callout-rgb: 239, 108, 104; }
+[data-theme="dark"] .ProseMirror blockquote.vmark-callout.is-callout-danger { --callout-rgb: 244, 91, 91; }
+[data-theme="dark"] .ProseMirror blockquote.vmark-callout.is-callout-bug { --callout-rgb: 240, 98, 146; }
+[data-theme="dark"] .ProseMirror blockquote.vmark-callout.is-callout-example { --callout-rgb: 165, 134, 255; }
+[data-theme="dark"] .ProseMirror blockquote.vmark-callout.is-callout-quote { --callout-rgb: 158, 168, 160; }
+
+.vmark-callout-header {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 12px;
+  font-size: 13px;
+  font-weight: 640;
+  color: rgb(var(--callout-rgb));
+  background: rgba(var(--callout-rgb), 0.08);
+  user-select: none;
+}
+
+.vmark-callout-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.vmark-callout-title {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.4;
+}
+
+.vmark-callout-fold-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: rgb(var(--callout-rgb));
+  cursor: pointer;
+  transition: transform 0.16s ease, background-color 0.15s ease;
+}
+
+.vmark-callout-fold-btn:hover {
+  background: rgba(var(--callout-rgb), 0.16);
+}
+
+.vmark-callout[data-collapsed="true"] .vmark-callout-fold-btn {
+  transform: rotate(-90deg);
+}
+
+.vmark-callout-body {
+  padding: 6px 12px 9px;
+}
+
+.vmark-callout-body > :first-child {
+  margin-top: 0;
+}
+
+.vmark-callout-body > :last-child {
+  margin-bottom: 0;
+}
+
+.vmark-callout[data-collapsed="true"] > .vmark-callout-body,
+.vmark-callout[data-empty-body="true"] > .vmark-callout-body {
+  display: none;
+}
+
+/* 3. Dual-Mode Mermaid Diagram Card */
+.vmark-mermaid-card {
+  margin: 0.9em 0;
+  border-radius: 8px;
+  border: 1px solid var(--border-primary);
+  background: var(--bg-secondary);
+  overflow: hidden;
+}
+
+.vmark-mermaid-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 9px;
+  border-bottom: 1px solid var(--border-secondary);
+  background: rgba(56, 107, 75, 0.05);
+  user-select: none;
+}
+
+[data-theme="dark"] .vmark-mermaid-toolbar {
+  background: rgba(115, 205, 148, 0.06);
+}
+
+.vmark-mermaid-badge {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-tertiary);
+  letter-spacing: 0.02em;
+}
+
+.vmark-mermaid-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.vmark-mermaid-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border-primary);
+  background: var(--bg-primary);
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.vmark-mermaid-btn:hover:not(:disabled) {
+  color: var(--text-primary);
+  border-color: var(--accent-primary);
+}
+
+.vmark-mermaid-btn.is-active {
+  color: var(--accent-primary);
+  border-color: var(--accent-primary);
+  background: rgba(56, 107, 75, 0.11);
+}
+
+[data-theme="dark"] .vmark-mermaid-btn.is-active {
+  color: #8ad6a2;
+  border-color: rgba(115, 205, 148, 0.55);
+  background: rgba(115, 205, 148, 0.15);
+}
+
+.vmark-mermaid-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.vmark-mermaid-error {
+  padding: 6px 10px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--accent-warning);
+  background: rgba(201, 138, 44, 0.09);
+  border-bottom: 1px solid rgba(201, 138, 44, 0.25);
+  font-family: var(--font-mono);
+}
+
+.vmark-mermaid-stage {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  padding: 12px 10px;
+  overflow-x: auto;
+  background: var(--bg-primary);
+}
+
+.vmark-mermaid-stage:empty {
+  display: none;
+}
+
+.vmark-mermaid-stage svg {
+  max-width: 100%;
+  height: auto;
+}
+
+.vmark-mermaid-loading {
+  padding: 12px 0;
+  font-size: 11.5px;
+  color: var(--text-tertiary);
+}
+
+.vmark-mermaid-card .vmark-mermaid-source {
+  display: none;
+  margin: 0;
+  border: none;
+  border-top: 1px dashed var(--border-primary);
+  border-radius: 0;
+  background: var(--bg-secondary);
+}
+
+.vmark-mermaid-card[data-source-open="true"] .vmark-mermaid-source {
+  display: block;
+}
+
+.ProseMirror-selectednode.vmark-mermaid-card {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
+/* 4. Full-Viewport Diagram Zoom & Pan Lightbox */
+.vmark-diagram-lightbox-backdrop {
+  z-index: 1300;
+  padding: 14px;
+  outline: none;
+}
+
+.vmark-diagram-lightbox-card {
+  display: flex;
+  flex-direction: column;
+  width: min(1160px, calc(100vw - 28px));
+  height: min(86vh, calc(100vh - 28px));
+  border-radius: 10px;
+  border: 1px solid var(--border-primary);
+  background: var(--bg-primary);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.32);
+  overflow: hidden;
+}
+
+.vmark-diagram-lightbox-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border-primary);
+  background: var(--bg-secondary);
+  flex-shrink: 0;
+}
+
+.vmark-diagram-lightbox-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  min-width: 0;
+}
+
+.vmark-diagram-lightbox-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.vmark-diagram-lightbox-viewport {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: grab;
+  background: var(--bg-primary);
+  user-select: none;
+}
+
+.vmark-diagram-lightbox-viewport:active {
+  cursor: grabbing;
+}
+
+.vmark-diagram-lightbox-canvas {
+  transform-origin: center center;
+  transition: transform 0.08s ease-out;
+  will-change: transform;
+  padding: 20px;
+}
+
+.vmark-diagram-lightbox-canvas.is-dragging {
+  transition: none;
+}
+
+.vmark-diagram-lightbox-canvas svg {
+  max-width: min(1020px, 84vw);
+  max-height: 72vh;
+  width: auto;
+  height: auto;
 }

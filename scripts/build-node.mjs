@@ -38,4 +38,10 @@ await esbuild.build({
   outfile: path.join(rootDir, 'dist/chunk/index.mjs'),
 });
 
-console.log(`[build:node] Built server, hook & chunker bundles (v${pkg.version})`);
+// Copy standalone on-demand Mermaid browser bundle into `dist/ui/mermaid.bundle.js` (0 KB added to `app.html`!)
+const mermaidSrc = path.join(rootDir, 'node_modules/mermaid/dist/mermaid.min.js');
+const distUiDir = path.join(rootDir, 'dist/ui');
+fs.mkdirSync(distUiDir, { recursive: true });
+fs.copyFileSync(mermaidSrc, path.join(distUiDir, 'mermaid.bundle.js'));
+
+console.log(`[build:node] Built server, hook, chunker & lazy mermaid bundles (v${pkg.version})`);

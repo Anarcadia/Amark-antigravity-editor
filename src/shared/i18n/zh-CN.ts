@@ -110,6 +110,9 @@ export const ZH_CN_MESSAGES = {
     quickTranslateTitle: '按当前界面语言（{lang}）快速翻译选中段落并原位替换',
     refinedTranslateBtn: '精翻',
     refinedTranslateTitle: '选择目标语言与预设风格，对选中段落执行高阶精翻',
+    pillLabel: 'AI',
+    pillTitle: '悬停或点击向右拉开选区 AI 工具栏',
+    collapseTitle: '收起为左侧小抽屉',
   },
   translate: {
     level2LangHeading: '翻译成什么语言',
@@ -167,8 +170,10 @@ export const ZH_CN_MESSAGES = {
     conflictBackupSuffix: '-冲突备份.md',
     liveSelectionTitle:
       '实时动态框选：不可固定，随光标实时变化；左侧发消息时后台自动注入给 Agent，松开选区即消失',
-    liveSelectionTag: '实时框选',
-    liveSelectionMeta: 'L{from}–L{to} · {chars} 字',
+    liveSelectionTag: 'Agent已实时看到你框选内容',
+    liveSelectionStandaloneTag: '已框选内容',
+    liveSelectionMeta: '{count}字，直接提问吧！',
+    liveSelectionStandaloneMeta: '{count}字，点右侧「+ 新对话提问」唤起 Agent 吧！',
     livePinTitle: '将当前文字另存一条固定引用胶囊到左侧对话框',
   },
   guardReasons: {
@@ -345,6 +350,9 @@ export const ZH_CN_MESSAGES = {
     modalCrossWorkspaceBadge: '跨工作区路由',
     modalPromptPlaceholder:
       '输入首轮协作指令（如：通读全文并给出结构优化建议；留空可直接创建挂载本文的空白新对话）…',
+    modalSelectionPromptPlaceholder:
+      '针对框选内容输入你的问题或修改要求（留空可直接创建挂载该选区的新对话）…',
+    modalSelectionAttachedLabel: '已附带框选内容（{count}字）：“{quote}”',
     modalHint:
       '发起后将自动在文章所属工作区创建新对话，并在首轮自动滑出右侧 Amark 面板挂载本文（快捷键 ⌘Enter / Ctrl+Enter）。',
     starterReviewLabel: '通读审阅提建议',
@@ -357,8 +365,8 @@ export const ZH_CN_MESSAGES = {
     submitBlankBtn: '创建空白对话',
     submitWithPromptBtn: '发起新对话',
     submittingBtn: '正在激活…',
-    askNewWindowTip: '勾选后强制在本文所属工作区激活一个全新对话窗口执行（而非发往当前旧会话）',
-    askNewWindowBadge: '新窗口',
+    askNewWindowTip: '带着当前框选内容与本文，在所属工作区开启一个全新对话窗口提问',
+    askNewWindowBadge: '新对话提问',
   },
   statsToc: {
     outlineBtn: '大纲 ({count})',
@@ -389,6 +397,22 @@ export const ZH_CN_MESSAGES = {
     detailParagraphs: '正文段落数',
     detailLines: '全文总行数',
     detailSelectedUnits: '当前选中字词',
+  },
+  diagram: {
+    mermaidBadge: 'Mermaid 图表',
+    loadingHint: '正在加载本地图表引擎…',
+    editSourceBtn: '源码',
+    hideSourceBtn: '收起源码',
+    zoomBtn: '放大',
+    copyBtn: '复制',
+    copiedBtn: '已复制',
+    syntaxErrorPrefix: '语法提示：',
+    engineReloadHint: '本地图表引擎刚完成热更新，重新打开面板或重启窗口即可激活图形预览',
+    lightboxTitle: '图表全览（支持滚轮缩放与拖拽平移）',
+    zoomInTip: '放大',
+    zoomOutTip: '缩小',
+    zoomResetTip: '重置为 100%',
+    closeBtn: '关闭',
   },
 };
 

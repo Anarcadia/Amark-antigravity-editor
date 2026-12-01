@@ -9,8 +9,16 @@ import { DocumentStore } from '../src/server/documentStore.js';
 import { WsBridgeServer } from '../src/server/wsBridge.js';
 import { createAmarkMcpServer } from '../src/server/mcpServer.js';
 import { isPrivateOrBlockedIp, resolvePreviewMedia } from '../src/server/mediaResolver.js';
-import { MarkdownImage, buildLoopbackMediaUrl } from '../src/ui/extensions/markdownImage.js';
-import { RawMarkdownBlock, RawMarkdownInline } from '../src/ui/extensions/markdownPassthrough.js';
+import {
+  MarkdownImage,
+  buildLoopbackMediaUrl,
+  parseObsidianMarkdownAlt,
+} from '../src/ui/extensions/markdownImage.js';
+import {
+  RawMarkdownBlock,
+  RawMarkdownInline,
+  parseObsidianEmbed,
+} from '../src/ui/extensions/markdownPassthrough.js';
 import {
   assessWysiwygCompatibility,
   htmlToMarkdownBody,
@@ -278,6 +286,233 @@ describe('WYSIWYG Preview Local & External Image Rendering + Lossless Roundtrip'
       // Serialization back to Markdown is 100% byte-for-byte lossless!
       const savedMd = htmlToMarkdownBody(editor.getHTML());
       expect(savedMd).toBe(complexArticle);
+    } finally {
+      editor.destroy();
+    }
+  });
+
+  it('resolves Obsidian shortest-path ![[bare.jpg]] in singular attachment/, vault root, custom .obsidian/app.json attachmentFolderPath, and CRLF host-mounted files while keeping strict sandbox', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'amark-obsidian-media-'));
+    const codeWsRoot = path.join(tmpDir, 'CodeWorkspace');
+    const vaultRoot = path.join(tmpDir, 'ObsidianVault');
+    const dotObsidian = path.join(vaultRoot, '.obsidian');
+    const vaultAttachmentDir = path.join(vaultRoot, 'attachment'); // singular `attachment`!
+    const customAttachDir = path.join(vaultRoot, '99-Assets', 'CustomBox');
+    const deepArchiveDir = path.join(vaultRoot, '01-Archive', '2026-12');
+    const noteSubDir = path.join(vaultRoot, 'Projects', 'Facade', 'Logs');
+    const localNoteAttachDir = path.join(noteSubDir, 'attachment');
+    const outsideVaultSecretDir = path.join(tmpDir, 'OutsideVault');
+    const dataDir = path.join(tmpDir, 'data');
+
+    for (const d of [
+      codeWsRoot,
+      dotObsidian,
+      vaultAttachmentDir,
+      customAttachDir,
+      deepArchiveDir,
+      localNoteAttachDir,
+      outsideVaultSecretDir,
+      dataDir,
+    ]) {
+      fs.mkdirSync(d, { recursive: true });
+    }
+
+    // Configure `.obsidian/app.json` custom attachmentFolderPath
+    fs.writeFileSync(
+      path.join(dotObsidian, 'app.json'),
+      JSON.stringify({ attachmentFolderPath: '99-Assets/CustomBox' }),
+      'utf8'
+    );
+
+    const vaultAttachImg = path.join(vaultAttachmentDir, '立面逐层噪声曲线_昼间效果.jpg');
+    const localAttachImg = path.join(localNoteAttachDir, '局部节点详图.png');
+    const customCfgImg = path.join(customAttachDir, 'custom_cfg_plot.png');
+    const deepNestedImg = path.join(deepArchiveDir, 'deep_shortest_path.png');
+    const outsideImg = path.join(outsideVaultSecretDir, 'secret_outside.png');
+
+    for (const f of [vaultAttachImg, localAttachImg, customCfgImg, deepNestedImg, outsideImg]) {
+      fs.writeFileSync(f, TINY_PNG);
+    }
+
+    const notePath = path.join(noteSubDir, '升级说明.md');
+    // Write with Windows CRLF `\r\n` to also verify CRLF-on-disk vs LF-from-host matching!
+    const crlfNoteContent = [
+      '# 功能亮点',
+      '',
+      '![[立面逐层噪声曲线_昼间效果.jpg]]',
+      '',
+      '![[局部节点详图.png]]',
+      '',
+    ].join('\r\n');
+    fs.writeFileSync(notePath, crlfNoteContent, 'utf8');
+
+    // Open external Obsidian note while active workspace is an unrelated `CodeWorkspace`!
+    const store = new DocumentStore({ dataDir, workspaceDir: codeWsRoot });
+    const sid = 'sess_obsidian_vault';
+    const snap = store.openFile(notePath, {
+      sessionId: sid,
+      allowOutsideWorkspace: true,
+    });
+
+    try {
+      // 1. Bare filename in Vault-level singular `attachment/` resolves cleanly even 3 levels deep & outside `CodeWorkspace`!
+      const resVaultAttach = await resolvePreviewMedia(store, {
+        sessionId: sid,
+        docId: snap.docId,
+        src: '立面逐层噪声曲线_昼间效果.jpg',
+      });
+      expect(resVaultAttach.ok).toBe(true);
+      if (resVaultAttach.ok) {
+        expect(resVaultAttach.mimeType).toBe('image/jpeg');
+        expect(resVaultAttach.buffer.equals(TINY_PNG)).toBe(true);
+      }
+
+      // 2. Leading-slash Obsidian vault-absolute syntax `![[/attachment/立面逐层噪声曲线_昼间效果.jpg]]` also resolves!
+      const resVaultLeadingSlash = await resolvePreviewMedia(store, {
+        sessionId: sid,
+        docId: snap.docId,
+        src: '/attachment/立面逐层噪声曲线_昼间效果.jpg',
+      });
+      expect(resVaultLeadingSlash.ok).toBe(true);
+
+      // 3. Bare filename in note-sibling singular `attachment/` resolves!
+      const resLocalAttach = await resolvePreviewMedia(store, {
+        sessionId: sid,
+        docId: snap.docId,
+        src: '局部节点详图.png',
+      });
+      expect(resLocalAttach.ok).toBe(true);
+
+      // 4. Bare filename in `.obsidian/app.json` -> `attachmentFolderPath` (`99-Assets/CustomBox`) resolves!
+      const resCustomCfg = await resolvePreviewMedia(store, {
+        sessionId: sid,
+        docId: snap.docId,
+        src: 'custom_cfg_plot.png',
+      });
+      expect(resCustomCfg.ok).toBe(true);
+
+      // 5. Bare filename in arbitrary nested Vault folder resolves via bounded shortest-path search!
+      const resDeep = await resolvePreviewMedia(store, {
+        sessionId: sid,
+        docId: snap.docId,
+        src: 'deep_shortest_path.png',
+      });
+      expect(resDeep.ok).toBe(true);
+
+      // 6. Security check: image outside the Obsidian Vault & workspace is STILL strictly rejected with 404!
+      const resOutside = await resolvePreviewMedia(store, {
+        sessionId: sid,
+        docId: snap.docId,
+        src: '../../../../OutsideVault/secret_outside.png',
+      });
+      expect(resOutside.ok).toBe(false);
+      if (!resOutside.ok) {
+        expect(resOutside.status).toBe(404);
+      }
+      const resOutsideBare = await resolvePreviewMedia(store, {
+        sessionId: sid,
+        docId: snap.docId,
+        src: 'secret_outside.png',
+      });
+      expect(resOutsideBare.ok).toBe(false);
+
+      // 7. Windows CRLF `.md` file opened via `antigravity-file://` (host delivering LF-normalized text)
+      //    matches local disk path instead of falling back to `filePath: null`, so relative images still work!
+      const vaultStore = new DocumentStore({ dataDir, workspaceDir: vaultRoot });
+      const lfFromHost = crlfNoteContent.replace(/\r\n/g, '\n');
+      const mountedSnap = vaultStore.mountVirtualHostFile({
+        sessionId: 'sess_win_crlf_viewer',
+        resourceUri: 'antigravity-file://win-uuid/升级说明.md',
+        name: '升级说明.md',
+        content: lfFromHost,
+      });
+      expect(mountedSnap.filePath).not.toBeNull();
+      const resMountedImg = await resolvePreviewMedia(vaultStore, {
+        sessionId: 'sess_win_crlf_viewer',
+        docId: mountedSnap.docId,
+        src: '立面逐层噪声曲线_昼间效果.jpg',
+      });
+      expect(resMountedImg.ok).toBe(true);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('supports Obsidian WxH embeds, escaped table pipes ![[img\\|300]], and Markdown ![Alt|360](src) sizing with lossless roundtrip', () => {
+    expect(parseObsidianEmbed('![[立面逐层噪声曲线_昼间效果.jpg]]')).toEqual({
+      target: '立面逐层噪声曲线_昼间效果.jpg',
+      alt: '立面逐层噪声曲线_昼间效果.jpg',
+      widthPx: null,
+      heightPx: null,
+      isImage: true,
+    });
+    expect(parseObsidianEmbed('![[chart.png|640x480]]')).toEqual({
+      target: 'chart.png',
+      alt: 'chart.png',
+      widthPx: 640,
+      heightPx: 480,
+      isImage: true,
+    });
+    expect(parseObsidianEmbed('![[chart.png\\|320]]')).toEqual({
+      target: 'chart.png',
+      alt: 'chart.png',
+      widthPx: 320,
+      heightPx: null,
+      isImage: true,
+    });
+    expect(parseObsidianMarkdownAlt('架构示意图|360')).toEqual({
+      displayAlt: '架构示意图',
+      widthPx: 360,
+      heightPx: null,
+    });
+
+    const mdWithObsidianSizing = [
+      '# 视觉尺寸测试',
+      '',
+      '![架构示意图|360](attachment/arch.png)',
+      '',
+      '![[立面逐层噪声曲线_昼间效果.jpg|640x480]]',
+      '',
+    ].join('\n');
+
+    const hostEl = document.createElement('div');
+    const editor = new Editor({
+      element: hostEl,
+      extensions: [
+        StarterKit,
+        MarkdownImage.configure({
+          getMediaContext: () => ({
+            wsPort: 54321,
+            wsToken: 'tok_abc',
+            filePath: '/Users/test/Vault/note.md',
+          }),
+        }),
+        RawMarkdownBlock,
+        RawMarkdownInline.configure({
+          getMediaContext: () => ({
+            wsPort: 54321,
+            wsToken: 'tok_abc',
+            filePath: '/Users/test/Vault/note.md',
+          }),
+        }),
+      ],
+      content: markdownBodyToHtml(mdWithObsidianSizing),
+    });
+
+    try {
+      const imgs = hostEl.querySelectorAll('img.vmark-inline-img');
+      expect(imgs.length).toBe(2);
+      const mdImg = imgs[0] as HTMLImageElement;
+      const wikiImg = imgs[1] as HTMLImageElement;
+
+      expect(mdImg.alt).toBe('架构示意图');
+      expect(mdImg.style.maxWidth).toBe('360px');
+
+      expect(wikiImg.style.width).toBe('640px');
+      expect(wikiImg.style.height).toBe('480px');
+
+      // Lossless Markdown serialization keeps exact original `![架构示意图|360](...)` and `![[...|640x480]]`!
+      expect(htmlToMarkdownBody(editor.getHTML())).toBe(mdWithObsidianSizing);
     } finally {
       editor.destroy();
     }

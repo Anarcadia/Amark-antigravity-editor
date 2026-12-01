@@ -27,6 +27,10 @@ fs.cpSync(path.join(rootDir, 'skills/amark-translate'), path.join(pluginDir, 'sk
   recursive: true,
 });
 fs.copyFileSync(path.join(rootDir, 'dist/ui/app.html'), path.join(pluginDir, 'ui/app.html'));
+fs.copyFileSync(
+  path.join(rootDir, 'dist/ui/mermaid.bundle.js'),
+  path.join(pluginDir, 'ui/mermaid.bundle.js')
+);
 fs.copyFileSync(path.join(rootDir, 'assets/logo.svg'), path.join(pluginDir, 'assets/logo.svg'));
 fs.copyFileSync(path.join(rootDir, 'LICENSE'), path.join(pluginDir, 'LICENSE'));
 fs.copyFileSync(path.join(rootDir, 'THIRD_PARTY_NOTICES.md'), path.join(pluginDir, 'THIRD_PARTY_NOTICES.md'));

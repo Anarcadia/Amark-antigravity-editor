@@ -112,6 +112,9 @@ export const JA_MESSAGES: AmarkMessages = {
     quickTranslateTitle: '現在の表示言語（{lang}）へ選択箇所を即座に翻訳して置換します',
     refinedTranslateBtn: '精訳',
     refinedTranslateTitle: '翻訳先言語と文体プリセットを選んで選択箇所を精訳します',
+    pillLabel: 'AI',
+    pillTitle: 'ホバーまたはクリックで選択 AI ツールバーを右へ展開',
+    collapseTitle: '左側のドロワーつまみに折りたたむ',
   },
   translate: {
     level2LangHeading: '翻訳先の言語',
@@ -169,8 +172,10 @@ export const JA_MESSAGES: AmarkMessages = {
     conflictBackupSuffix: '-競合バックアップ.md',
     liveSelectionTitle:
       'リアルタイム選択モニター：カーソル選択に連動して左側チャット送信時に自動で Agent へ渡されます（選択解除で消去）',
-    liveSelectionTag: '選択中',
-    liveSelectionMeta: 'L{from}–L{to} · {chars} 文字',
+    liveSelectionTag: 'Agentが選択箇所をリアルタイム認識中',
+    liveSelectionStandaloneTag: '選択中',
+    liveSelectionMeta: '{count}文字、そのまま質問できます！',
+    liveSelectionStandaloneMeta: '{count}文字、右側の「+ 新規チャットで質問」から起動できます！',
     livePinTitle: '現在の選択箇所を固定引用ピルとしてチャット欄にピン留めする',
   },
   guardReasons: {
@@ -347,6 +352,9 @@ export const JA_MESSAGES: AmarkMessages = {
     modalCrossWorkspaceBadge: '別ワークスペース',
     modalPromptPlaceholder:
       '最初の指示を入力（例：全体を読んで構成と表現の改善案を出してください／空欄のままなら原稿マウント済みの空白チャットを作成）…',
+    modalSelectionPromptPlaceholder:
+      '選択箇所に対する質問や指示を入力（空欄のままでも選択箇所付きで新規チャットを作成できます）…',
+    modalSelectionAttachedLabel: '選択箇所を添付中（{count}文字）：「{quote}」',
     modalHint:
       '原稿の所属ワークスペースで新規チャットを作成し、初回応答で自動的に右側の Amark ペインにこの原稿を展開します（⌘Enter / Ctrl+Enter）。',
     starterReviewLabel: '通読レビューと改善提案',
@@ -362,8 +370,8 @@ export const JA_MESSAGES: AmarkMessages = {
     submitWithPromptBtn: '新規チャットを開始',
     submittingBtn: '起動中…',
     askNewWindowTip:
-      '現在のチャットではなく、この原稿の所属ワークスペースで新しいチャットウィンドウを起動して送信します',
-    askNewWindowBadge: '新規枠',
+      '現在の選択箇所と原稿を引き継いで、所属ワークスペースで新しいチャットウィンドウを起動して質問します',
+    askNewWindowBadge: '新規チャットで質問',
   },
   statsToc: {
     outlineBtn: '見出し ({count})',
@@ -394,5 +402,21 @@ export const JA_MESSAGES: AmarkMessages = {
     detailParagraphs: '段落数',
     detailLines: '総行数',
     detailSelectedUnits: '選択中の文字・語数',
+  },
+  diagram: {
+    mermaidBadge: 'Mermaid 図表',
+    loadingHint: 'ローカル図表エンジンを読込中…',
+    editSourceBtn: 'ソース',
+    hideSourceBtn: 'ソースを隠す',
+    zoomBtn: '拡大',
+    copyBtn: 'コピー',
+    copiedBtn: 'コピー済',
+    syntaxErrorPrefix: '構文エラー：',
+    engineReloadHint: '図表エンジンが更新されました。Amark ペインを開き直すかウィンドウを再起動すると有効になります',
+    lightboxTitle: '図表ビューア（ホイールで拡大縮小・ドラッグで移動）',
+    zoomInTip: '拡大',
+    zoomOutTip: '縮小',
+    zoomResetTip: '100% にリセット',
+    closeBtn: '閉じる',
   },
 };

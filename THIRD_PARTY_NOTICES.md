@@ -72,3 +72,9 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+---
+
+## 4\. Bundled On-Demand Diagram Engine (`mermaid-js/mermaid`, `MIT License`)
+
+Amark ships a standalone, local-only on-demand browser bundle (`ui/mermaid.bundle.js`) of **Mermaid** (`https://github.com/mermaid-js/mermaid`) for offline diagram preview, licensed under the **MIT License** (`Copyright (c) 2014 - 2026 Knut Sveidqvist`).

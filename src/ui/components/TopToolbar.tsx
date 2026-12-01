@@ -52,7 +52,7 @@ interface TopToolbarProps {
   onToggleToc?: () => void;
 }
 
-export const TopToolbar: React.FC<TopToolbarProps> = ({
+export const TopToolbar: React.FC<TopToolbarProps> = React.memo(({
   title,
   filePath,
   isExternalPath = false,
@@ -375,4 +375,4 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
       )}
     </>
   );
-};
+});

@@ -140,3 +140,23 @@ export function buildQuickAiChatMessage(params: {
     rev: params.revision,
   });
 }
+
+/**
+ * Format a selection snippet into a compact `"head……tail"` summary (codepoint-safe for surrogate pairs/Emoji).
+ * Short selections (`<= maxEdgeChars * 2 + 2` codepoints) are returned intact without inserting `……`.
+ */
+export function summarizeSelectionHeadTail(rawText: string, maxEdgeChars = 12): string {
+  const clean = String(rawText || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean) return '';
+  const codepoints = Array.from(clean);
+  if (codepoints.length <= maxEdgeChars * 2 + 2) {
+    return clean;
+  }
+  const rawHead = codepoints.slice(0, maxEdgeChars).join('').trimEnd();
+  const rawTail = codepoints.slice(-maxEdgeChars).join('').trimStart();
+  const head = rawHead.replace(/[，,、；;：:\s]+$/u, '') || rawHead;
+  const tail = rawTail.replace(/^[，,。、；;：:！!？?·\s]+/u, '') || rawTail;
+  return `${head}……${tail}`;
+}

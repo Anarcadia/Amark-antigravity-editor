@@ -19,6 +19,15 @@ export interface PassthroughStorage {
 
 const IMAGE_EXT_RE = /\.(?:png|jpe?g|gif|webp|svg|avif|bmp|ico)(?:[?#].*)?$/i;
 
+function extractStandaloneSvgDataUri(rawHtml: string): string | null {
+  const trimmed = rawHtml.trim();
+  if (!/^<svg\b[\s\S]*<\/svg>$/i.test(trimmed)) return null;
+  const withXmlns = /\bxmlns\s*=/i.test(trimmed)
+    ? trimmed
+    : trimmed.replace(/^<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(withXmlns)}`;
+}
+
 function extractFirstHtmlImgAttr(rawHtml: string): { src: string; alt: string } | null {
   const imgMatch = /<img\b([^>]*)>/i.exec(rawHtml);
   if (!imgMatch) return null;
@@ -31,20 +40,41 @@ function extractFirstHtmlImgAttr(rawHtml: string): { src: string; alt: string } 
   return { src, alt };
 }
 
-function parseObsidianEmbed(raw: string): {
+export function parseObsidianEmbed(raw: string): {
   target: string;
+  alt: string;
   widthPx: number | null;
+  heightPx: number | null;
   isImage: boolean;
 } {
-  const inner = raw.replace(/^!\[\[/, '').replace(/\]\]$/, '').trim();
-  const pipeIdx = inner.indexOf('|');
-  const target = (pipeIdx >= 0 ? inner.slice(0, pipeIdx) : inner).trim();
-  const sizeSpec = pipeIdx >= 0 ? inner.slice(pipeIdx + 1).trim() : '';
-  const widthMatch = /^(\d{2,4})(?:x\d+)?$/.exec(sizeSpec);
-  const widthPx = widthMatch ? Number(widthMatch[1]) : null;
+  const inner = raw
+    .replace(/^!\[\[/, '')
+    .replace(/\]\]$/, '')
+    .replace(/\\\|/g, '|')
+    .trim();
+  const parts = inner.split('|').map((s) => s.trim());
+  const target = parts[0] ?? '';
+  let alt = target;
+  let widthPx: number | null = null;
+  let heightPx: number | null = null;
+
+  if (parts.length >= 2) {
+    const lastPart = parts[parts.length - 1];
+    const sizeMatch = /^(\d{1,4})(?:x(\d{1,4}))?$/.exec(lastPart);
+    if (sizeMatch) {
+      widthPx = Number(sizeMatch[1]) || null;
+      heightPx = sizeMatch[2] ? Number(sizeMatch[2]) || null : null;
+      alt = parts.length > 2 ? parts.slice(1, -1).join('|').trim() || target : target;
+    } else {
+      alt = parts.slice(1).join('|').trim() || target;
+    }
+  }
+
   return {
     target,
+    alt,
     widthPx,
+    heightPx,
     isImage: IMAGE_EXT_RE.test(target),
   };
 }
@@ -216,6 +246,17 @@ export const RawMarkdownBlock = Node.create<PassthroughExtensionOptions, Passthr
         dom.title = '原样保护区块（保存时 100% 原字节写回；如需编辑内部源码请切至「源码」模式）';
 
         if (kind === 'html_block') {
+          const svgDataUri = extractStandaloneSvgDataUri(raw);
+          if (svgDataUri) {
+            const img = document.createElement('img');
+            img.className = 'vmark-inline-img';
+            img.loading = 'lazy';
+            img.decoding = 'async';
+            img.alt = 'SVG Diagram';
+            img.src = svgDataUri;
+            dom.appendChild(img);
+            return;
+          }
           const imgInfo = extractFirstHtmlImgAttr(raw);
           if (imgInfo) {
             const img = document.createElement('img');
@@ -364,9 +405,14 @@ export const RawMarkdownInline = Node.create<PassthroughExtensionOptions, Passth
             img.className = 'vmark-inline-img';
             img.loading = 'lazy';
             img.decoding = 'async';
-            img.alt = parsed.target;
+            img.alt = parsed.alt;
             if (parsed.widthPx) {
               img.style.maxWidth = `${parsed.widthPx}px`;
+              if (parsed.heightPx) {
+                img.style.width = `${parsed.widthPx}px`;
+                img.style.height = `${parsed.heightPx}px`;
+                img.style.objectFit = 'contain';
+              }
             }
             dom.appendChild(img);
             cleanupImg = attachMediaImageElement(img, parsed.target, this.options.getMediaContext);

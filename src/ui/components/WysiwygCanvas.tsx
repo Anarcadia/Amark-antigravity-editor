@@ -8,6 +8,17 @@ import { CJKLetterSpacing } from '../extensions/cjkLetterSpacing/plugin.js';
 import { MarkdownImage, type MediaPreviewRuntimeContext } from '../extensions/markdownImage.js';
 import { RawMarkdownBlock, RawMarkdownInline } from '../extensions/markdownPassthrough.js';
 import { JapaneseRuby } from '../extensions/japaneseRuby.js';
+import { ObsidianCalloutBlockquote } from '../extensions/obsidianCallout.js';
+import {
+  MarkdownCodeBlock,
+  type MarkdownCodeBlockRuntimeContext,
+} from '../extensions/markdownCodeBlock.js';
+import type { MermaidVendorContext } from '../utils/mermaidRuntime.js';
+import { useI18n } from '../i18n.js';
+import {
+  DiagramLightboxModal,
+  type DiagramLightboxPayload,
+} from './DiagramLightboxModal.js';
 import {
   computeMarkdownSelectionLines,
   htmlToMarkdownBody,
@@ -20,7 +31,7 @@ import type {
   TranslateTargetLang,
 } from '../../shared/protocol.js';
 import type { TocHeadingItem } from '../../shared/documentStatsAndToc.js';
-import { SelectionBubbleBar } from './SelectionBubbleBar.js';
+import { SelectionBubbleBar, type SelectionBubblePosition } from './SelectionBubbleBar.js';
 
 function extractCleanHeadingDomText(el: HTMLElement): string {
   if (!el.querySelector('rt, rp')) {
@@ -60,8 +71,10 @@ interface WysiwygCanvasProps {
   onJumpHandled?: () => void;
   onActiveHeadingIndexChange?: (headingIndex: number) => void;
   onReadMediaFallback?: MediaPreviewRuntimeContext['fetchViaRpc'];
+  onReadVendorChunkFallback?: MermaidVendorContext['fetchVendorChunk'];
   onBodyChange: (nextBodyMarkdown: string) => void;
   onSelectionChange: (selection: SelectionInfo) => void;
+  canPinSelection?: boolean;
   onPinSelection: (selection: SelectionInfo) => void;
   onQuickAiAction: (
     actionKind: QuickAiActionKind,
@@ -75,6 +88,7 @@ interface WysiwygCanvasProps {
     selection: SelectionInfo,
     forceNewConversation?: boolean
   ) => void;
+  onRequestNewChatAsk?: (selection: SelectionInfo) => void;
 }
 
 export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
@@ -92,11 +106,14 @@ export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
   onJumpHandled,
   onActiveHeadingIndexChange,
   onReadMediaFallback,
+  onReadVendorChunkFallback,
   onBodyChange,
   onSelectionChange,
+  canPinSelection = true,
   onPinSelection,
   onQuickAiAction,
   onRequestRefinedSelection,
+  onRequestNewChatAsk,
 }) => {
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const lastJumpSeqRef = useRef<number>(jumpRequest?.seq ?? 0);
@@ -138,12 +155,115 @@ export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
     fetchViaRpc: onReadMediaFallback,
   };
 
-  const [bubblePos, setBubblePos] = useState<{
-    top: number;
-    left: number;
-    sel: SelectionInfo;
-  } | null>(null);
+  const { locale } = useI18n();
+  const [lightboxPayload, setLightboxPayload] = useState<DiagramLightboxPayload | null>(null);
+  const codeBlockContextRef = useRef<MarkdownCodeBlockRuntimeContext>({
+    wsPort,
+    mediaToken,
+    wsToken,
+    locale,
+    fetchVendorChunk: onReadVendorChunkFallback,
+    onOpenDiagramLightbox: (payload) => setLightboxPayload(payload),
+  });
+  codeBlockContextRef.current = {
+    wsPort,
+    mediaToken,
+    wsToken,
+    locale,
+    fetchVendorChunk: onReadVendorChunkFallback,
+    onOpenDiagramLightbox: (payload) => setLightboxPayload(payload),
+  };
+
+  const [bubblePos, setBubblePos] = useState<SelectionBubblePosition | null>(null);
   const [justPinned, setJustPinned] = useState(false);
+
+  const isPointerSelectingRef = useRef(false);
+  const lastEmittedEmptyRef = useRef(true);
+  const pendingSelRef = useRef<{ from: number; sel: SelectionInfo } | null>(null);
+  const keyboardBubbleTimerRef = useRef<number | null>(null);
+  const pointerCommitRafRef = useRef<number | null>(null);
+  const selKeySeqRef = useRef(0);
+
+  const clearKeyboardBubbleTimer = () => {
+    if (keyboardBubbleTimerRef.current !== null) {
+      window.clearTimeout(keyboardBubbleTimerRef.current);
+      keyboardBubbleTimerRef.current = null;
+    }
+  };
+
+  const getStageRect = () => {
+    const stageEl = wrapRef.current?.closest('.vmark-editor-stage') as HTMLElement | null;
+    return stageEl?.getBoundingClientRect();
+  };
+
+  const commitBubblePosition = (
+    edView: { coordsAtPos: (pos: number) => { top: number; bottom: number; left: number } },
+    from: number,
+    sel: SelectionInfo
+  ) => {
+    try {
+      const coords = edView.coordsAtPos(from);
+      const stageRect = getStageRect();
+      const outOfView = stageRect
+        ? coords.bottom < stageRect.top + 8 || coords.top > stageRect.bottom - 8
+        : coords.bottom < 0 || coords.top > window.innerHeight;
+      selKeySeqRef.current += 1;
+      setBubblePos({
+        anchorTop: coords.top,
+        anchorBottom: coords.bottom,
+        anchorLeft: coords.left,
+        selKey: selKeySeqRef.current,
+        preferCollapsed: false,
+        outOfView,
+        sel,
+      });
+    } catch {
+      setBubblePos(null);
+    }
+  };
+
+  const buildWysiwygSelectionInfo = (edState: {
+    selection: { from: number; to: number; empty: boolean };
+    doc: {
+      textBetween: (f: number, t: number, sep: string) => string;
+      content: { size: number };
+    };
+  }): { from: number; selInfo: SelectionInfo } | null => {
+    const { from, to, empty } = edState.selection;
+    if (empty || from === to) return null;
+    const sliceText = edState.doc.textBetween(from, to, '\n').trim();
+    if (!sliceText) return null;
+    const docSize = Math.max(1, edState.doc.content.size);
+    const approxRatio = from / docSize;
+    const { fromLine, toLine } = computeMarkdownSelectionLines(
+      fullMarkdownRef.current,
+      sliceText,
+      approxRatio
+    );
+    return {
+      from,
+      selInfo: {
+        text: sliceText,
+        isEmpty: false,
+        fromLine,
+        toLine,
+        mode: 'wysiwyg',
+      },
+    };
+  };
+
+  const emitEmptyWysiwygSelectionIfNeeded = () => {
+    if (!lastEmittedEmptyRef.current) {
+      lastEmittedEmptyRef.current = true;
+      onSelectionChangeRef.current({
+        text: '',
+        isEmpty: true,
+        fromLine: 1,
+        toLine: 1,
+        mode: 'wysiwyg',
+      });
+    }
+  };
 
   const onBodyChangeRef = useRef(onBodyChange);
   onBodyChangeRef.current = onBodyChange;
@@ -152,7 +272,14 @@ export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
 
   const editor = useEditor({
     extensions: [
-      StarterKit,
+      StarterKit.configure({
+        blockquote: false,
+        codeBlock: false,
+      }),
+      ObsidianCalloutBlockquote,
+      MarkdownCodeBlock.configure({
+        getRuntimeContext: () => codeBlockContextRef.current,
+      }),
       MarkdownImage.configure({
         getMediaContext: () => mediaContextRef.current,
       }),
@@ -217,52 +344,40 @@ export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
       onBodyChangeRef.current(md);
     },
     onSelectionUpdate: ({ editor: ed }) => {
-      const { from, to, empty } = ed.state.selection;
-      if (empty || from === to) {
-        setBubblePos(null);
-        onSelectionChangeRef.current({
-          text: '',
-          isEmpty: true,
-          fromLine: 1,
-          toLine: 1,
-          mode: 'wysiwyg',
-        });
+      // While pointer button is held down, stay 100% silent (zero string slicing, zero line-number
+      // lookup, zero React state updates); commit once cleanly on `pointerup`.
+      if (isPointerSelectingRef.current) {
+        clearKeyboardBubbleTimer();
         return;
       }
 
-      const sliceText = ed.state.doc.textBetween(from, to, '\n').trim();
-      const docSize = Math.max(1, ed.state.doc.content.size);
-      const approxRatio = from / docSize;
-      const { fromLine, toLine } = computeMarkdownSelectionLines(
-        fullMarkdownRef.current,
-        sliceText,
-        approxRatio
-      );
-
-      const selInfo: SelectionInfo = {
-        text: sliceText,
-        isEmpty: !sliceText,
-        fromLine,
-        toLine,
-        mode: 'wysiwyg',
-      };
-      onSelectionChangeRef.current(selInfo);
-      setJustPinned(false);
-
-      if (sliceText) {
-        try {
-          const coords = ed.view.coordsAtPos(from);
-          setBubblePos({
-            top: Math.max(8, coords.top - 38),
-            left: Math.max(12, Math.min(coords.left, window.innerWidth - 250)),
-            sel: selInfo,
-          });
-        } catch {
-          setBubblePos(null);
-        }
-      } else {
+      const { from, to, empty } = ed.state.selection;
+      if (empty || from === to) {
+        clearKeyboardBubbleTimer();
+        pendingSelRef.current = null;
         setBubblePos(null);
+        emitEmptyWysiwygSelectionIfNeeded();
+        return;
       }
+
+      // Keyboard selection (Shift+Arrow / Cmd+A): settle before computing lines & popping bubble.
+      clearKeyboardBubbleTimer();
+      keyboardBubbleTimerRef.current = window.setTimeout(() => {
+        keyboardBubbleTimerRef.current = null;
+        if (ed.isDestroyed || isPointerSelectingRef.current) return;
+        const built = buildWysiwygSelectionInfo(ed.state);
+        if (!built) {
+          pendingSelRef.current = null;
+          setBubblePos(null);
+          emitEmptyWysiwygSelectionIfNeeded();
+          return;
+        }
+        pendingSelRef.current = { from: built.from, sel: built.selInfo };
+        lastEmittedEmptyRef.current = false;
+        onSelectionChangeRef.current(built.selInfo);
+        setJustPinned(false);
+        commitBubblePosition(ed.view, built.from, built.selInfo);
+      }, 140);
     },
   });
 
@@ -292,8 +407,66 @@ export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
     } finally {
       isApplyingExternal.current = false;
     }
+    clearKeyboardBubbleTimer();
+    pendingSelRef.current = null;
+    lastEmittedEmptyRef.current = true;
     setBubblePos(null);
   }, [editor, docId, bodyMarkdown]);
+
+  // Pointer drag lifecycle: record zero selection state while dragging, commit once on pointerup
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    const pmDom = editor.view.dom as HTMLElement;
+
+    const handlePointerDown = (e: PointerEvent) => {
+      if (e.button !== 0) return;
+      if ((e.target as HTMLElement | null)?.closest('.vmark-floating-drawer-anchor')) {
+        return;
+      }
+      isPointerSelectingRef.current = true;
+      clearKeyboardBubbleTimer();
+      setBubblePos(null);
+    };
+
+    const handlePointerUp = () => {
+      if (!isPointerSelectingRef.current) return;
+      isPointerSelectingRef.current = false;
+      if (pointerCommitRafRef.current !== null) {
+        window.cancelAnimationFrame(pointerCommitRafRef.current);
+      }
+      pointerCommitRafRef.current = window.requestAnimationFrame(() => {
+        pointerCommitRafRef.current = null;
+        if (editor.isDestroyed) return;
+        const built = buildWysiwygSelectionInfo(editor.state);
+        if (!built) {
+          pendingSelRef.current = null;
+          setBubblePos(null);
+          emitEmptyWysiwygSelectionIfNeeded();
+          return;
+        }
+        pendingSelRef.current = { from: built.from, sel: built.selInfo };
+        lastEmittedEmptyRef.current = false;
+        onSelectionChangeRef.current(built.selInfo);
+        setJustPinned(false);
+        commitBubblePosition(editor.view, built.from, built.selInfo);
+      });
+    };
+
+    pmDom.addEventListener('pointerdown', handlePointerDown);
+    window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', handlePointerUp);
+
+    return () => {
+      pmDom.removeEventListener('pointerdown', handlePointerDown);
+      window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerUp);
+      clearKeyboardBubbleTimer();
+      if (pointerCommitRafRef.current !== null) {
+        window.cancelAnimationFrame(pointerCommitRafRef.current);
+        pointerCommitRafRef.current = null;
+      }
+    };
+  }, [editor]);
 
   useEffect(() => {
     if (!editor) return;
@@ -306,7 +479,7 @@ export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
       string,
       { refreshListeners?: Set<() => void> } | undefined
     >;
-    for (const key of ['image', 'amarkRawBlock', 'amarkRawInline']) {
+    for (const key of ['image', 'amarkRawBlock', 'amarkRawInline', 'codeBlock']) {
       const listeners = allStorage[key]?.refreshListeners;
       if (listeners) {
         for (const fn of listeners) {
@@ -314,7 +487,7 @@ export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
         }
       }
     }
-  }, [editor, docId, filePath, sessionId, wsPort, mediaToken, wsToken]);
+  }, [editor, docId, filePath, sessionId, wsPort, mediaToken, wsToken, locale]);
 
   // Zero-keystroke-cost viewport active heading tracker (rAF-throttled passive scroll)
   useEffect(() => {
@@ -387,9 +560,41 @@ export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
       }
     };
 
+    const syncBubbleOnScroll = () => {
+      if (editor.isDestroyed || isPointerSelectingRef.current) return;
+      const latest = pendingSelRef.current;
+      if (!latest || latest.sel.isEmpty) return;
+      const { from, to, empty } = editor.state.selection;
+      if (empty || from === to) return;
+      try {
+        const coords = editor.view.coordsAtPos(from);
+        const stageRect = getStageRect();
+        const outOfView = stageRect
+          ? coords.bottom < stageRect.top + 8 || coords.top > stageRect.bottom - 8
+          : coords.bottom < 0 || coords.top > window.innerHeight;
+        setBubblePos((prev) =>
+          prev
+            ? {
+                ...prev,
+                anchorTop: coords.top,
+                anchorBottom: coords.bottom,
+                anchorLeft: coords.left,
+                preferCollapsed: true,
+                outOfView,
+              }
+            : null
+        );
+      } catch {
+        // Ignore transient layout mismatches during rapid scroll
+      }
+    };
+
     const onScroll = () => {
       if (rafId === null) {
-        rafId = window.requestAnimationFrame(evaluateActiveHeading);
+        rafId = window.requestAnimationFrame(() => {
+          evaluateActiveHeading();
+          syncBubbleOnScroll();
+        });
       }
     };
 
@@ -484,6 +689,10 @@ export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
   }, [editor, jumpRequest]);
 
   useEffect(() => {
+    setLightboxPayload(null);
+  }, [docId]);
+
+  useEffect(() => {
     return () => {
       if (flashTimerRef.current !== null) {
         window.clearTimeout(flashTimerRef.current);
@@ -496,18 +705,22 @@ export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
       <EditorContent editor={editor} />
       {bubblePos && (
         <SelectionBubbleBar
-          top={bubblePos.top}
-          left={bubblePos.left}
-          selection={bubblePos.sel}
+          position={bubblePos}
           justPinned={justPinned}
+          canPin={canPinSelection}
           onPin={() => {
             onPinSelection(bubblePos.sel);
             setJustPinned(true);
           }}
           onAiAction={onQuickAiAction}
           onRequestRefinedSelection={onRequestRefinedSelection}
+          onRequestNewChatAsk={onRequestNewChatAsk}
         />
       )}
+      <DiagramLightboxModal
+        payload={lightboxPayload}
+        onClose={() => setLightboxPayload(null)}
+      />
     </div>
   );
 };

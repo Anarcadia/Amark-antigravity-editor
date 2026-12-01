@@ -82,6 +82,7 @@ function createInstalledPluginFixture(pluginRoot: string, version: string): void
     `<html><body>Amark UI ${version}</body></html>`,
     'utf8'
   );
+  fs.writeFileSync(path.join(pluginRoot, 'ui/mermaid.bundle.js'), '// mermaid v4\n', 'utf8');
   fs.writeFileSync(path.join(pluginRoot, 'legacy-v4-only.txt'), 'remove-on-upgrade', 'utf8');
 }
 
@@ -173,6 +174,7 @@ describe('PluginUpdater (Dual-Source Manifest, Security Gates, Hot Upgrade & Rol
       { name: 'amark/bin/server.mjs', content: '// server v4\n' },
       { name: 'amark/bin/hook.mjs', content: '// hook v5\n' },
       { name: 'amark/ui/app.html', content: paddedHtml },
+      { name: 'amark/ui/mermaid.bundle.js', content: '// mermaid v5\n' },
       { name: 'amark/v5-extra.txt', content: 'added-in-v5' },
     ]);
     const validSha = crypto.createHash('sha256').update(validBundle).digest('hex');
@@ -335,6 +337,7 @@ describe('PluginUpdater (Dual-Source Manifest, Security Gates, Hot Upgrade & Rol
     expect(files).toContain('bin/server.mjs');
     expect(files).toContain('bin/hook.mjs');
     expect(files).toContain('ui/app.html');
+    expect(files).toContain('ui/mermaid.bundle.js');
 
     for (const rel of files) {
       const expected = fs.readFileSync(path.join(repoRoot, 'release', 'amark', ...rel.split('/')));

@@ -4,9 +4,11 @@ import { WebSocket, WebSocketServer } from 'ws';
 import type { DocumentStore } from './documentStore.js';
 import type { WsClientMessage, WsServerMessage } from '../shared/protocol.js';
 import { resolvePreviewMedia } from './mediaResolver.js';
+import { loadMermaidVendorAssetAsync } from './vendorAssets.js';
 
 export class WsBridgeServer {
   private readonly store: DocumentStore;
+  private readonly uiDir?: string;
   private readonly token: string;
   private readonly mediaToken: string;
   private readonly httpServer: http.Server;
@@ -16,8 +18,9 @@ export class WsBridgeServer {
   private unsubscribe?: () => void;
   private port = 0;
 
-  constructor(store: DocumentStore) {
+  constructor(store: DocumentStore, options?: { uiDir?: string }) {
     this.store = store;
+    this.uiDir = options?.uiDir;
     this.token = crypto.randomBytes(32).toString('hex');
     this.mediaToken = crypto.randomBytes(32).toString('hex');
     this.httpServer = http.createServer((req, res) => {
@@ -156,6 +159,60 @@ export class WsBridgeServer {
         res.end();
       } else {
         res.end(media.buffer);
+      }
+      return;
+    }
+
+    if (parsed.pathname === '/amark-vendor/mermaid.js') {
+      const asset = await loadMermaidVendorAssetAsync(this.uiDir);
+      if (!asset) {
+        res.writeHead(404, { ...commonCorsHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Mermaid vendor bundle not found');
+        return;
+      }
+      if (req.headers['if-none-match'] === asset.etag) {
+        res.writeHead(304, {
+          ...commonCorsHeaders,
+          ETag: asset.etag,
+          'Cache-Control': 'private, max-age=86400',
+        });
+        res.end();
+        return;
+      }
+      const acceptEnc = String(req.headers['accept-encoding'] ?? '');
+      const useGzip = /\bgzip\b/i.test(acceptEnc);
+      if (useGzip) {
+        res.writeHead(200, {
+          ...commonCorsHeaders,
+          'Content-Type': 'application/javascript; charset=utf-8',
+          'Content-Length': asset.gzipBuffer.byteLength,
+          'Content-Encoding': 'gzip',
+          'Cache-Control': 'private, max-age=86400',
+          ETag: asset.etag,
+          Vary: 'Accept-Encoding',
+        });
+        if (req.method === 'HEAD') {
+          res.end();
+        } else {
+          res.end(asset.gzipBuffer);
+        }
+        return;
+      }
+
+      const fsPromises = await import('node:fs/promises');
+      const rawBuf = await fsPromises.readFile(asset.filePath);
+      res.writeHead(200, {
+        ...commonCorsHeaders,
+        'Content-Type': 'application/javascript; charset=utf-8',
+        'Content-Length': rawBuf.byteLength,
+        'Cache-Control': 'private, max-age=86400',
+        ETag: asset.etag,
+        Vary: 'Accept-Encoding',
+      });
+      if (req.method === 'HEAD') {
+        res.end();
+      } else {
+        res.end(rawBuf);
       }
       return;
     }
@@ -317,8 +374,8 @@ export class WsBridgeServer {
             requestId: msg.requestId,
             clientId,
             docId: msg.docId,
-            revision: res.snapshot.revision,
-            dirty: res.snapshot.dirty,
+            revision: res.revision,
+            dirty: res.dirty,
             conflict: res.conflict,
             snapshot: res.conflict ? res.snapshot : undefined,
           });

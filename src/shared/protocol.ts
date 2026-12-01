@@ -241,6 +241,7 @@ export interface BootConfig {
   wsToken?: string;
   mediaToken?: string;
   defaultSessionId?: string;
+  supportsSelectionOnlySync?: boolean;
 }
 
 export type TransportKind = 'ws' | 'rpc' | 'connecting';
@@ -255,7 +256,7 @@ export type WsClientMessage =
       clientId?: string;
       sessionId?: string;
       docId: string;
-      content: string;
+      content?: string;
       expectedRevision?: string;
       selection?: SelectionInfo | null;
       nativeContextActive?: boolean;

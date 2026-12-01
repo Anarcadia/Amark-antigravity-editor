@@ -46,13 +46,15 @@ async function main(): Promise<void> {
     workspaceDir: opts.workspaceDir,
   });
 
-  const wsBridge = new WsBridgeServer(store);
+  const uiDir = path.dirname(opts.uiHtmlPath);
+  const wsBridge = new WsBridgeServer(store, { uiDir });
   const wsPort = await wsBridge.start();
   process.stderr.write(`[amark] WS bridge listening on ws://127.0.0.1:${wsPort}\n`);
 
   const mcpServer = createAmarkMcpServer({
     store,
     wsBridge,
+    uiDir,
     resolveHtml: () => loadHtmlFromDiskOrFallback(opts.uiHtmlPath),
   });
 

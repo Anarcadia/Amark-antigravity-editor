@@ -323,6 +323,28 @@ export class ConversationBridge {
     return false;
   }
 
+  getKnownWorkspaceRoots(): string[] {
+    this.reloadLocalIndexesIfStale();
+    const out: string[] = [];
+    const seen = new Set<string>();
+    const add = (dir: string) => {
+      if (!dir) return;
+      const canon = normalizeCanonicalPath(dir);
+      const key = pathComparisonKey(canon);
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push(canon);
+      }
+    };
+    for (const entry of this.projectMap.values()) {
+      add(entry.workspaceRoot);
+    }
+    for (const ws of this.knownSessionWorkspaces.values()) {
+      add(ws);
+    }
+    return out;
+  }
+
   private reloadLocalIndexesIfStale(): void {
     if (Date.now() - this.lastDiskLoadMs < LOCAL_INDEX_RELOAD_MS) return;
     this.reloadLocalIndexesSync();

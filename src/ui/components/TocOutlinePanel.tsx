@@ -13,7 +13,7 @@ interface TocOutlinePanelProps {
   onSelectHeading: (item: TocHeadingItem) => void;
 }
 
-export const TocOutlinePanel: React.FC<TocOutlinePanelProps> = ({
+export const TocOutlinePanel: React.FC<TocOutlinePanelProps> = React.memo(({
   open,
   pinned,
   items,
@@ -198,4 +198,4 @@ export const TocOutlinePanel: React.FC<TocOutlinePanelProps> = ({
       </div>
     </div>
   );
-};
+});

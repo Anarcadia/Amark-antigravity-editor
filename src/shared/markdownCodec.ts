@@ -16,6 +16,9 @@ interface MdastNode {
   title?: string | null;
   value?: string;
   children?: MdastNode[];
+  data?: {
+    hProperties?: Record<string, string>;
+  };
   position?: {
     start?: { offset?: number };
     end?: { offset?: number };
@@ -107,6 +110,97 @@ function remarkPreserveParagraphLineBreaks() {
 
       for (const child of node.children) {
         walk(child, nextInTable);
+      }
+
+      // Transform Obsidian Callout blockquotes (`> [!note]`, `> [!faq]- Title`, nested callouts)
+      if (node.type === 'blockquote' && node.children.length > 0) {
+        const firstChild = node.children[0];
+        if (firstChild.type === 'paragraph' && firstChild.children && firstChild.children.length > 0) {
+          let firstLineRaw = '';
+          let hasSubsequentBreakInFirstPara = false;
+          const breakIdx = firstChild.children.findIndex((c) => c.type === 'break');
+          hasSubsequentBreakInFirstPara = breakIdx !== -1;
+
+          if (
+            typeof firstChild.position?.start?.offset === 'number' &&
+            typeof firstChild.position?.end?.offset === 'number' &&
+            rawDoc
+          ) {
+            const paraSlice = rawDoc.slice(
+              firstChild.position.start.offset,
+              firstChild.position.end.offset
+            );
+            const nlPos = paraSlice.indexOf('\n');
+            firstLineRaw = nlPos === -1 ? paraSlice : paraSlice.slice(0, nlPos);
+          } else {
+            const headNodes =
+              breakIdx === -1 ? firstChild.children : firstChild.children.slice(0, breakIdx);
+            firstLineRaw = headNodes.map((n) => n.value ?? '').join('');
+          }
+
+          const calloutMatch = /^\[\!([A-Za-z0-9_-]+)\]([+-])?(?:[ \t]+(.*))?$/.exec(
+            firstLineRaw.trimEnd()
+          );
+          if (calloutMatch) {
+            const calloutType = calloutMatch[1];
+            const calloutFold = calloutMatch[2] ?? '';
+            const calloutTitle = (calloutMatch[3] ?? '').trimEnd();
+            let calloutSep: 'newline' | 'blank' | 'empty' = 'newline';
+
+            if (hasSubsequentBreakInFirstPara) {
+              calloutSep = 'newline';
+              firstChild.children = firstChild.children.slice(breakIdx + 1);
+              if (firstChild.children.length === 0 && node.children.length === 1) {
+                calloutSep = 'empty';
+                firstChild.data = {
+                  ...(firstChild.data ?? {}),
+                  hProperties: {
+                    ...(firstChild.data?.hProperties ?? {}),
+                    'data-callout-empty': '1',
+                  },
+                };
+              }
+            } else if (node.children.length > 1) {
+              const secondChild = node.children[1];
+              const endOff = firstChild.position?.end?.offset;
+              const nextStartOff = secondChild?.position?.start?.offset;
+              let hadBlankQuoteLine = true;
+              if (
+                typeof endOff === 'number' &&
+                typeof nextStartOff === 'number' &&
+                nextStartOff >= endOff &&
+                rawDoc
+              ) {
+                const gap = rawDoc.slice(endOff, nextStartOff);
+                const nlCount = (gap.match(/\n/g) ?? []).length;
+                hadBlankQuoteLine = nlCount >= 2;
+              }
+              calloutSep = hadBlankQuoteLine ? 'blank' : 'newline';
+              node.children = node.children.slice(1);
+            } else {
+              calloutSep = 'empty';
+              firstChild.children = [];
+              firstChild.data = {
+                ...(firstChild.data ?? {}),
+                hProperties: {
+                  ...(firstChild.data?.hProperties ?? {}),
+                  'data-callout-empty': '1',
+                },
+              };
+            }
+
+            node.data = {
+              ...(node.data ?? {}),
+              hProperties: {
+                ...(node.data?.hProperties ?? {}),
+                'data-callout': calloutType,
+                'data-callout-fold': calloutFold,
+                'data-callout-title': calloutTitle,
+                'data-callout-sep': calloutSep,
+              },
+            };
+          }
+        }
       }
     };
     walk(tree, false);
@@ -252,6 +346,14 @@ function getTurndown(): TurndownService {
         const decoded = decodeUtf8Base64(rawInline);
         return isInsideTableCell(node) ? decoded.replace(/\|/g, '\uE07C') : decoded;
       }
+      // Title-only Obsidian Callout (`> [!tip] 仅标题提示卡`) has an empty `<p></p>` body and is treated as blank by Turndown
+      if (node.nodeName === 'BLOCKQUOTE' && el.getAttribute?.('data-callout')) {
+        const calloutType = el.getAttribute('data-callout') ?? 'note';
+        const fold = el.getAttribute('data-callout-fold') ?? '';
+        const title = el.getAttribute('data-callout-title') ?? '';
+        const headLine = `[!${calloutType}]${fold}${title ? ` ${title}` : ''}`;
+        return `\n\n> ${headLine}\n\n`;
+      }
       // Turndown classifies `<code>　</code>` or `<code> </code>` as "blank" (`^\s*$`) before rules run!
       if (
         node.nodeName === 'CODE' &&
@@ -284,6 +386,39 @@ function getTurndown(): TurndownService {
       const b64 = (node as Element).getAttribute('data-amark-raw-inline') ?? '';
       const decoded = decodeUtf8Base64(b64);
       return isInsideTableCell(node) ? decoded.replace(/\|/g, '\uE07C') : decoded;
+    },
+  });
+
+  // Lossless Obsidian Callout (`> [!type][+-] Title`) serialization
+  td.addRule('obsidianCallout', {
+    filter: (node) =>
+      node.nodeName === 'BLOCKQUOTE' &&
+      Boolean((node as Element).getAttribute?.('data-callout')),
+    replacement: (content, node) => {
+      const el = node as Element;
+      const calloutType = el.getAttribute('data-callout') ?? 'note';
+      const fold = el.getAttribute('data-callout-fold') ?? '';
+      const title = el.getAttribute('data-callout-title') ?? '';
+      const sep = el.getAttribute('data-callout-sep') ?? 'newline';
+      const headLine = `[!${calloutType}]${fold}${title ? ` ${title}` : ''}`;
+
+      const hasOnlyPlaceholder =
+        el.children.length === 1 &&
+        el.children[0].getAttribute?.('data-callout-empty') === '1' &&
+        !(el.children[0].textContent ?? '').trim();
+
+      const trimmedBody = hasOnlyPlaceholder ? '' : content.replace(/^\n+|\n+$/g, '');
+      if (!trimmedBody) {
+        return `\n\n> ${headLine}\n\n`;
+      }
+
+      const combined =
+        sep === 'blank' ? `${headLine}\n\n${trimmedBody}` : `${headLine}\n${trimmedBody}`;
+      const quoted = combined
+        .split('\n')
+        .map((line) => (line.length > 0 ? `> ${line}` : '>'))
+        .join('\n');
+      return `\n\n${quoted}\n\n`;
     },
   });
 
@@ -562,6 +697,50 @@ export function assessWysiwygCompatibility(
   return { safe: true };
 }
 
+interface CachedLineIndex {
+  raw: string;
+  lf: string;
+  lineStarts: Int32Array;
+}
+
+let cachedSelectionLineIndex: CachedLineIndex | null = null;
+
+function getOrBuildLineIndex(fullMarkdown: string): CachedLineIndex {
+  if (cachedSelectionLineIndex && cachedSelectionLineIndex.raw === fullMarkdown) {
+    return cachedSelectionLineIndex;
+  }
+  const lf = fullMarkdown.includes('\r') ? fullMarkdown.replace(/\r\n/g, '\n') : fullMarkdown;
+  let newlineCount = 0;
+  for (let i = 0; i < lf.length; i++) {
+    if (lf.charCodeAt(i) === 10) newlineCount += 1;
+  }
+  const lineStarts = new Int32Array(newlineCount + 1);
+  lineStarts[0] = 0;
+  let writeIdx = 1;
+  for (let i = 0; i < lf.length; i++) {
+    if (lf.charCodeAt(i) === 10) {
+      lineStarts[writeIdx++] = i + 1;
+    }
+  }
+  cachedSelectionLineIndex = { raw: fullMarkdown, lf, lineStarts };
+  return cachedSelectionLineIndex;
+}
+
+function binarySearchLineAtOffset(lineStarts: Int32Array, maxLen: number, offset: number): number {
+  const clamped = Math.max(0, Math.min(offset, maxLen));
+  let lo = 0;
+  let hi = lineStarts.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    if (lineStarts[mid] <= clamped) {
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return hi + 1;
+}
+
 /**
  * Map a plain-text selection inside `WysiwygCanvas` back to accurate 1-based line numbers
  * in the real `.md` document (accounting for YAML frontmatter lines, blank lines, and Markdown markers).
@@ -571,22 +750,49 @@ export function computeMarkdownSelectionLines(
   selectedText: string,
   approxProgressRatio = 0
 ): { fromLine: number; toLine: number } {
-  const lf = fullMarkdown.replace(/\r\n/g, '\n');
   const trimmedSel = selectedText.trim();
   if (!trimmedSel) return { fromLine: 1, toLine: 1 };
 
-  const countLinesUpTo = (offset: number): number => {
-    let lines = 1;
-    for (let i = 0; i < offset && i < lf.length; i++) {
-      if (lf.charCodeAt(i) === 10) lines += 1;
-    }
-    return lines;
-  };
+  const { lf, lineStarts } = getOrBuildLineIndex(fullMarkdown);
+  const countLinesUpTo = (offset: number): number =>
+    binarySearchLineAtOffset(lineStarts, lf.length, offset);
 
   // 1. Try exact substring match closest to `approxProgressRatio * lf.length`
+  // Fast path: search a bounded neighborhood around `targetOffset` first on large documents.
   const targetOffset = Math.floor(Math.max(0, Math.min(1, approxProgressRatio)) * lf.length);
+  const stepAdvance = Math.max(1, trimmedSel.length);
   let bestIdx = -1;
   let bestDist = Infinity;
+
+  if (lf.length > 32_768) {
+    const radius = Math.max(12_000, Math.min(48_000, Math.floor(lf.length * 0.06)));
+    const winStart = Math.max(0, targetOffset - radius);
+    const winLimit = Math.min(lf.length, targetOffset + radius);
+    let pos = winStart;
+    while (pos <= winLimit) {
+      const idx = lf.indexOf(trimmedSel, pos);
+      if (idx === -1 || idx > winLimit) break;
+      const dist = Math.abs(idx - targetOffset);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestIdx = idx;
+      }
+      pos = idx + stepAdvance;
+    }
+    const guaranteedOptimal =
+      bestIdx !== -1 &&
+      (winStart === 0 || bestDist < targetOffset - winStart) &&
+      (winLimit === lf.length || bestDist <= winLimit - targetOffset);
+    if (guaranteedOptimal) {
+      return {
+        fromLine: countLinesUpTo(bestIdx),
+        toLine: countLinesUpTo(bestIdx + trimmedSel.length),
+      };
+    }
+    bestIdx = -1;
+    bestDist = Infinity;
+  }
+
   let searchPos = 0;
   while (searchPos <= lf.length) {
     const idx = lf.indexOf(trimmedSel, searchPos);
@@ -596,7 +802,7 @@ export function computeMarkdownSelectionLines(
       bestDist = dist;
       bestIdx = idx;
     }
-    searchPos = idx + Math.max(1, trimmedSel.length);
+    searchPos = idx + stepAdvance;
   }
 
   if (bestIdx !== -1) {
@@ -624,7 +830,7 @@ export function computeMarkdownSelectionLines(
   }
 
   // 3. Proportional fallback (including frontmatter lines)
-  const totalLines = countLinesUpTo(lf.length);
+  const totalLines = lineStarts.length;
   const approxFrom = Math.max(1, Math.min(totalLines, Math.round(approxProgressRatio * totalLines) || 1));
   return {
     fromLine: approxFrom,

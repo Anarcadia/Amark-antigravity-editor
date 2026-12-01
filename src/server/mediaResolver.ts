@@ -11,6 +11,7 @@ import {
   isSameFsPath,
   isWithinRootPlatform,
   normalizeCanonicalPath,
+  pathComparisonKey,
 } from './fsPlatform.js';
 
 const MAX_MEDIA_BYTES = 25 * 1024 * 1024; // 25 MB ceiling
@@ -47,17 +48,43 @@ export const ALLOWED_IMAGE_EXT_MIMES: Readonly<Record<string, string>> = {
   '.ico': 'image/x-icon',
 };
 
-const SIBLING_MEDIA_DIR_NAMES = new Set([
-  'images',
-  'assets',
+const MEDIA_SUBDIR_ORDER = [
+  'attachment',
   'attachments',
+  'assets',
+  'images',
   'media',
-  'static',
+  'img',
+  'imgs',
   'pic',
   'pics',
-  'imgs',
-  'img',
+  'static',
+  '附件',
+  '图片',
+] as const;
+
+const SIBLING_MEDIA_DIR_NAMES = new Set<string>(MEDIA_SUBDIR_ORDER);
+
+const VAULT_SEARCH_IGNORED_DIRS = new Set([
+  '.git',
+  '.hg',
+  '.svn',
+  '.obsidian',
+  '.trash',
+  '.agents',
+  '.claude',
+  '.gemini',
+  'node_modules',
+  'dist',
+  'build',
+  'release',
+  '.next',
+  'target',
+  'vendor',
 ]);
+
+const BARE_IMAGE_CACHE_MAX = 256;
+const bareImageSearchCache = new Map<string, string>();
 
 export type ResolvedMediaResult =
   | {
@@ -457,6 +484,250 @@ function isBroadHomeOrFsRoot(dirPath: string): boolean {
   return false;
 }
 
+interface ObsidianVaultContext {
+  vaultRoot: string | null;
+  configuredAttachmentDir: string | null;
+}
+
+function hasObsidianConfigDir(dirPath: string): boolean {
+  if (!dirPath || isDangerousUncOrDevicePath(dirPath) || isBroadHomeOrFsRoot(dirPath)) {
+    return false;
+  }
+  try {
+    const dotObsidian = path.join(dirPath, '.obsidian');
+    return fs.existsSync(dotObsidian) && fs.statSync(dotObsidian).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function resolveObsidianAttachmentFolder(
+  vaultRoot: string,
+  docDir: string | null
+): string | null {
+  try {
+    const appJsonPath = path.join(vaultRoot, '.obsidian', 'app.json');
+    if (!fs.existsSync(appJsonPath)) return null;
+    const st = fs.statSync(appJsonPath);
+    if (!st.isFile() || st.size > 256 * 1024) return null;
+    const parsed = JSON.parse(fs.readFileSync(appJsonPath, 'utf8')) as {
+      attachmentFolderPath?: unknown;
+    };
+    if (typeof parsed.attachmentFolderPath !== 'string') return null;
+
+    const rawCfg = parsed.attachmentFolderPath.trim();
+    if (rawCfg === '' || rawCfg === '/' || rawCfg === '\\') {
+      return vaultRoot;
+    }
+    if (rawCfg === '.' || rawCfg === './' || rawCfg === '.\\') {
+      return docDir && !isBroadHomeOrFsRoot(docDir) ? docDir : vaultRoot;
+    }
+    if (rawCfg.startsWith('./') || rawCfg.startsWith('.\\')) {
+      const base = docDir && !isBroadHomeOrFsRoot(docDir) ? docDir : vaultRoot;
+      const relPart = rawCfg.slice(2).replace(/^[\\/]+/, '');
+      if (!relPart) return base;
+      const slashNorm = process.platform === 'win32' ? relPart : relPart.replace(/\\/g, '/');
+      const resolved = normalizeCanonicalPath(path.resolve(base, slashNorm));
+      if (
+        !isBroadHomeOrFsRoot(resolved) &&
+        (isWithinRootPlatform(resolved, vaultRoot) || isWithinRootPlatform(resolved, base))
+      ) {
+        return resolved;
+      }
+      return null;
+    }
+
+    const cleanRel = rawCfg.replace(/^[\\/]+/, '');
+    if (!cleanRel) return vaultRoot;
+    const slashNorm = process.platform === 'win32' ? cleanRel : cleanRel.replace(/\\/g, '/');
+    const resolved = normalizeCanonicalPath(path.resolve(vaultRoot, slashNorm));
+    if (!isBroadHomeOrFsRoot(resolved) && isWithinRootPlatform(resolved, vaultRoot)) {
+      return resolved;
+    }
+  } catch {
+    // Ignore malformed or unreadable `.obsidian/app.json`
+  }
+  return null;
+}
+
+function detectObsidianVaultContext(
+  docDir: string | null,
+  wsRoot: string | null
+): ObsidianVaultContext {
+  let vaultRoot: string | null = null;
+  if (docDir && !isBroadHomeOrFsRoot(docDir)) {
+    let cur = docDir;
+    for (let depth = 0; depth < 12; depth += 1) {
+      if (isBroadHomeOrFsRoot(cur)) break;
+      if (hasObsidianConfigDir(cur)) {
+        vaultRoot = normalizeCanonicalPath(cur);
+        break;
+      }
+      const parent = path.dirname(cur);
+      if (!parent || parent === cur) break;
+      cur = parent;
+    }
+  }
+  if (!vaultRoot && wsRoot && hasObsidianConfigDir(wsRoot)) {
+    vaultRoot = normalizeCanonicalPath(wsRoot);
+  }
+  const configuredAttachmentDir = vaultRoot
+    ? resolveObsidianAttachmentFolder(vaultRoot, docDir)
+    : null;
+  return { vaultRoot, configuredAttachmentDir };
+}
+
+function tryLoadAuthorizedCandidate(
+  cand: string,
+  allowedRoots: string[],
+  extraMediaDirs: string[]
+): ResolvedMediaResult | null {
+  if (isDangerousUncOrDevicePath(cand)) return null;
+
+  // `P1-2`: Check extension & lexical root authorization BEFORE touching `fs.existsSync` / `realpathSync`!
+  const lexicalExt = path.extname(cand).toLowerCase();
+  if (!ALLOWED_IMAGE_EXT_MIMES[lexicalExt]) {
+    return null;
+  }
+  if (!isAuthorizedImagePath(cand, allowedRoots, extraMediaDirs)) {
+    return null;
+  }
+
+  try {
+    if (!fs.existsSync(cand)) return null;
+    const real = normalizeCanonicalPath(fs.realpathSync(cand));
+    if (isDangerousUncOrDevicePath(real)) return null;
+
+    const ext = path.extname(real).toLowerCase();
+    const mimeType = ALLOWED_IMAGE_EXT_MIMES[ext];
+    if (!mimeType) return null;
+
+    if (!isAuthorizedImagePath(real, allowedRoots, extraMediaDirs)) {
+      return null;
+    }
+
+    const stat = fs.statSync(real);
+    if (!stat.isFile()) return null;
+    if (stat.size > MAX_MEDIA_BYTES) {
+      return { ok: false, status: 413, error: 'Image exceeds 25 MB limit' };
+    }
+
+    const etag = `W/"${stat.size.toString(16)}-${Math.trunc(stat.mtimeMs).toString(16)}"`;
+    const buffer = fs.readFileSync(real);
+    return {
+      ok: true,
+      buffer,
+      mimeType,
+      etag,
+      isSvg: ext === '.svg',
+      resolvedFrom: real,
+    };
+  } catch {
+    // Try next candidate; never leak existence difference via 403 vs 404
+    return null;
+  }
+}
+
+/**
+ * Bounded BFS fallback for Obsidian "Shortest path when possible" bare image embeds (`![[diagram.jpg]]`)
+ * when the image lives inside a nested Vault/workspace folder (e.g. `attachment/2026-12/diagram.jpg`).
+ */
+function findBareImageInRoot(searchRoot: string, bareFileName: string): string | null {
+  if (!searchRoot || isDangerousUncOrDevicePath(searchRoot) || isBroadHomeOrFsRoot(searchRoot)) {
+    return null;
+  }
+  const nfcTarget = bareFileName.normalize('NFC');
+  const isCaseInsensitive = process.platform === 'win32' || process.platform === 'darwin';
+  const targetKey = isCaseInsensitive ? nfcTarget.toLowerCase() : nfcTarget;
+  const cacheKey = `${pathComparisonKey(searchRoot)}|${targetKey}`;
+
+  const cached = bareImageSearchCache.get(cacheKey);
+  if (cached) {
+    try {
+      if (fs.existsSync(cached)) return cached;
+    } catch {
+      // stale entry
+    }
+    bareImageSearchCache.delete(cacheKey);
+  }
+
+  let rootExists = false;
+  try {
+    rootExists = fs.existsSync(searchRoot) && fs.statSync(searchRoot).isDirectory();
+  } catch {
+    return null;
+  }
+  if (!rootExists) return null;
+
+  const seenDirs = new Set<string>();
+  const queue: Array<{ dir: string; depth: number }> = [{ dir: searchRoot, depth: 0 }];
+  let visitedDirs = 0;
+
+  while (queue.length > 0 && visitedDirs < 400) {
+    const item = queue.shift()!;
+    const dirKey = pathComparisonKey(item.dir);
+    if (seenDirs.has(dirKey)) continue;
+    seenDirs.add(dirKey);
+    visitedDirs += 1;
+
+    try {
+      const entries = fs.readdirSync(item.dir, { withFileTypes: true });
+      const subDirs: string[] = [];
+      for (const ent of entries) {
+        if (VAULT_SEARCH_IGNORED_DIRS.has(ent.name)) continue;
+        if (ent.name.startsWith('.')) continue;
+        const full = path.join(item.dir, ent.name);
+        if (ent.isFile() || (ent.isSymbolicLink() && safeIsRegularFile(full))) {
+          const candNfc = ent.name.normalize('NFC');
+          const candKey = isCaseInsensitive ? candNfc.toLowerCase() : candNfc;
+          if (candKey === targetKey) {
+            const found = normalizeCanonicalPath(full);
+            if (bareImageSearchCache.size >= BARE_IMAGE_CACHE_MAX) {
+              const oldest = bareImageSearchCache.keys().next().value;
+              if (oldest) bareImageSearchCache.delete(oldest);
+            }
+            bareImageSearchCache.set(cacheKey, found);
+            return found;
+          }
+        } else if (
+          item.depth < 6 &&
+          (ent.isDirectory() || (ent.isSymbolicLink() && safeIsDirectory(full)))
+        ) {
+          subDirs.push(full);
+        }
+      }
+      // Prioritize common media directories (`attachment`, `attachments`, `assets`, `images`, etc.) first at each level
+      subDirs.sort((a, b) => {
+        const aMedia = SIBLING_MEDIA_DIR_NAMES.has(path.basename(a).toLowerCase()) ? 0 : 1;
+        const bMedia = SIBLING_MEDIA_DIR_NAMES.has(path.basename(b).toLowerCase()) ? 0 : 1;
+        return aMedia - bMedia;
+      });
+      for (const sd of subDirs) {
+        queue.push({ dir: sd, depth: item.depth + 1 });
+      }
+    } catch {
+      // Ignore unreadable directory
+    }
+  }
+  return null;
+}
+
+function safeIsRegularFile(p: string): boolean {
+  try {
+    return fs.statSync(p).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function safeIsDirectory(p: string): boolean {
+  try {
+    return fs.statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 export async function resolvePreviewMedia(
   store: DocumentStore,
   params: {
@@ -509,20 +780,27 @@ export async function resolvePreviewMedia(
   const docDir = ctx.docFilePath ? normalizeCanonicalPath(path.dirname(ctx.docFilePath)) : null;
   const wsRoot = ctx.workspaceRoot ? normalizeCanonicalPath(ctx.workspaceRoot) : null;
   const artRoot = ctx.artifactDir ? normalizeCanonicalPath(ctx.artifactDir) : null;
+  const { vaultRoot, configuredAttachmentDir } = detectObsidianVaultContext(docDir, wsRoot);
 
   const allowedRoots: string[] = [];
   const extraMediaDirs: string[] = [];
 
   // `P2-6`: If a document lives directly in `$HOME` or `/`, do NOT authorize the entire `$HOME` tree;
-  // only authorize dedicated media subfolders (`images/`, `assets/`, `attachments/`, etc.)!
+  // only authorize dedicated media subfolders (`attachment/`, `attachments/`, `images/`, `assets/`, etc.)!
   if (docDir) {
     if (isBroadHomeOrFsRoot(docDir)) {
-      for (const sub of SIBLING_MEDIA_DIR_NAMES) {
+      for (const sub of MEDIA_SUBDIR_ORDER) {
         extraMediaDirs.push(path.join(docDir, sub));
       }
     } else {
       allowedRoots.push(docDir);
     }
+  }
+  if (vaultRoot && !isBroadHomeOrFsRoot(vaultRoot)) {
+    allowedRoots.push(vaultRoot);
+  }
+  if (configuredAttachmentDir && !isBroadHomeOrFsRoot(configuredAttachmentDir)) {
+    extraMediaDirs.push(configuredAttachmentDir);
   }
   if (wsRoot && !isBroadHomeOrFsRoot(wsRoot)) {
     allowedRoots.push(wsRoot);
@@ -534,86 +812,148 @@ export async function resolvePreviewMedia(
   if (docDir && !isBroadHomeOrFsRoot(docDir)) {
     const parentDir = path.dirname(docDir);
     if (parentDir && parentDir !== docDir && !isBroadHomeOrFsRoot(parentDir)) {
-      for (const sub of SIBLING_MEDIA_DIR_NAMES) {
+      for (const sub of MEDIA_SUBDIR_ORDER) {
         extraMediaDirs.push(path.join(parentDir, sub));
       }
     }
   }
 
-  const variants = decodedLocal !== rawLocal ? [rawLocal, decodedLocal] : [rawLocal];
+  const rawVariants = [rawLocal, decodedLocal, decodedLocal.normalize('NFC')];
+  const variants: string[] = [];
+  for (const rv of rawVariants) {
+    if (rv && !variants.includes(rv)) {
+      variants.push(rv);
+    }
+  }
+
   const candidatePaths: string[] = [];
+  const seenCandSet = new Set<string>();
+  const pushCandidate = (cand: string) => {
+    const norm = path.normalize(cand);
+    if (!seenCandSet.has(norm)) {
+      seenCandSet.add(norm);
+      candidatePaths.push(norm);
+    }
+  };
+  const pushMediaSubdirCandidates = (baseDir: string, fileName: string) => {
+    for (const sub of MEDIA_SUBDIR_ORDER) {
+      pushCandidate(path.join(baseDir, sub, fileName));
+    }
+  };
+
+  const bareImageFileNames: string[] = [];
 
   for (const v of variants) {
     if (isDangerousUncOrDevicePath(v)) continue;
     const normalizedSlash = process.platform === 'win32' ? v : v.replace(/\\/g, '/');
+
     if (path.isAbsolute(normalizedSlash)) {
-      candidatePaths.push(path.normalize(normalizedSlash));
-    } else {
-      if (docDir) {
-        candidatePaths.push(path.resolve(docDir, normalizedSlash));
-        const baseName = path.basename(normalizedSlash);
-        if (baseName === normalizedSlash) {
-          for (const sub of ['images', 'assets', 'attachments']) {
-            candidatePaths.push(path.join(docDir, sub, baseName));
-          }
+      pushCandidate(normalizedSlash);
+      // Obsidian "Absolute path in vault" sometimes prefixes vault-relative links with `/` (`![[/attachment/a.jpg]]`)
+      if (/^\/[^/]/.test(v) && !v.startsWith('//')) {
+        const vaultRel = normalizedSlash.replace(/^[/\\]+/, '');
+        if (vaultRel && !vaultRel.startsWith('..')) {
+          if (vaultRoot) pushCandidate(path.resolve(vaultRoot, vaultRel));
+          if (wsRoot) pushCandidate(path.resolve(wsRoot, vaultRel));
         }
+      }
+      continue;
+    }
+
+    const isBareFileName =
+      !normalizedSlash.includes('/') &&
+      !normalizedSlash.includes('\\') &&
+      normalizedSlash !== '.' &&
+      normalizedSlash !== '..';
+
+    if (
+      isBareFileName &&
+      ALLOWED_IMAGE_EXT_MIMES[path.extname(normalizedSlash).toLowerCase()] &&
+      !bareImageFileNames.includes(normalizedSlash)
+    ) {
+      bareImageFileNames.push(normalizedSlash);
+    }
+
+    if (docDir) {
+      pushCandidate(path.resolve(docDir, normalizedSlash));
+      if (configuredAttachmentDir) {
+        pushCandidate(path.resolve(configuredAttachmentDir, normalizedSlash));
+      }
+      if (isBareFileName) {
+        pushMediaSubdirCandidates(docDir, normalizedSlash);
+      }
+
+      // Walk ancestor directories from `docDir` up to `vaultRoot` / `wsRoot` (or 1-level `parentDir` outside vault)
+      const boundingRoot =
+        (vaultRoot && isWithinRootPlatform(docDir, vaultRoot) ? vaultRoot : null) ??
+        (wsRoot && isWithinRootPlatform(docDir, wsRoot) ? wsRoot : null);
+
+      if (boundingRoot) {
+        let anc = path.dirname(docDir);
+        for (let depth = 0; depth < 12; depth += 1) {
+          if (!anc || anc === docDir || isBroadHomeOrFsRoot(anc)) break;
+          if (!isWithinRootPlatform(anc, boundingRoot)) break;
+          pushCandidate(path.resolve(anc, normalizedSlash));
+          if (isBareFileName) {
+            pushMediaSubdirCandidates(anc, normalizedSlash);
+          }
+          if (isSameFsPath(anc, boundingRoot)) break;
+          const nextAnc = path.dirname(anc);
+          if (!nextAnc || nextAnc === anc) break;
+          anc = nextAnc;
+        }
+      } else {
         const parentDir = path.dirname(docDir);
         if (parentDir && parentDir !== docDir && !isBroadHomeOrFsRoot(parentDir)) {
-          candidatePaths.push(path.resolve(parentDir, normalizedSlash));
+          pushCandidate(path.resolve(parentDir, normalizedSlash));
+          if (isBareFileName) {
+            pushMediaSubdirCandidates(parentDir, normalizedSlash);
+          }
         }
       }
-      if (wsRoot) {
-        candidatePaths.push(path.resolve(wsRoot, normalizedSlash));
+    }
+
+    if (configuredAttachmentDir) {
+      pushCandidate(path.resolve(configuredAttachmentDir, normalizedSlash));
+    }
+    if (vaultRoot) {
+      pushCandidate(path.resolve(vaultRoot, normalizedSlash));
+      if (isBareFileName) {
+        pushMediaSubdirCandidates(vaultRoot, normalizedSlash);
       }
-      if (artRoot) {
-        candidatePaths.push(path.resolve(artRoot, normalizedSlash));
+    }
+    if (wsRoot) {
+      pushCandidate(path.resolve(wsRoot, normalizedSlash));
+      if (isBareFileName) {
+        pushMediaSubdirCandidates(wsRoot, normalizedSlash);
       }
+    }
+    if (artRoot) {
+      pushCandidate(path.resolve(artRoot, normalizedSlash));
     }
   }
 
   for (const cand of candidatePaths) {
-    if (isDangerousUncOrDevicePath(cand)) continue;
+    const loaded = tryLoadAuthorizedCandidate(cand, allowedRoots, extraMediaDirs);
+    if (loaded) return loaded;
+  }
 
-    // `P1-2`: Check extension & lexical root authorization BEFORE touching `fs.existsSync` / `realpathSync`!
-    const lexicalExt = path.extname(cand).toLowerCase();
-    if (!ALLOWED_IMAGE_EXT_MIMES[lexicalExt]) {
-      continue;
-    }
-    if (!isAuthorizedImagePath(cand, allowedRoots, extraMediaDirs)) {
-      continue;
-    }
-
-    try {
-      if (!fs.existsSync(cand)) continue;
-      const real = normalizeCanonicalPath(fs.realpathSync(cand));
-      if (isDangerousUncOrDevicePath(real)) continue;
-
-      const ext = path.extname(real).toLowerCase();
-      const mimeType = ALLOWED_IMAGE_EXT_MIMES[ext];
-      if (!mimeType) continue;
-
-      if (!isAuthorizedImagePath(real, allowedRoots, extraMediaDirs)) {
-        continue;
+  // Fallback for Obsidian Shortest-Path bare embeds (`![[chart.jpg]]`) located in nested Vault/workspace subfolders
+  if (bareImageFileNames.length > 0) {
+    const searchRoots: string[] = [];
+    for (const r of [configuredAttachmentDir, vaultRoot, wsRoot]) {
+      if (r && !isBroadHomeOrFsRoot(r) && !searchRoots.some((x) => isSameFsPath(x, r))) {
+        searchRoots.push(r);
       }
-
-      const stat = fs.statSync(real);
-      if (!stat.isFile()) continue;
-      if (stat.size > MAX_MEDIA_BYTES) {
-        return { ok: false, status: 413, error: 'Image exceeds 25 MB limit' };
+    }
+    for (const root of searchRoots) {
+      for (const bareName of bareImageFileNames) {
+        const matched = findBareImageInRoot(root, bareName);
+        if (matched) {
+          const loaded = tryLoadAuthorizedCandidate(matched, allowedRoots, extraMediaDirs);
+          if (loaded) return loaded;
+        }
       }
-
-      const etag = `W/"${stat.size.toString(16)}-${Math.trunc(stat.mtimeMs).toString(16)}"`;
-      const buffer = fs.readFileSync(real);
-      return {
-        ok: true,
-        buffer,
-        mimeType,
-        etag,
-        isSvg: ext === '.svg',
-        resolvedFrom: real,
-      };
-    } catch {
-      // Try next candidate; never leak existence difference via 403 vs 404
     }
   }
 

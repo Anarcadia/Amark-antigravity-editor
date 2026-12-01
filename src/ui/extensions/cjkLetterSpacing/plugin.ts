@@ -57,6 +57,14 @@ export interface CJKLetterSpacingOptions {
    * @default () => true
    */
   isEnabled: () => boolean;
+  /**
+   * Above this ProseMirror document size (`doc.content.size`), skip creating tens of thousands
+   * of per-run `<span class="cjk-spacing">` inline decorations (which fragment paragraph text
+   * nodes and slow native browser selection hit-testing/painting on novel-length files) and fall
+   * back to a zero-DOM-overhead container CSS class on `.ProseMirror` when CJK text is present.
+   * @default 32000
+   */
+  maxInlineDecorationDocSize: number;
 }
 
 // CJK Unicode ranges:
@@ -69,7 +77,7 @@ export interface CJKLetterSpacingOptions {
 // - Bopomofo: U+3100-U+312F
 const CJK_REGEX = /[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff\u3040-\u309f\u30a0-\u30ff\uac00-\ud7af\u3100-\u312f]+/g;
 
-const pluginKey = new PluginKey("cjkLetterSpacing");
+const pluginKey = new PluginKey<PluginState>("cjkLetterSpacing");
 
 /**
  * Create decorations for CJK text runs in a document.
@@ -180,10 +188,29 @@ function applyIncrementalUpdate(
   return decorations;
 }
 
+const CJK_SINGLE_CHAR_REGEX =
+  /[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff\u3040-\u309f\u30a0-\u30ff\uac00-\ud7af\u3100-\u312f]/;
+
+function hasSignificantCjkSample(doc: PMNode): boolean {
+  const sampleEnd = Math.min(2400, doc.content.size);
+  if (sampleEnd <= 0) return false;
+  const sample = doc.textBetween(0, sampleEnd, ' ');
+  let nonWs = 0;
+  let cjk = 0;
+  for (let i = 0; i < sample.length; i++) {
+    const ch = sample[i];
+    if (ch <= ' ') continue;
+    nonWs += 1;
+    if (CJK_SINGLE_CHAR_REGEX.test(ch)) cjk += 1;
+  }
+  return cjk >= 4 && nonWs > 0 && cjk / nonWs >= 0.12;
+}
+
 /** Plugin state includes decorations and the enabled state at creation time */
 interface PluginState {
   decorations: DecorationSet;
   wasEnabled: boolean;
+  docFallbackActive: boolean;
 }
 
 /** Tiptap extension that adds letter-spacing decorations to CJK text runs. */
@@ -196,11 +223,12 @@ export const CJKLetterSpacing = Extension.create<CJKLetterSpacingOptions>({
       // On unless the host says otherwise — a standalone consumer that does
       // not care about the setting gets working behaviour, not a dead plugin.
       isEnabled: () => true,
+      maxInlineDecorationDocSize: 32_000,
     };
   },
 
   addProseMirrorPlugins() {
-    const { className, isEnabled } = this.options;
+    const { className, isEnabled, maxInlineDecorationDocSize } = this.options;
 
     return [
       new Plugin({
@@ -208,43 +236,88 @@ export const CJKLetterSpacing = Extension.create<CJKLetterSpacingOptions>({
         state: {
           init(_, { doc }): PluginState {
             const enabled = isEnabled();
+            if (!enabled) {
+              return {
+                decorations: DecorationSet.empty,
+                wasEnabled: false,
+                docFallbackActive: false,
+              };
+            }
+            if (doc.content.size > maxInlineDecorationDocSize) {
+              return {
+                decorations: DecorationSet.empty,
+                wasEnabled: true,
+                docFallbackActive: hasSignificantCjkSample(doc),
+              };
+            }
             return {
-              decorations: enabled ? createCJKDecorations(doc, className) : DecorationSet.empty,
-              wasEnabled: enabled,
+              decorations: createCJKDecorations(doc, className),
+              wasEnabled: true,
+              docFallbackActive: false,
             };
           },
           apply(tr, oldState: PluginState): PluginState {
             const nowEnabled = isEnabled();
-            const { wasEnabled, decorations: oldDecorations } = oldState;
+            const { wasEnabled, decorations: oldDecorations, docFallbackActive } = oldState;
 
-            // Setting toggled off → clear decorations
+            // Setting toggled off → clear decorations & fallback class
             if (!nowEnabled) {
-              return { decorations: DecorationSet.empty, wasEnabled: false };
+              if (!wasEnabled && !docFallbackActive && oldDecorations === DecorationSet.empty) {
+                return oldState;
+              }
+              return {
+                decorations: DecorationSet.empty,
+                wasEnabled: false,
+                docFallbackActive: false,
+              };
             }
 
-            // Setting toggled on → recalculate decorations
-            if (nowEnabled && !wasEnabled) {
+            // Large document fast path: 0 inline `<span>` decorations, O(1) selection transactions
+            if (tr.doc.content.size > maxInlineDecorationDocSize) {
+              if (!tr.docChanged && wasEnabled && oldDecorations === DecorationSet.empty) {
+                return oldState;
+              }
+              return {
+                decorations: DecorationSet.empty,
+                wasEnabled: true,
+                docFallbackActive: hasSignificantCjkSample(tr.doc),
+              };
+            }
+
+            // Setting toggled on or shrunk below threshold → recalculate inline decorations
+            if (!wasEnabled || docFallbackActive) {
               return {
                 decorations: createCJKDecorations(tr.doc, className),
                 wasEnabled: true,
+                docFallbackActive: false,
               };
             }
 
             // No doc change — just remap existing decorations
             if (!tr.docChanged) {
-              return { decorations: oldDecorations.map(tr.mapping, tr.doc), wasEnabled: true };
+              return {
+                decorations: oldDecorations.map(tr.mapping, tr.doc),
+                wasEnabled: true,
+                docFallbackActive: false,
+              };
             }
 
             // Doc changed — incremental update (scan only changed ranges)
             return {
               decorations: applyIncrementalUpdate(tr, oldDecorations, className),
               wasEnabled: true,
+              docFallbackActive: false,
             };
           },
         },
         props: {
+          attributes(state): Record<string, string> {
+            return pluginKey.getState(state)?.docFallbackActive
+              ? { class: "cjk-spacing-doc-fallback" }
+              : {};
+          },
           decorations(state) {
-            return this.getState(state)?.decorations;
+            return pluginKey.getState(state)?.decorations;
           },
         },
       }),

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Pin, X } from 'lucide-react';
+import { MessageSquarePlus, Pin, X } from 'lucide-react';
 import { z } from 'zod';
 import { applyDocumentTheme, type App } from '@modelcontextprotocol/ext-apps';
 import { joinFrontmatter, splitFrontmatter } from '../shared/frontmatter.js';
@@ -29,6 +29,7 @@ import {
   resolveActionLockedSuffix,
   resolveEffectiveLocale,
   stripLegacyAmarkEditTail,
+  summarizeSelectionHeadTail,
 } from '../shared/i18n/index.js';
 import { buildRefinedTranslateVisibleMessage } from '../shared/translatePresets.js';
 import { I18nProvider } from './i18n.js';
@@ -137,6 +138,8 @@ export const AppRoot: React.FC<AppRootProps> = ({
   );
   const [transportKind, setTransportKind] = useState<TransportKind>('connecting');
   const [selection, setSelection] = useState<SelectionInfo | null>(null);
+  const selectionRef = useRef<SelectionInfo | null>(null);
+  selectionRef.current = selection;
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [lastHostFile, setLastHostFile] = useState<HostFileDescriptor | null>(initialHostFile);
   const [caps, setCaps] = useState<{ canMessage: boolean; canContext: boolean }>({
@@ -731,16 +734,18 @@ export const AppRoot: React.FC<AppRootProps> = ({
       setSelection(sel);
       const cur = snapshotRef.current;
       if (cur && cur.hasActiveDocument && cur.docId) {
+        // Selection-only sync: omit `content` whenever server advertises `supportsSelectionOnlySync`
+        // (gracefully falls back to full payload if talking to a pre-reload in-memory server process)
         transportRef.current?.scheduleSync({
           docId: cur.docId,
-          content: localContentRef.current,
+          ...(bootConfig.supportsSelectionOnlySync ? {} : { content: localContentRef.current }),
           expectedRevision: cur.revision,
           selection: sel,
           nativeContextActive: caps.canContext,
         });
       }
     },
-    [caps.canContext]
+    [caps.canContext, bootConfig.supportsSelectionOnlySync]
   );
 
   const handlePinSelection = useCallback(
@@ -784,23 +789,55 @@ export const AppRoot: React.FC<AppRootProps> = ({
     void transportRef.current?.updateSettings(patch);
   }, []);
 
-  const handleOpenStartChatModal = useCallback((filePath: string, fileName: string) => {
-    const cur = snapshotRef.current;
-    if (cur?.hasActiveDocument && cur.filePath === filePath && cur.diskConflict) {
-      setErrorBanner(cur.diskConflict.message);
-      return;
-    }
-    setStartChatTarget({ filePath, fileName, preview: null });
-    void transportRef.current
-      ?.previewConversationWorkspace(filePath)
-      .then((preview) => {
-        if (!preview) return;
-        setStartChatTarget((prev) =>
-          prev && prev.filePath === filePath ? { ...prev, preview } : prev
-        );
-      })
-      .catch(() => undefined);
-  }, []);
+  const handleOpenStartChatModal = useCallback(
+    (filePath: string | null, fileName: string, attachedSelection?: SelectionInfo | null) => {
+      const cur = snapshotRef.current;
+      if (cur?.hasActiveDocument && filePath && cur.filePath === filePath && cur.diskConflict) {
+        setErrorBanner(cur.diskConflict.message);
+        return;
+      }
+      const cleanSel =
+        attachedSelection && !attachedSelection.isEmpty && attachedSelection.text.trim()
+          ? attachedSelection
+          : null;
+      setStartChatTarget({
+        filePath,
+        fileName,
+        preview: cur?.filePath === filePath ? (cur?.activeDocWorkspace ?? null) : null,
+        selection: cleanSel,
+      });
+      if (filePath) {
+        void transportRef.current
+          ?.previewConversationWorkspace(filePath)
+          .then((preview) => {
+            if (!preview) return;
+            setStartChatTarget((prev) =>
+              prev && prev.filePath === filePath ? { ...prev, preview } : prev
+            );
+          })
+          .catch(() => undefined);
+      }
+    },
+    []
+  );
+
+  const handleRequestNewChatAsk = useCallback(
+    (sel: SelectionInfo) => {
+      const cur = snapshotRef.current;
+      if (cur?.diskConflict) {
+        setErrorBanner(cur.diskConflict.message);
+        return;
+      }
+      const curLocale = cur?.settings?.locale ?? 'zh-CN';
+      const msgDict = getMessages(curLocale);
+      handleOpenStartChatModal(
+        cur?.filePath ?? null,
+        cur?.title || msgDict.app.currentDocFallback,
+        sel
+      );
+    },
+    [handleOpenStartChatModal]
+  );
 
   const notifyOuterConversationActivated = useCallback((conversationId?: string) => {
     if (!conversationId) return;
@@ -823,19 +860,65 @@ export const AppRoot: React.FC<AppRootProps> = ({
   }, []);
 
   const handleSubmitStartChatModal = useCallback(
-    (filePath: string, prompt: string) => {
+    (filePath: string | null, prompt: string, modalSelection?: SelectionInfo | null) => {
       if (startingChatInFlightRef.current) return;
       startingChatInFlightRef.current = true;
       setStartingChat(true);
       void (async () => {
         try {
-          const res = await transportRef.current?.startConversation({ filePath, prompt });
-          setStartChatTarget(null);
-          if (res?.ok && res.conversationId) {
-            notifyOuterConversationActivated(res.conversationId);
+          const cur = snapshotRef.current;
+          const curLocale = cur?.settings?.locale ?? 'zh-CN';
+          const effectiveSel =
+            modalSelection && !modalSelection.isEmpty && modalSelection.text.trim()
+              ? modalSelection
+              : null;
+          const trimmedPrompt = prompt.trim();
+          const finalPrompt =
+            effectiveSel && trimmedPrompt
+              ? `${stripLegacyAmarkEditTail(trimmedPrompt)} ${resolveActionLockedSuffix(
+                  'ask',
+                  curLocale
+                )}`.trim()
+              : trimmedPrompt;
+
+          if (cur && cur.hasActiveDocument && cur.docId && effectiveSel) {
+            transportRef.current?.scheduleSync({
+              docId: cur.docId,
+              content: localContentRef.current,
+              expectedRevision: cur.revision,
+              selection: effectiveSel,
+              nativeContextActive: caps.canContext,
+            });
+            await transportRef.current?.flushPendingSync();
           }
-          if (res?.message) {
-            setActivatedChatBanner(res.message);
+
+          if (filePath) {
+            const res = await transportRef.current?.startConversation({
+              filePath,
+              prompt: finalPrompt,
+              selection: effectiveSel,
+            });
+            setStartChatTarget(null);
+            if (res?.ok && res.conversationId) {
+              notifyOuterConversationActivated(res.conversationId);
+            }
+            if (res?.message) {
+              setActivatedChatBanner(res.message);
+            }
+          } else if (effectiveSel) {
+            // Unmapped virtual buffer fallback (`antigravity-file://` outside workspace)
+            if (finalPrompt) {
+              try {
+                void navigator.clipboard?.writeText(finalPrompt);
+              } catch {
+                // clipboard optional
+              }
+            }
+            await transportRef.current?.queueGlobalHandoff(
+              finalPrompt || cur?.title || getMessages(curLocale).app.currentDocFallback,
+              effectiveSel
+            );
+            setStartChatTarget(null);
           }
         } catch (err) {
           setErrorBanner(err instanceof Error ? err.message : String(err));
@@ -845,7 +928,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
         }
       })();
     },
-    [notifyOuterConversationActivated]
+    [caps.canContext, notifyOuterConversationActivated]
   );
 
   const handleQuickAiAction = useCallback(
@@ -1142,6 +1225,43 @@ export const AppRoot: React.FC<AppRootProps> = ({
     void transportRef.current?.closeToWorkspace();
   }, [flushHostResourceWrite]);
 
+  const handleToggleSettings = useCallback(() => {
+    setSettingsOpen((v) => !v);
+  }, []);
+
+  const handleToggleToc = useCallback(() => {
+    setTocOpen((v) => !v);
+  }, []);
+
+  const handleToggleTocPin = useCallback(() => {
+    setTocPinned((v) => !v);
+  }, []);
+
+  const handleCloseToc = useCallback(() => {
+    setTocOpen(false);
+  }, []);
+
+  const handleOpenFileFromToolbar = useCallback((targetFilePath: string) => {
+    void transportRef.current?.openFile(targetFilePath);
+  }, []);
+
+  const handleSaveCopyFromToolbar = useCallback((targetPath: string) => {
+    const docId = snapshotRef.current?.docId;
+    if (docId) {
+      void transportRef.current?.saveCopy(docId, targetPath);
+    }
+  }, []);
+
+  const handleStartChatFromToolbar = useCallback(() => {
+    const cur = snapshotRef.current;
+    if (!cur?.filePath) return;
+    const sel = selectionRef.current;
+    const liveSel = sel && !sel.isEmpty && sel.text.trim() ? sel : null;
+    handleOpenStartChatModal(cur.filePath, cur.title, liveSel);
+  }, [handleOpenStartChatModal]);
+
+  const emptyArtifactsRef = useRef<NonNullable<DocumentSnapshot['sessionArtifacts']>>([]);
+
   const canRollbackCjk = Boolean(
     cjkRollback &&
       snapshot?.hasActiveDocument &&
@@ -1371,7 +1491,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
           filePath={snapshot.filePath}
           isExternalPath={snapshot.isExternalPath}
           isArtifactFile={snapshot.isArtifactFile}
-          sessionArtifacts={snapshot.sessionArtifacts ?? []}
+          sessionArtifacts={snapshot.sessionArtifacts ?? emptyArtifactsRef.current}
           revision={snapshot.revision}
           dirty={snapshot.dirty}
           saving={snapshot.saving}
@@ -1382,22 +1502,16 @@ export const AppRoot: React.FC<AppRootProps> = ({
           settingsOpen={settingsOpen}
           hasUpdate={Boolean(snapshot.updateStatus?.hasUpdate)}
           latestVersion={snapshot.updateStatus?.latestVersion}
-          onToggleSettings={() => setSettingsOpen((v) => !v)}
+          onToggleSettings={handleToggleSettings}
           onModeChange={handleModeSwitch}
           onOptimizeCjk={handleOptimizeCjk}
           onRollbackCjk={handleRollbackCjk}
           onRequestRefinedDocument={handleRequestRefinedDocument}
           onBackToWorkspace={handleBackToWorkspace}
-          onOpenFile={(targetFilePath) => void transportRef.current?.openFile(targetFilePath)}
-          onSaveCopy={(targetPath) =>
-            void transportRef.current?.saveCopy(snapshot.docId, targetPath)
-          }
-          onRequestStartChat={
-            snapshot.filePath
-              ? () => handleOpenStartChatModal(snapshot.filePath!, snapshot.title)
-              : undefined
-          }
-          onToggleToc={() => setTocOpen((v) => !v)}
+          onOpenFile={handleOpenFileFromToolbar}
+          onSaveCopy={handleSaveCopyFromToolbar}
+          onRequestStartChat={snapshot.filePath ? handleStartChatFromToolbar : undefined}
+          onToggleToc={handleToggleToc}
         />
 
         {errorBanner && <div className="vmark-alert-warn">⚠️ {errorBanner}</div>}
@@ -1567,6 +1681,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
         >
           {mode === 'wysiwyg' ? (
             <WysiwygCanvas
+              key={snapshot.docId}
               docId={snapshot.docId}
               filePath={snapshot.filePath}
               sessionId={snapshot.sessionId}
@@ -1585,11 +1700,18 @@ export const AppRoot: React.FC<AppRootProps> = ({
                   ? transportRef.current.readMediaFallback(params)
                   : Promise.resolve({ ok: false, error: 'Transport not ready' })
               }
+              onReadVendorChunkFallback={(asset, chunkIndex) =>
+                transportRef.current
+                  ? transportRef.current.readVendorChunkFallback(asset, chunkIndex)
+                  : Promise.resolve({ ok: false, error: 'Transport not ready' })
+              }
               onBodyChange={handleBodyChange}
               onSelectionChange={handleSelectionChange}
+              canPinSelection={caps.canMessage}
               onPinSelection={handlePinSelection}
               onQuickAiAction={handleQuickAiAction}
               onRequestRefinedSelection={handleRequestRefinedSelection}
+              onRequestNewChatAsk={handleRequestNewChatAsk}
             />
           ) : (
             <SourceCanvas
@@ -1600,9 +1722,11 @@ export const AppRoot: React.FC<AppRootProps> = ({
               onViewportLineChange={setSourceViewportLine}
               onFullChange={handleFullContentUpdate}
               onSelectionChange={handleSelectionChange}
+              canPinSelection={caps.canMessage}
               onPinSelection={handlePinSelection}
               onQuickAiAction={handleQuickAiAction}
               onRequestRefinedSelection={handleRequestRefinedSelection}
+              onRequestNewChatAsk={handleRequestNewChatAsk}
             />
           )}
         </div>
@@ -1612,8 +1736,8 @@ export const AppRoot: React.FC<AppRootProps> = ({
           pinned={tocPinned}
           items={tocItems}
           activeIndex={activeTocIndex}
-          onTogglePin={() => setTocPinned((v) => !v)}
-          onClose={() => setTocOpen(false)}
+          onTogglePin={handleToggleTocPin}
+          onClose={handleCloseToc}
           onSelectHeading={handleSelectTocHeading}
         />
 
@@ -1630,34 +1754,53 @@ export const AppRoot: React.FC<AppRootProps> = ({
           onCancel={() => setStartChatTarget(null)}
         />
 
-        {renderPinnedBar()}
+        {caps.canMessage && renderPinnedBar()}
 
         {hasLiveSelection && selection && (
-          <div className="vmark-live-glow-wrap">
+          <div
+            className={`vmark-live-glow-wrap${
+              caps.canMessage && pinnedQuotes.length > 0 ? ' has-pinned-strip' : ''
+            }`}
+          >
             <div className="vmark-live-glow-pill" title={m.app.liveSelectionTitle}>
               <span className="vmark-live-orb" />
-              <span className="vmark-live-tag">{m.app.liveSelectionTag}</span>
-              <span className="vmark-live-meta">
-                {formatMsg(m.app.liveSelectionMeta, {
-                  from: selection.fromLine,
-                  to: selection.toLine,
-                  chars: selection.text.trim().length,
-                })}
+              <span className="vmark-live-tag">
+                {caps.canMessage ? m.app.liveSelectionTag : m.app.liveSelectionStandaloneTag}
               </span>
               <span className="vmark-live-preview">
-                “{selection.text.replace(/\s+/g, ' ').trim().slice(0, 28)}
-                {selection.text.trim().length > 28 ? '…' : ''}”
+                "{summarizeSelectionHeadTail(selection.text, 12)}"
               </span>
-              <button
-                type="button"
-                className="vmark-live-pin-btn"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => handlePinSelection(selection)}
-                title={m.app.livePinTitle}
-              >
-                <Pin size={10} />
-                <span>{m.floatingAi.pinButton}</span>
-              </button>
+              <span className="vmark-live-meta">
+                {formatMsg(
+                  caps.canMessage ? m.app.liveSelectionMeta : m.app.liveSelectionStandaloneMeta,
+                  {
+                    count: liveStats.selectionUnits || selection.text.trim().length,
+                  }
+                )}
+              </span>
+              {caps.canMessage ? (
+                <button
+                  type="button"
+                  className="vmark-live-pin-btn"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => handlePinSelection(selection)}
+                  title={m.app.livePinTitle}
+                >
+                  <Pin size={10} />
+                  <span>{m.floatingAi.pinButton}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="vmark-live-pin-btn"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => handleRequestNewChatAsk(selection)}
+                  title={m.startChat.askNewWindowTip}
+                >
+                  <MessageSquarePlus size={10} />
+                  <span>+ {m.startChat.askNewWindowBadge}</span>
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -1667,7 +1810,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
           tocCount={tocItems.length}
           tocOpen={tocOpen}
           activeHeadingText={activeHeadingText}
-          onToggleToc={() => setTocOpen((v) => !v)}
+          onToggleToc={handleToggleToc}
         />
       </div>
     </I18nProvider>

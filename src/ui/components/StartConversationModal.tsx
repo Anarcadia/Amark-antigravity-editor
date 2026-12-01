@@ -1,18 +1,21 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { CheckCircle2, FileText, FolderGit2, MessageSquarePlus, Sparkles, X } from 'lucide-react';
-import type { WorkspaceProjectPreview } from '../../shared/protocol.js';
+import type { SelectionInfo, WorkspaceProjectPreview } from '../../shared/protocol.js';
+import { countTextUnits } from '../../shared/documentStatsAndToc.js';
+import { summarizeSelectionHeadTail } from '../../shared/i18n/index.js';
 import { useI18n } from '../i18n.js';
 
 export interface StartConversationTarget {
-  filePath: string;
+  filePath: string | null;
   fileName: string;
   preview: WorkspaceProjectPreview | null;
+  selection?: SelectionInfo | null;
 }
 
 interface StartConversationModalProps {
   target: StartConversationTarget | null;
   submitting: boolean;
-  onSubmit: (filePath: string, prompt: string) => void;
+  onSubmit: (filePath: string | null, prompt: string, selection?: SelectionInfo | null) => void;
   onCancel: () => void;
 }
 
@@ -34,7 +37,7 @@ export const StartConversationModal: React.FC<StartConversationModalProps> = ({
     setPrompt('');
     const t = setTimeout(() => textareaRef.current?.focus(), 20);
     return () => clearTimeout(t);
-  }, [target?.filePath]);
+  }, [target?.filePath, target?.selection?.text]);
 
   useEffect(() => {
     if (!target) return;
@@ -53,6 +56,14 @@ export const StartConversationModal: React.FC<StartConversationModalProps> = ({
 
   const wsName = target.preview?.workspaceName || '...';
   const hasPrompt = prompt.trim().length > 0;
+  const activeSel =
+    target.selection && !target.selection.isEmpty && target.selection.text.trim()
+      ? target.selection
+      : null;
+  const selWordCount = activeSel
+    ? countTextUnits(activeSel.text).totalUnits || activeSel.text.trim().length
+    : 0;
+  const selQuote = activeSel ? summarizeSelectionHeadTail(activeSel.text, 14) : '';
 
   const starters = [
     {
@@ -71,7 +82,7 @@ export const StartConversationModal: React.FC<StartConversationModalProps> = ({
 
   const handleConfirm = () => {
     if (submitting) return;
-    onSubmit(target.filePath, prompt.trim());
+    onSubmit(target.filePath, prompt.trim(), activeSel);
   };
 
   return (
@@ -86,7 +97,10 @@ export const StartConversationModal: React.FC<StartConversationModalProps> = ({
     >
       <div className="vmark-modal-card" style={{ maxWidth: 420, width: 'calc(100vw - 24px)' }}>
         <div className="vmark-modal-meta-row">
-          <span className="vmark-modal-chip" title={target.preview?.workspaceRoot || target.filePath}>
+          <span
+            className="vmark-modal-chip"
+            title={target.preview?.workspaceRoot || target.filePath || target.fileName}
+          >
             <FolderGit2 size={12} />
             <span>{fmt(m.startChat.modalWorkspaceLabel, { workspace: wsName })}</span>
           </span>
@@ -110,10 +124,10 @@ export const StartConversationModal: React.FC<StartConversationModalProps> = ({
             gap: 6,
             flexWrap: 'wrap',
             fontSize: 12,
-            marginBottom: 8,
+            marginBottom: activeSel ? 6 : 8,
             opacity: 0.92,
           }}
-          title={target.filePath}
+          title={target.filePath || target.fileName}
         >
           <FileText size={13} style={{ flexShrink: 0 }} />
           <strong style={{ wordBreak: 'break-all' }}>{target.fileName}</strong>
@@ -128,23 +142,37 @@ export const StartConversationModal: React.FC<StartConversationModalProps> = ({
           )}
         </div>
 
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginBottom: 8 }}>
-          {starters.map((st) => (
-            <button
-              key={st.label}
-              type="button"
-              className="vmark-recent-chip"
-              style={{ fontSize: 11, padding: '2px 7px' }}
-              onClick={() => {
-                setPrompt(st.value);
-                textareaRef.current?.focus();
-              }}
-            >
-              <Sparkles size={10} style={{ marginRight: 3, verticalAlign: -1 }} />
-              {st.label}
-            </button>
-          ))}
-        </div>
+        {activeSel && (
+          <div className="vmark-modal-selection-chip">
+            <span className="vmark-live-orb" />
+            <span>
+              {fmt(m.startChat.modalSelectionAttachedLabel, {
+                count: selWordCount,
+                quote: selQuote,
+              })}
+            </span>
+          </div>
+        )}
+
+        {!activeSel && (
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginBottom: 8 }}>
+            {starters.map((st) => (
+              <button
+                key={st.label}
+                type="button"
+                className="vmark-recent-chip"
+                style={{ fontSize: 11, padding: '2px 7px' }}
+                onClick={() => {
+                  setPrompt(st.value);
+                  textareaRef.current?.focus();
+                }}
+              >
+                <Sparkles size={10} style={{ marginRight: 3, verticalAlign: -1 }} />
+                {st.label}
+              </button>
+            ))}
+          </div>
+        )}
 
         <textarea
           ref={textareaRef}
@@ -160,7 +188,11 @@ export const StartConversationModal: React.FC<StartConversationModalProps> = ({
             marginBottom: 8,
             boxSizing: 'border-box',
           }}
-          placeholder={m.startChat.modalPromptPlaceholder}
+          placeholder={
+            activeSel
+              ? m.startChat.modalSelectionPromptPlaceholder
+              : m.startChat.modalPromptPlaceholder
+          }
           maxLength={32000}
           value={prompt}
           disabled={submitting}

@@ -53,6 +53,35 @@ export function base64ToBlobUrl(base64: string, mimeType: string): string {
   return URL.createObjectURL(blob);
 }
 
+export function parseObsidianMarkdownAlt(rawAlt: string): {
+  displayAlt: string;
+  widthPx: number | null;
+  heightPx: number | null;
+} {
+  const unescaped = rawAlt.replace(/\\\|/g, '|');
+  const pipeSizeMatch = /^([\s\S]*?)\|\s*(\d{1,4})(?:x(\d{1,4}))?\s*$/.exec(unescaped);
+  if (pipeSizeMatch) {
+    const widthPx = Number(pipeSizeMatch[2]) || null;
+    const heightPx = pipeSizeMatch[3] ? Number(pipeSizeMatch[3]) || null : null;
+    if (widthPx) {
+      return {
+        displayAlt: pipeSizeMatch[1].trim(),
+        widthPx,
+        heightPx,
+      };
+    }
+  }
+  const dimOnlyMatch = /^\s*(\d{2,4})x(\d{2,4})\s*$/.exec(unescaped);
+  if (dimOnlyMatch) {
+    const widthPx = Number(dimOnlyMatch[1]) || null;
+    const heightPx = Number(dimOnlyMatch[2]) || null;
+    if (widthPx && heightPx) {
+      return { displayAlt: '', widthPx, heightPx };
+    }
+  }
+  return { displayAlt: rawAlt, widthPx: null, heightPx: null };
+}
+
 /**
  * Lossless inline Markdown Image node (`![alt](src "title")`) for TipTap WYSIWYG.
  */
@@ -158,8 +187,26 @@ export const MarkdownImage = Node.create<MarkdownImageOptions, MarkdownImageStor
         const rawSrc = String(currentNode.attrs.src ?? '').trim();
         const alt = String(currentNode.attrs.alt ?? '');
         const title = currentNode.attrs.title ? String(currentNode.attrs.title) : '';
+        const parsedAlt = parseObsidianMarkdownAlt(alt);
 
-        dom.alt = alt;
+        dom.alt = parsedAlt.displayAlt;
+        if (parsedAlt.widthPx) {
+          dom.style.maxWidth = `${parsedAlt.widthPx}px`;
+          if (parsedAlt.heightPx) {
+            dom.style.width = `${parsedAlt.widthPx}px`;
+            dom.style.height = `${parsedAlt.heightPx}px`;
+            dom.style.objectFit = 'contain';
+          } else {
+            dom.style.width = '';
+            dom.style.height = '';
+            dom.style.objectFit = '';
+          }
+        } else {
+          dom.style.maxWidth = '';
+          dom.style.width = '';
+          dom.style.height = '';
+          dom.style.objectFit = '';
+        }
         if (title) {
           dom.title = title;
         } else if (!dom.classList.contains('is-broken')) {

@@ -59,7 +59,7 @@ export class AdaptiveEditorTransport {
   private pendingSyncArgs: {
     sessionId?: string;
     docId: string;
-    content: string;
+    content?: string;
     expectedRevision?: string;
     selection?: SelectionInfo | null;
     nativeContextActive?: boolean;
@@ -386,7 +386,7 @@ export class AdaptiveEditorTransport {
 
   scheduleSync(params: {
     docId: string;
-    content: string;
+    content?: string;
     expectedRevision?: string;
     selection?: SelectionInfo | null;
     nativeContextActive?: boolean;
@@ -394,16 +394,33 @@ export class AdaptiveEditorTransport {
     pendingDirective?: PendingHookDirective | null;
   }): void {
     if (!params.docId) return;
+    const samePendingDoc = this.pendingSyncArgs?.docId === params.docId;
     const latestRev = this.lastKnownRevisions.get(params.docId) ?? params.expectedRevision;
     const preserveForce = Boolean(
-      params.forceSelectionInject || this.pendingSyncArgs?.forceSelectionInject
+      params.forceSelectionInject || (samePendingDoc && this.pendingSyncArgs?.forceSelectionInject)
     );
     const preserveDirective =
       params.pendingDirective !== undefined
         ? params.pendingDirective
-        : this.pendingSyncArgs?.pendingDirective;
+        : samePendingDoc
+          ? this.pendingSyncArgs?.pendingDirective
+          : undefined;
+    const effectiveContent =
+      params.content !== undefined
+        ? params.content
+        : samePendingDoc
+          ? this.pendingSyncArgs?.content
+          : undefined;
+    const effectiveSelection =
+      params.selection !== undefined
+        ? params.selection
+        : samePendingDoc
+          ? this.pendingSyncArgs?.selection
+          : undefined;
     this.pendingSyncArgs = {
       ...params,
+      content: effectiveContent,
+      ...(effectiveSelection !== undefined ? { selection: effectiveSelection } : {}),
       forceSelectionInject: preserveForce || undefined,
       ...(preserveDirective !== undefined ? { pendingDirective: preserveDirective } : {}),
       expectedRevision: latestRev,
@@ -448,7 +465,7 @@ export class AdaptiveEditorTransport {
           clientId: this.clientId,
           sessionId: payload.sessionId ?? this.sessionId,
           docId: payload.docId,
-          content: payload.content,
+          ...(payload.content !== undefined ? { content: payload.content } : {}),
           expectedRevision: effectiveExpectedRev,
           selection: payload.selection,
           nativeContextActive: payload.nativeContextActive,
@@ -807,6 +824,43 @@ export class AdaptiveEditorTransport {
         return { ok: true, mimeType: sc.mimeType, base64: sc.base64 };
       }
       return { ok: false, error: sc.error || 'Media read failed' };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async readVendorChunkFallback(
+    asset: 'mermaid',
+    chunkIndex: number
+  ): Promise<{
+    ok: boolean;
+    chunkIndex?: number;
+    totalChunks?: number;
+    gzipBase64?: string;
+    error?: string;
+  }> {
+    if (this.destroyed) return { ok: false, error: 'Transport destroyed' };
+    try {
+      const result = await this.app.callServerTool({
+        name: 'amark_app_read_vendor',
+        arguments: { asset, chunkIndex },
+      });
+      const sc = (result.structuredContent ?? {}) as {
+        ok?: boolean;
+        chunkIndex?: number;
+        totalChunks?: number;
+        gzipBase64?: string;
+        error?: string;
+      };
+      if (sc.ok && typeof sc.gzipBase64 === 'string' && typeof sc.totalChunks === 'number') {
+        return {
+          ok: true,
+          chunkIndex: sc.chunkIndex ?? chunkIndex,
+          totalChunks: sc.totalChunks,
+          gzipBase64: sc.gzipBase64,
+        };
+      }
+      return { ok: false, error: sc.error || 'Vendor bundle read failed' };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }

@@ -2,6 +2,14 @@
 
 All notable changes to **Amark** (`Amark-antigravity-editor`) are documented in this file.
 
+## [0.4.0-beta.1] - 2026-12-01
+
+### Public Beta — Diagrams, Obsidian Callouts & Vault Media, Retractable Drawer & 500k+ Char Performance
+- **Local Offline Mermaid Engine, Zoom Lightbox, ASCII Box-Drawing & 13 Obsidian Callouts**: Added lazy-loaded local offline Mermaid rendering (`/amark-vendor/mermaid.js` with token auth, gzip, `ETag 304`, and `<1MB` RPC chunk fallback so cold-start `app.html` stays fast), dual-mode Mermaid cards (visual SVG + collapsible source editor, auto light/dark skin sync respecting explicit `%%{init}%%`, syntax error banners, and collapsed Backspace/Delete prose guards), interactive zoom/pan `DiagramLightboxModal` (covering both Mermaid and inline `<svg>` blocks), automatic ASCII / Unicode Box-Drawing monospace alignment, and 100% lossless WYSIWYG support for all 13 Obsidian Callout types (`[!NOTE]`, `[!TIP]`, `[!WARNING]`, foldable `+`/`-`, and nested callouts).
+- **Obsidian Vault Image Resolution & Lossless Sizing (`![[bare.jpg]]` & `WxH`)**: Extended `/amark-media` and `MarkdownImage` to resolve Obsidian shortest-path embeds (`![[img.jpg]]`) across relative `assets/`/`images/`/`attachments/`/`attachment/`, vault root, custom `.obsidian/app.json` `attachmentFolderPath`, and known workspace roots (including CRLF host-mounted files) under strict sandbox validation, while supporting lossless WYSIWYG width/height rendering and roundtrip for `![[img.png|480]]`, `![[img.png|480x320]]`, table-escaped `![[img.png\|300]]`, and `![Alt|360](src)`.
+- **Retractable Upper-Left Selection Drawer & `+ 新对话提问` Context Handoff**: Redesigned `SelectionBubbleBar` into a non-obstructive retractable narrow drawer (pops cleanly on `pointerup`, auto-retracts into a compact upper-left handle after `2.4s`, expands on hover/click, collapses on scroll, and flips near top edge), retiring the legacy inline Ask button in favor of direct **`+ 新对话提问`** with live head-tail selection preview and exact `fromLine–toLine` context attached to `StartConversationModal`.
+- **500k+ Character Ultra-Long Manuscript Performance Engine (`60/120fps` Drag Selection)**: Eliminated frame drops when dragging selections across novel-length files (`14,000+` lines / `1.5 MB+`) via a zero-state pointer-drag fast path (committing once on `pointerup` rAF), `Int32Array` cached binary-search line indexing (`< 0.05ms` lookup), automatic zero-`<span>` pure-CSS CJK spacing fallback above `32k` chars (eliminating `50,000+` inline `<span>` nodes), zero-reflow floating overlay Live Selection pill + `React.memo` UI isolation, and content-free selection-only sync (`17/17` test suites, `87/87` tests passing).
+
 ## [0.3.0] - 2026-11-30
 
 ### Official `v0.3.0` Stable Release

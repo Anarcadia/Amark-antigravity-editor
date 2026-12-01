@@ -12,7 +12,7 @@ interface EditorStatusBarProps {
   onToggleToc: () => void;
 }
 
-export const EditorStatusBar: React.FC<EditorStatusBarProps> = ({
+export const EditorStatusBar: React.FC<EditorStatusBarProps> = React.memo(({
   stats,
   tocCount,
   tocOpen,
@@ -157,4 +157,4 @@ export const EditorStatusBar: React.FC<EditorStatusBarProps> = ({
       </div>
     </div>
   );
-};
+});

@@ -6,6 +6,7 @@ import { z } from 'zod';
 import type { DocumentStore } from './documentStore.js';
 import type { WsBridgeServer } from './wsBridge.js';
 import { resolvePreviewMedia } from './mediaResolver.js';
+import { readMermaidVendorGzipChunkAsync } from './vendorAssets.js';
 import type {
   BootConfig,
   DocumentSnapshot,
@@ -23,6 +24,7 @@ const MAX_INLINE_SNAPSHOT_CHARS = 200_000;
 export interface CreateMcpServerOptions {
   store: DocumentStore;
   wsBridge?: WsBridgeServer;
+  uiDir?: string;
   resolveHtml: () => string;
 }
 
@@ -172,8 +174,14 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
       const injected = injectBootConfig(
         rawHtml,
         port > 0
-          ? { wsPort: port, wsToken: token, mediaToken, defaultSessionId }
-          : { defaultSessionId }
+          ? {
+              wsPort: port,
+              wsToken: token,
+              mediaToken,
+              defaultSessionId,
+              supportsSelectionOnlySync: true,
+            }
+          : { defaultSessionId, supportsSelectionOnlySync: true }
       );
       return {
         contents: [
@@ -471,7 +479,7 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
         sessionId: z.string().optional(),
         clientId: z.string().optional(),
         docId: z.string(),
-        content: z.string(),
+        content: z.string().optional(),
         expectedRevision: z.string().optional(),
         selection: SELECTION_SCHEMA,
         nativeContextActive: z.boolean().optional(),
@@ -494,12 +502,12 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
         pendingDirective: args.pendingDirective as PendingHookDirective | null | undefined,
       });
       return {
-        content: [{ type: 'text', text: res.snapshot.revision }],
+        content: [{ type: 'text', text: res.revision }],
         structuredContent: {
           accepted: res.accepted,
           conflict: res.conflict,
-          revision: res.snapshot.revision,
-          dirty: res.snapshot.dirty,
+          revision: res.revision,
+          dirty: res.dirty,
           snapshot: res.conflict ? res.snapshot : undefined,
         },
       };
@@ -876,6 +884,33 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
           mimeType: media.mimeType,
           base64: media.buffer.toString('base64'),
         },
+      };
+    }
+  );
+
+  server.registerTool(
+    'amark_app_read_vendor',
+    {
+      title: 'App Read Lazy Vendor Bundle Fallback',
+      description:
+        'Internal app-only fallback tool to stream gzipped local diagram engine chunks when loopback HTTP is unavailable.',
+      inputSchema: {
+        asset: z.enum(['mermaid']),
+        chunkIndex: z.number().int().min(0).max(64),
+      },
+      _meta: APP_ONLY_META,
+    },
+    async (args) => {
+      const chunk = await readMermaidVendorGzipChunkAsync(args.chunkIndex, options.uiDir);
+      if (!chunk.ok) {
+        return {
+          content: [{ type: 'text', text: chunk.error }],
+          structuredContent: { ok: false, error: chunk.error },
+        };
+      }
+      return {
+        content: [{ type: 'text', text: `vendor:mermaid:${chunk.chunkIndex + 1}/${chunk.totalChunks}` }],
+        structuredContent: chunk as unknown as Record<string, unknown>,
       };
     }
   );
