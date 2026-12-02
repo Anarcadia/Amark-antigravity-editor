@@ -264,6 +264,11 @@ export type StoreSubscriber = (
   originClientId?: string
 ) => void;
 
+export type SessionTakeoverSubscriber = (
+  sessionId: string,
+  snapshot: DocumentSnapshot
+) => void;
+
 export class DocumentStore {
   private readonly dataDir: string;
   private readonly draftsDir: string;
@@ -280,6 +285,7 @@ export class DocumentStore {
   private readonly fileWatchers = new Map<string, fs.FSWatcher>();
   private readonly dirCache = new Map<string, { expiresAt: number; entries: DirectoryEntry[] }>();
   private readonly listeners = new Set<StoreSubscriber>();
+  private readonly takeoverListeners = new Set<SessionTakeoverSubscriber>();
   private readonly aiUndoBuffers = new Map<
     string,
     { beforeContent: string; afterContent: string; stepCount: number }
@@ -288,6 +294,7 @@ export class DocumentStore {
   private persistMetaTimer: ReturnType<typeof setTimeout> | null = null;
   private hostRoots: string[] = [];
   private lastSessionId: string = DEFAULT_SESSION_ID;
+  private watchersClosed = false;
   private recentFiles: string[] = [];
   private settings: AmarkSettings = { ...DEFAULT_AMARK_SETTINGS };
   private pendingGlobalHandoff: GlobalChatHandoff | null = null;
@@ -349,6 +356,22 @@ export class DocumentStore {
   subscribe(fn: StoreSubscriber): () => void {
     this.listeners.add(fn);
     return () => this.listeners.delete(fn);
+  }
+
+  subscribeSessionTakeover(fn: SessionTakeoverSubscriber): () => void {
+    this.takeoverListeners.add(fn);
+    return () => this.takeoverListeners.delete(fn);
+  }
+
+  notifyExplicitSessionOpen(sessionId: string): void {
+    const trimmed = sessionId?.trim();
+    if (!trimmed || trimmed === DEFAULT_SESSION_ID) return;
+    if (this.takeoverListeners.size === 0) return;
+    const snapshot = this.getSnapshot(trimmed);
+    if (!snapshot.hasActiveDocument) return;
+    for (const fn of [...this.takeoverListeners]) {
+      fn(trimmed, snapshot);
+    }
   }
 
   getLastSessionId(): string {
@@ -588,6 +611,9 @@ export class DocumentStore {
               // ignore
             }
             this.applyPreloadPayloadToSession(sid, preload);
+            if (sid !== DEFAULT_SESSION_ID && preload.filePath) {
+              this.notifyExplicitSessionOpen(sid);
+            }
           } catch {
             // ignore
           }
@@ -673,6 +699,7 @@ export class DocumentStore {
   }
 
   closeWatchers(): void {
+    this.watchersClosed = true;
     this.flushAllDirtyToDisk();
     this.updater.stop();
     try {
@@ -2590,6 +2617,30 @@ export class DocumentStore {
     return false;
   }
 
+  private normalizeHostMatchText(rawText: string): string {
+    return rawText
+      .replace(/^\uFEFF/, '')
+      .replace(/\r\n/g, '\n')
+      .replace(/\n+$/, '');
+  }
+
+  private isGenericBoilerplateDocName(fileName: string): boolean {
+    const lower = fileName.normalize('NFC').toLowerCase();
+    return (
+      lower === 'readme.md' ||
+      lower === 'index.md' ||
+      lower === 'agents.md' ||
+      lower === 'claude.md' ||
+      lower === 'skill.md' ||
+      lower === 'changelog.md' ||
+      lower === 'license.md' ||
+      lower === 'todo.md' ||
+      lower === 'notes.md' ||
+      lower === 'untitled.md' ||
+      lower === '未命名.md'
+    );
+  }
+
   private findMatchingWorkspaceFile(
     workspaceRoot: string,
     fileName: string,
@@ -2601,13 +2652,17 @@ export class DocumentStore {
       deadlineMs?: number;
       allowDotDirs?: boolean;
       skipDirKeys?: ReadonlySet<string>;
+      contentHashNormalized?: string;
+      collectNameMatches?: string[];
     }
   ): string | null {
     const maxDepth = options?.maxDepth ?? 6;
-    const maxVisitedDirs = options?.maxVisitedDirs ?? 4000;
-    const deadlineMs = options?.deadlineMs ?? Date.now() + 2500;
+    const maxVisitedDirs = options?.maxVisitedDirs ?? 360;
+    const deadlineMs = options?.deadlineMs ?? Date.now() + 90;
     const allowDotDirs = options?.allowDotDirs ?? true;
     const skipDirKeys = options?.skipDirKeys;
+    const contentHashNormalized = options?.contentHashNormalized;
+    const collectNameMatches = options?.collectNameMatches;
 
     const nfcTarget = fileName.normalize('NFC');
     const isCaseInsensitive = process.platform === 'win32' || process.platform === 'darwin';
@@ -2619,6 +2674,12 @@ export class DocumentStore {
     const matchesDiskHash = (rawText: string): boolean => {
       if (sha256(rawText) === contentHash) return true;
       if (contentHashLf && sha256(rawText.replace(/\r\n/g, '\n')) === contentHashLf) return true;
+      if (
+        contentHashNormalized &&
+        sha256(this.normalizeHostMatchText(rawText)) === contentHashNormalized
+      ) {
+        return true;
+      }
       return false;
     };
 
@@ -2638,17 +2699,23 @@ export class DocumentStore {
 
     let visitedDirs = 0;
     const seenRealDirs = new Set<string>();
-    const queue: Array<{ dir: string; depth: number }> = [{ dir: workspaceRoot, depth: 0 }];
+    const queue: Array<{ dir: string; depth: number; isSymlink: boolean }> = [
+      { dir: workspaceRoot, depth: 0, isSymlink: false },
+    ];
     while (queue.length > 0 && visitedDirs < maxVisitedDirs) {
-      if (deadlineMs !== undefined && visitedDirs % 32 === 0 && Date.now() > deadlineMs) {
+      // Check deadline on EVERY directory so slow Windows/OneDrive cloud mounts never overshoot by seconds!
+      if (deadlineMs !== undefined && Date.now() > deadlineMs) {
         break;
       }
       const item = queue.shift()!;
       let realKey = pathComparisonKey(item.dir);
-      try {
-        realKey = pathComparisonKey(fs.realpathSync(item.dir));
-      } catch {
-        // ignore
+      // Only invoke kernel `realpathSync` on root or actual symlinks (10x faster on Windows NTFS / OneDrive)
+      if (item.depth === 0 || item.isSymlink) {
+        try {
+          realKey = pathComparisonKey(fs.realpathSync(item.dir));
+        } catch {
+          // ignore
+        }
       }
       if (seenRealDirs.has(realKey)) continue;
       if (item.depth > 0 && skipDirKeys?.has(realKey)) continue;
@@ -2662,9 +2729,13 @@ export class DocumentStore {
           const full = path.join(item.dir, ent.name);
           const kind = resolveDirentKind(full, ent);
           if (kind === 'file' && !ent.name.startsWith('.') && matchesFileName(ent.name)) {
+            const normFull = normalizeCanonicalPath(full);
+            if (collectNameMatches && !collectNameMatches.some((p) => isSameFsPath(p, normFull))) {
+              collectNameMatches.push(normFull);
+            }
             try {
               if (matchesDiskHash(fs.readFileSync(full, 'utf8'))) {
-                return normalizeCanonicalPath(full);
+                return normFull;
               }
             } catch {
               // ignore
@@ -2674,7 +2745,11 @@ export class DocumentStore {
             item.depth < maxDepth &&
             (allowDotDirs ? isAllowedTraversableDirName(ent.name) : !ent.name.startsWith('.'))
           ) {
-            queue.push({ dir: full, depth: item.depth + 1 });
+            queue.push({
+              dir: full,
+              depth: item.depth + 1,
+              isSymlink: ent.isSymbolicLink(),
+            });
           }
         }
       } catch {
@@ -2689,9 +2764,11 @@ export class DocumentStore {
     alreadySearchedKeys: Set<string>,
     fileName: string,
     contentHash: string,
-    contentHashLf: string
+    contentHashLf: string,
+    sharedDeadlineMs?: number,
+    contentHashNormalized?: string
   ): string | null {
-    const deadlineMs = Date.now() + 2000;
+    const deadlineMs = sharedDeadlineMs ?? Date.now() + 80;
     const homeDir = os.homedir();
 
     // 1. Shallow check of standard user drop folders (`~/Downloads`, `~/Desktop`)
@@ -2706,9 +2783,10 @@ export class DocumentStore {
       alreadySearchedKeys.add(key);
       const hit = this.findMatchingWorkspaceFile(qd, fileName, contentHash, contentHashLf, {
         maxDepth: 2,
-        maxVisitedDirs: 120,
+        maxVisitedDirs: 60,
         deadlineMs,
         allowDotDirs: false,
+        contentHashNormalized,
       });
       if (hit) return hit;
     }
@@ -2748,6 +2826,7 @@ export class DocumentStore {
           maxVisitedDirs: 1,
           deadlineMs,
           allowDotDirs: false,
+          contentHashNormalized,
         }
       );
       if (directHit) return directHit;
@@ -2769,28 +2848,30 @@ export class DocumentStore {
       }
     }
 
-    // Wave 1: fast shallow scan across ALL sibling workspaces (`depth <= 2`, `<= 80` dirs each)
+    // Wave 1: fast shallow scan across ALL sibling workspaces (`depth <= 2`, `<= 50` dirs each)
     for (const sib of siblingDirs) {
       if (Date.now() > deadlineMs) return null;
       const hit = this.findMatchingWorkspaceFile(sib, fileName, contentHash, contentHashLf, {
         maxDepth: 2,
-        maxVisitedDirs: 80,
+        maxVisitedDirs: 50,
         deadlineMs,
         allowDotDirs: false,
         skipDirKeys: alreadySearchedKeys,
+        contentHashNormalized,
       });
       if (hit) return hit;
     }
 
-    // Wave 2: deeper scan across sibling workspaces (`depth <= 6`, `<= 1200` dirs each) for nested article archives
+    // Wave 2: deeper scan across sibling workspaces within remaining shared time budget
     for (const sib of siblingDirs) {
       if (Date.now() > deadlineMs) return null;
       const hit = this.findMatchingWorkspaceFile(sib, fileName, contentHash, contentHashLf, {
-        maxDepth: 6,
-        maxVisitedDirs: 1200,
+        maxDepth: 5,
+        maxVisitedDirs: 250,
         deadlineMs,
         allowDotDirs: false,
         skipDirKeys: alreadySearchedKeys,
+        contentHashNormalized,
       });
       if (hit) return hit;
     }
@@ -2808,7 +2889,88 @@ export class DocumentStore {
     const session = this.ensureSession(params.sessionId);
     const contentHash = sha256(params.content);
     const contentHashLf = sha256(params.content.replace(/\r\n/g, '\n'));
+    const contentHashNormalized = sha256(this.normalizeHostMatchText(params.content));
+    const nfcTarget = params.name.normalize('NFC');
+    const isCaseInsensitive = process.platform === 'win32' || process.platform === 'darwin';
+    const targetKey = isCaseInsensitive ? nfcTarget.toLowerCase() : nfcTarget;
+    const isSpecificName = !this.isGenericBoilerplateDocName(nfcTarget);
+
+    const matchesDiskHash = (rawText: string): boolean => {
+      if (sha256(rawText) === contentHash) return true;
+      if (sha256(rawText.replace(/\r\n/g, '\n')) === contentHashLf) return true;
+      if (sha256(this.normalizeHostMatchText(rawText)) === contentHashNormalized) return true;
+      return false;
+    };
+
     const artifactDir = this.resolveSessionArtifactDir(session.sessionId);
+    const latestHookRoot = this.readHookWorkspaceForSession('_latest');
+
+    // Phase 0: O(1) instant lookup across open docs, recent/granted files, and root paths (< 1ms, zero dir scan!)
+    const quickSameNameCandidates: string[] = [];
+    const pushQuickSameName = (p: string) => {
+      const norm = normalizeCanonicalPath(p);
+      if (!quickSameNameCandidates.some((x) => isSameFsPath(x, norm))) {
+        quickSameNameCandidates.push(norm);
+      }
+    };
+
+    let matchedLocal: string | null = null;
+
+    for (const openDoc of this.docs.values()) {
+      if (openDoc.filePath.startsWith('antigravity-file://')) continue;
+      if (openDoc.hostResourceUri === params.resourceUri && fs.existsSync(openDoc.filePath)) {
+        matchedLocal = normalizeCanonicalPath(openDoc.filePath);
+        break;
+      }
+      const baseNfc = path.basename(openDoc.filePath).normalize('NFC');
+      const baseKey = isCaseInsensitive ? baseNfc.toLowerCase() : baseNfc;
+      if (baseKey === targetKey && fs.existsSync(openDoc.filePath)) {
+        pushQuickSameName(openDoc.filePath);
+        try {
+          if (
+            matchesDiskHash(openDoc.content) ||
+            matchesDiskHash(fs.readFileSync(openDoc.filePath, 'utf8'))
+          ) {
+            matchedLocal = normalizeCanonicalPath(openDoc.filePath);
+            break;
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    if (!matchedLocal) {
+      const directPaths = [
+        path.join(session.currentDir, nfcTarget),
+        path.join(session.workspaceRoot, nfcTarget),
+        ...(artifactDir ? [path.join(artifactDir, nfcTarget)] : []),
+        ...(latestHookRoot ? [path.join(latestHookRoot, nfcTarget)] : []),
+        ...(session.externalGrantedFiles ?? []),
+        ...this.recentFiles,
+      ];
+      for (const cand of directPaths) {
+        const baseNfc = path.basename(cand).normalize('NFC');
+        const baseKey = isCaseInsensitive ? baseNfc.toLowerCase() : baseNfc;
+        if (baseKey !== targetKey || !fs.existsSync(cand)) continue;
+        try {
+          if (!fs.statSync(cand).isFile()) continue;
+          pushQuickSameName(cand);
+          const diskRaw = fs.readFileSync(cand, 'utf8');
+          if (matchesDiskHash(diskRaw)) {
+            matchedLocal = normalizeCanonicalPath(cand);
+            break;
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    // Phase 1: Shared <= 95ms hard time-budget synchronous scan (prevents 2.5s~3.1s Windows/OneDrive freezes!)
+    const syncDeadlineMs = Date.now() + 95;
+    const workspaceNameMatches: string[] = [];
+    const knownRoots = this.conversationBridge.getKnownWorkspaceRoots();
     const globalSkillDirs = [
       path.join(os.homedir(), '.agents', 'skills'),
       path.join(os.homedir(), '.gemini', 'config', 'skills'),
@@ -2819,48 +2981,83 @@ export class DocumentStore {
       if (dir) searchedRootKeys.add(pathComparisonKey(dir));
     };
 
-    markSearched(session.workspaceRoot);
-    let matchedLocal =
-      this.findMatchingWorkspaceFile(session.workspaceRoot, params.name, contentHash, contentHashLf) ??
-      (artifactDir
-        ? (markSearched(artifactDir),
-          this.findMatchingWorkspaceFile(artifactDir, params.name, contentHash, contentHashLf))
-        : null);
-
     if (!matchedLocal) {
-      const nfcTarget = params.name.normalize('NFC');
-      const isCaseInsensitive = process.platform === 'win32' || process.platform === 'darwin';
-      const targetKey = isCaseInsensitive ? nfcTarget.toLowerCase() : nfcTarget;
-      for (const extFile of [...(session.externalGrantedFiles ?? []), ...this.recentFiles]) {
-        const baseNfc = path.basename(extFile).normalize('NFC');
-        const baseKey = isCaseInsensitive ? baseNfc.toLowerCase() : baseNfc;
-        if (baseKey === targetKey && fs.existsSync(extFile)) {
-          try {
-            const diskRaw = fs.readFileSync(extFile, 'utf8');
-            if (
-              sha256(diskRaw) === contentHash ||
-              sha256(diskRaw.replace(/\r\n/g, '\n')) === contentHashLf
-            ) {
-              matchedLocal = normalizeCanonicalPath(extFile);
-              break;
-            }
-          } catch {
-            // ignore
-          }
+      markSearched(session.workspaceRoot);
+      matchedLocal = this.findMatchingWorkspaceFile(
+        session.workspaceRoot,
+        params.name,
+        contentHash,
+        contentHashLf,
+        {
+          maxDepth: 6,
+          maxVisitedDirs: 360,
+          deadlineMs: syncDeadlineMs,
+          contentHashNormalized,
+          collectNameMatches: workspaceNameMatches,
         }
-      }
+      );
     }
 
-    const knownRoots = this.conversationBridge.getKnownWorkspaceRoots();
+    if (!matchedLocal && artifactDir && Date.now() <= syncDeadlineMs) {
+      markSearched(artifactDir);
+      matchedLocal = this.findMatchingWorkspaceFile(
+        artifactDir,
+        params.name,
+        contentHash,
+        contentHashLf,
+        {
+          maxDepth: 2,
+          maxVisitedDirs: 60,
+          deadlineMs: syncDeadlineMs,
+          contentHashNormalized,
+          collectNameMatches: workspaceNameMatches,
+        }
+      );
+    }
+
+    if (
+      !matchedLocal &&
+      latestHookRoot &&
+      !isSameFsPath(latestHookRoot, session.workspaceRoot) &&
+      Date.now() <= syncDeadlineMs
+    ) {
+      markSearched(latestHookRoot);
+      matchedLocal = this.findMatchingWorkspaceFile(
+        latestHookRoot,
+        params.name,
+        contentHash,
+        contentHashLf,
+        {
+          maxDepth: 5,
+          maxVisitedDirs: 240,
+          deadlineMs: syncDeadlineMs,
+          contentHashNormalized,
+          collectNameMatches: workspaceNameMatches,
+        }
+      );
+    }
+
     if (!matchedLocal) {
       for (const knownRoot of knownRoots) {
-        if (isSameFsPath(knownRoot, session.workspaceRoot)) continue;
+        if (Date.now() > syncDeadlineMs) break;
+        if (
+          isSameFsPath(knownRoot, session.workspaceRoot) ||
+          (latestHookRoot && isSameFsPath(knownRoot, latestHookRoot))
+        ) {
+          continue;
+        }
         markSearched(knownRoot);
         matchedLocal = this.findMatchingWorkspaceFile(
           knownRoot,
           params.name,
           contentHash,
-          contentHashLf
+          contentHashLf,
+          {
+            maxDepth: 5,
+            maxVisitedDirs: 180,
+            deadlineMs: syncDeadlineMs,
+            contentHashNormalized,
+          }
         );
         if (matchedLocal) break;
       }
@@ -2868,34 +3065,63 @@ export class DocumentStore {
 
     if (!matchedLocal) {
       for (const gd of globalSkillDirs) {
+        if (Date.now() > syncDeadlineMs) break;
         markSearched(gd);
-        matchedLocal = this.findMatchingWorkspaceFile(gd, params.name, contentHash, contentHashLf);
+        matchedLocal = this.findMatchingWorkspaceFile(
+          gd,
+          params.name,
+          contentHash,
+          contentHashLf,
+          {
+            maxDepth: 5,
+            maxVisitedDirs: 180,
+            deadlineMs: syncDeadlineMs,
+            contentHashNormalized,
+          }
+        );
         if (matchedLocal) break;
       }
     }
 
-    if (!matchedLocal) {
+    if (!matchedLocal && Date.now() <= syncDeadlineMs) {
       matchedLocal = this.findMatchingFileInSiblingAndStandardDirs(
-        [session.workspaceRoot, ...knownRoots],
+        [session.workspaceRoot, ...(latestHookRoot ? [latestHookRoot] : []), ...knownRoots],
         searchedRootKeys,
         params.name,
         contentHash,
-        contentHashLf
+        contentHashLf,
+        syncDeadlineMs,
+        contentHashNormalized
       );
     }
 
-    if (matchedLocal) {
-      const snap = this.openFile(matchedLocal, {
-        sessionId: session.sessionId,
-        allowOutsideWorkspace: true,
-      });
-      const localDoc = this.docs.get(snap.docId);
-      if (localDoc) {
-        localDoc.hostResourceUri = params.resourceUri;
-        localDoc.lastMountedHostHash = contentHash;
-        return this.toSnapshot(session, localDoc);
+    // Phase 2: Unique non-generic filename fallback when the local file was modified/flushed milliseconds ago
+    //          (e.g. live-updating report `#2` or recently opened OneDrive note `#13` with slight hash drift)
+    if (!matchedLocal && isSpecificName) {
+      if (workspaceNameMatches.length === 1) {
+        matchedLocal = workspaceNameMatches[0];
+      } else if (workspaceNameMatches.length === 0 && quickSameNameCandidates.length === 1) {
+        matchedLocal = quickSameNameCandidates[0];
       }
-      return snap;
+    }
+
+    if (matchedLocal) {
+      try {
+        assertEditableDocumentPath(matchedLocal);
+        const snap = this.openFile(matchedLocal, {
+          sessionId: session.sessionId,
+          allowOutsideWorkspace: true,
+        });
+        const localDoc = this.docs.get(snap.docId);
+        if (localDoc) {
+          localDoc.hostResourceUri = params.resourceUri;
+          localDoc.lastMountedHostHash = contentHash;
+          return this.toSnapshot(session, localDoc);
+        }
+        return snap;
+      } catch {
+        // Fall through to virtual buffer if path failed editable guard
+      }
     }
 
     const docId = 'host_' + sha256(params.resourceUri).slice(0, 16);
@@ -2917,7 +3143,7 @@ export class DocumentStore {
       }
       session.activeDocId = docId;
       this.writeSessionFocusFile(session, existing);
-      this.schedulePersistMeta();
+      this.schedulePersistDoc(existing);
       this.emitSessionChange(session.sessionId);
       return this.toSnapshot(session, existing);
     }
@@ -2949,9 +3175,128 @@ export class DocumentStore {
     session.activeDocId = docId;
     session.liveSelection = null;
     this.writeSessionFocusFile(session, doc);
-    this.schedulePersistMeta();
+    this.schedulePersistDoc(doc);
     this.emitSessionChange(session.sessionId);
+
+    // Phase 3: Non-blocking async background path upgrade for slow cloud drives (OneDrive / SMB)
+    //          when the 95ms sync budget expired before reaching the nested folder.
+    if (Date.now() > syncDeadlineMs) {
+      void this.upgradeVirtualHostDocInBackground({
+        virtualDocId: docId,
+        sessionId: session.sessionId,
+        resourceUri: params.resourceUri,
+        name: nfcTarget,
+        targetKey,
+        isCaseInsensitive,
+        contentHash,
+        contentHashLf,
+        contentHashNormalized,
+        roots: [
+          session.workspaceRoot,
+          ...(latestHookRoot && !isSameFsPath(latestHookRoot, session.workspaceRoot)
+            ? [latestHookRoot]
+            : []),
+          ...knownRoots,
+        ],
+      });
+    }
+
     return this.toSnapshot(session, doc);
+  }
+
+  private async upgradeVirtualHostDocInBackground(params: {
+    virtualDocId: string;
+    sessionId: string;
+    resourceUri: string;
+    name: string;
+    targetKey: string;
+    isCaseInsensitive: boolean;
+    contentHash: string;
+    contentHashLf: string;
+    contentHashNormalized: string;
+    roots: string[];
+  }): Promise<void> {
+    const asyncDeadline = Date.now() + 1800;
+    const seenDirs = new Set<string>();
+    let visited = 0;
+
+    for (const rootDir of params.roots) {
+      if (this.watchersClosed || Date.now() > asyncDeadline) return;
+      if (!rootDir || !fs.existsSync(rootDir)) continue;
+      const queue: Array<{ dir: string; depth: number }> = [{ dir: rootDir, depth: 0 }];
+
+      while (queue.length > 0 && visited < 2000) {
+        if (this.watchersClosed || Date.now() > asyncDeadline) return;
+        const vDoc = this.docs.get(params.virtualDocId);
+        if (!vDoc || vDoc.dirty) return;
+
+        const cur = queue.shift()!;
+        const key = pathComparisonKey(cur.dir);
+        if (seenDirs.has(key)) continue;
+        seenDirs.add(key);
+        visited += 1;
+
+        if (visited % 12 === 0) {
+          await new Promise<void>((r) => setTimeout(r, 0));
+          if (this.watchersClosed) return;
+        }
+
+        let entries: fs.Dirent[];
+        try {
+          entries = await fs.promises.readdir(cur.dir, { withFileTypes: true });
+        } catch {
+          continue;
+        }
+
+        for (const ent of entries) {
+          if (this.watchersClosed) return;
+          if (IGNORED_DIRS.has(ent.name)) continue;
+          const full = path.join(cur.dir, ent.name);
+          const kind = resolveDirentKind(full, ent);
+          if (kind === 'file' && !ent.name.startsWith('.')) {
+            const candName = ent.name.normalize('NFC');
+            const candKey = params.isCaseInsensitive ? candName.toLowerCase() : candName;
+            if (candKey !== params.targetKey) continue;
+            try {
+              const raw = await fs.promises.readFile(full, 'utf8');
+              if (this.watchersClosed) return;
+              const matched =
+                sha256(raw) === params.contentHash ||
+                sha256(raw.replace(/\r\n/g, '\n')) === params.contentHashLf ||
+                sha256(this.normalizeHostMatchText(raw)) === params.contentHashNormalized;
+              if (!matched) continue;
+
+              const currentVDoc = this.docs.get(params.virtualDocId);
+              const sess = this.sessions.get(params.sessionId);
+              if (!currentVDoc || currentVDoc.dirty || !sess || sess.activeDocId !== params.virtualDocId) {
+                return;
+              }
+              const normFull = normalizeCanonicalPath(full);
+              assertEditableDocumentPath(normFull);
+              const snap = this.openFile(normFull, {
+                sessionId: params.sessionId,
+                allowOutsideWorkspace: true,
+              });
+              const localDoc = this.docs.get(snap.docId);
+              if (localDoc) {
+                localDoc.hostResourceUri = params.resourceUri;
+                localDoc.lastMountedHostHash = params.contentHash;
+                this.emitSessionChange(params.sessionId);
+              }
+              return;
+            } catch {
+              // ignore
+            }
+          } else if (
+            kind === 'directory' &&
+            cur.depth < 6 &&
+            isAllowedTraversableDirName(ent.name)
+          ) {
+            queue.push({ dir: full, depth: cur.depth + 1 });
+          }
+        }
+      }
+    }
   }
 
   saveCopy(docId: string | undefined, targetPathInput: string, sessionId?: string): DocumentSnapshot {

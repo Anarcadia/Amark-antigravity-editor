@@ -400,9 +400,14 @@ const mdToHtmlProcessor = unified()
  * Convert Markdown body (without frontmatter) into Tiptap-compatible HTML.
  * Converts remark-gfm task list items into Tiptap `<ul data-type="taskList">` / `<li data-type="taskItem">`.
  */
+let lastMarkdownHtmlCache: { normalized: string; html: string } | null = null;
+
 export function markdownBodyToHtml(markdownBody: string): string {
   const normalized = markdownBody.replace(/\r\n/g, '\n');
   if (!normalized.trim()) return '<p></p>';
+  if (lastMarkdownHtmlCache && lastMarkdownHtmlCache.normalized === normalized) {
+    return lastMarkdownHtmlCache.html;
+  }
   const protectedMd = encodeMarkdownPassthroughTokens(normalized);
   let html = String(mdToHtmlProcessor.processSync(protectedMd));
 
@@ -419,6 +424,9 @@ export function markdownBodyToHtml(markdownBody: string): string {
       return `<li data-type="taskItem" data-checked="${checked}">${hadParagraph ? '<p>' : ''}`;
     }
   );
+  if (normalized.length <= 600_000) {
+    lastMarkdownHtmlCache = { normalized, html };
+  }
   return html;
 }
 

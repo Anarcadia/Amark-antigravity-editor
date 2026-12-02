@@ -16,6 +16,7 @@ export class WsBridgeServer {
   private readonly clientSessions = new Map<WebSocket, string>();
   private readonly clientIds = new Map<WebSocket, string>();
   private unsubscribe?: () => void;
+  private unsubscribeTakeover?: () => void;
   private port = 0;
 
   constructor(store: DocumentStore, options?: { uiDir?: string }) {
@@ -315,6 +316,34 @@ export class WsBridgeServer {
             } satisfies WsServerMessage)
           );
         }
+      }
+    });
+
+    // When an explicit conversation document open (`<cid>.preload.json` or `amark_open(filePath)`)
+    // targets `targetSid`, and Antigravity reused the single live side-pane WebView from an older
+    // conversation (`nonDefaultOpenClients.length === 1` and `0` clients currently on `targetSid`),
+    // rebind that reused side-pane socket so the new document appears on the 1st click without cross-window hijack!
+    this.unsubscribeTakeover = this.store.subscribeSessionTakeover((targetSid, snapshot) => {
+      let hasTargetClient = false;
+      const nonDefaultOpenClients: WebSocket[] = [];
+      for (const [ws, clientSid] of this.clientSessions.entries()) {
+        if (ws.readyState !== WebSocket.OPEN) continue;
+        if (clientSid === targetSid) {
+          hasTargetClient = true;
+          break;
+        }
+        if (clientSid !== 'default') {
+          nonDefaultOpenClients.push(ws);
+        }
+      }
+      if (!hasTargetClient && nonDefaultOpenClients.length === 1) {
+        const ws = nonDefaultOpenClients[0];
+        this.clientSessions.set(ws, targetSid);
+        this.send(ws, {
+          type: 'session_rebound',
+          sessionId: targetSid,
+          snapshot,
+        });
       }
     });
 
@@ -656,6 +685,7 @@ export class WsBridgeServer {
 
   async stop(): Promise<void> {
     this.unsubscribe?.();
+    this.unsubscribeTakeover?.();
     this.store.closeWatchers();
     for (const ws of this.clientSessions.keys()) {
       try {

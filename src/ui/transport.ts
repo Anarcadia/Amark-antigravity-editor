@@ -254,6 +254,12 @@ export class AdaptiveEditorTransport {
             this.deliverSnapshot(msg.snapshot, { isSelfEcho });
             return;
           }
+          if (msg.type === 'session_rebound') {
+            this.explicitSessionBound = true;
+            this.sessionId = msg.sessionId;
+            this.deliverSnapshot(msg.snapshot, { isSelfEcho: false });
+            return;
+          }
           if (msg.type === 'sync_ack') {
             if (msg.requestId) {
               const resolveAck = this.pendingWsAckResolvers.get(msg.requestId);

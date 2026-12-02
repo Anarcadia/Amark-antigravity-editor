@@ -458,6 +458,7 @@ export type WsServerMessage =
   | { type: 'auth_ok'; sessionId: string }
   | { type: 'auth_error'; message: string }
   | { type: 'state'; snapshot: DocumentSnapshot; originClientId?: string }
+  | { type: 'session_rebound'; sessionId: string; snapshot: DocumentSnapshot }
   | {
       type: 'sync_ack';
       requestId?: string;

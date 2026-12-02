@@ -66,6 +66,9 @@ export function createBootstrapBridge(): BootstrapBridge {
   let nextHostSeq = 0;
   let nextSnapSeq = 0;
   let lastConsumedHostSeq = 0;
+  let lastConsumedHostUri: string | null = null;
+  let lastConsumedHostWithoutSid = false;
+  let lastConsumedAtMs = 0;
   const listeners = new Set<BootstrapBridgeListener>();
 
   const emit = () => {
@@ -97,7 +100,9 @@ export function createBootstrapBridge(): BootstrapBridge {
       pendingHostFile: {
         seq: nextHostSeq,
         file: hf,
-        sessionId: state.latestSessionId,
+        // Never inherit a previous conversation's stale `state.latestSessionId` on `toolinput`;
+        // wait for this invocation's `toolresult` to provide the authoritative `sessionId`.
+        sessionId: null,
       },
     };
     emit();
@@ -124,6 +129,13 @@ export function createBootstrapBridge(): BootstrapBridge {
           file: hf,
           sessionId: sid ?? nextPending.sessionId,
         };
+      } else if (
+        lastConsumedHostUri === hf.resourceUri &&
+        Date.now() - lastConsumedAtMs < 3500 &&
+        (!sid || !lastConsumedHostWithoutSid)
+      ) {
+        // Already consumed by fallback timer with same/default session; do not trigger a racing duplicate mount
+        nextPending = null;
       } else {
         nextHostSeq += 1;
         nextPending = {
@@ -174,6 +186,9 @@ export function createBootstrapBridge(): BootstrapBridge {
         lastConsumedHostSeq = seq;
       }
       if (state.pendingHostFile && state.pendingHostFile.seq <= seq) {
+        lastConsumedHostUri = state.pendingHostFile.file.resourceUri;
+        lastConsumedHostWithoutSid = !state.pendingHostFile.sessionId;
+        lastConsumedAtMs = Date.now();
         state = {
           ...state,
           pendingHostFile: null,

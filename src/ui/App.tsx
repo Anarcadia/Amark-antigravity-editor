@@ -200,9 +200,28 @@ export const AppRoot: React.FC<AppRootProps> = ({
   const lastSyncedPinKeyRef = useRef<string>('');
   const pendingHostWriteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingHostWritePayloadRef = useRef<{ uri: string; text: string } | null>(null);
-  const isMountingHostFileRef = useRef<boolean>(false);
+  const mountingHostCountRef = useRef<number>(0);
+  const lastHostMountCompletedAtRef = useRef<number>(0);
+  const cachedDocMetaComputationRef = useRef<{
+    content: string;
+    stats: DocumentStats;
+    toc: TocHeadingItem[];
+  } | null>(null);
   const lastHandledHostLaunchKeyRef = useRef<string>('');
   const lastHandledToolSnapSeqRef = useRef<number>(0);
+
+  const computeStatsAndTocMemoized = useCallback((content: string) => {
+    const cached = cachedDocMetaComputationRef.current;
+    if (cached && cached.content === content) {
+      return { stats: cached.stats, toc: cached.toc };
+    }
+    const stats = computeDocumentStats(content);
+    const toc = extractMarkdownToc(content);
+    if (content.length <= 600_000) {
+      cachedDocMetaComputationRef.current = { content, stats, toc };
+    }
+    return { stats, toc };
+  }, []);
 
   const flushHostResourceWrite = useCallback(async () => {
     if (pendingHostWriteTimerRef.current) {
@@ -248,22 +267,45 @@ export const AppRoot: React.FC<AppRootProps> = ({
 
   const openHostFileDescriptor = useCallback(
     async (hf: HostFileDescriptor, targetSessionId?: string | null) => {
-      isMountingHostFileRef.current = true;
+      mountingHostCountRef.current += 1;
       await flushHostResourceWrite();
       setLastHostFile(hf);
       setSettingsOpen(false);
+
+      const readOnceWithTimeout = async (): Promise<string> => {
+        const res = await Promise.race([
+          mcpApp.readServerResource({ uri: hf.resourceUri }),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error('Host resource read timed out')), 4500)
+          ),
+        ]);
+        const item = res.contents?.[0] as { text?: string; blob?: string } | undefined;
+        if (typeof item?.text === 'string') return item.text;
+        if (typeof item?.blob === 'string') return decodeBase64Utf8(item.blob);
+        return '';
+      };
+
+      const readWithFreshFileRetry = async (): Promise<string> => {
+        try {
+          const first = await readOnceWithTimeout();
+          if (first.length > 0) return first;
+        } catch {
+          // Retry once below (handles Windows/OneDrive transient lock right after AI writes a new file)
+        }
+        await new Promise((r) => setTimeout(r, 160));
+        return readOnceWithTimeout();
+      };
+
       try {
-        await transportRef.current?.waitUntilStarted();
         if (targetSessionId) {
           transportRef.current?.bindSession(targetSessionId, { suppressFetch: true });
         }
-        const res = await mcpApp.readServerResource({ uri: hf.resourceUri });
-        const item = res.contents?.[0] as { text?: string; blob?: string } | undefined;
-        let decoded = '';
-        if (typeof item?.text === 'string') {
-          decoded = item.text;
-        } else if (typeof item?.blob === 'string') {
-          decoded = decodeBase64Utf8(item.blob);
+        const [decoded] = await Promise.all([
+          readWithFreshFileRetry(),
+          transportRef.current?.waitUntilStarted() ?? Promise.resolve(),
+        ]);
+        if (targetSessionId) {
+          transportRef.current?.bindSession(targetSessionId, { suppressFetch: true });
         }
         await transportRef.current?.mountHostFile(
           hf.resourceUri,
@@ -271,6 +313,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
           decoded,
           targetSessionId ?? undefined
         );
+        lastHostMountCompletedAtRef.current = Date.now();
         setErrorBanner(null);
       } catch (err) {
         const msg = getMessages(snapshotRef.current?.settings?.locale);
@@ -280,7 +323,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
           })
         );
       } finally {
-        isMountingHostFileRef.current = false;
+        mountingHostCountRef.current = Math.max(0, mountingHostCountRef.current - 1);
       }
     },
     [flushHostResourceWrite, mcpApp]
@@ -295,11 +338,17 @@ export const AppRoot: React.FC<AppRootProps> = ({
 
       const prevSnap = snapshotRef.current;
       const hasUnmountedHostFile =
-        isMountingHostFileRef.current || Boolean(bootstrapBridge?.getState().pendingHostFile);
+        mountingHostCountRef.current > 0 || Boolean(bootstrapBridge?.getState().pendingHostFile);
+      const withinRecentHostMountWindow =
+        Date.now() - lastHostMountCompletedAtRef.current < 1200;
 
-      // Guard: never let a late empty workspace snapshot (`hasActiveDocument: false`) overwrite
-      // an already-mounted active document while a host file launch is still pending/in-flight!
-      if (!next.hasActiveDocument && hasUnmountedHostFile && prevSnap?.hasActiveDocument) {
+      // Guard: never let a late empty workspace snapshot (`hasActiveDocument: false`) from WS auth
+      // or `bind_session` overwrite an active document while a host file launch is in-flight or just settled!
+      if (
+        !next.hasActiveDocument &&
+        (hasUnmountedHostFile || withinRecentHostMountWindow) &&
+        prevSnap?.hasActiveDocument
+      ) {
         return;
       }
 
@@ -469,8 +518,8 @@ export const AppRoot: React.FC<AppRootProps> = ({
         const pending = bState.pendingHostFile;
         const effectiveSid = pending.sessionId ?? bState.latestSessionId;
 
-        // If `toolinput` arrived first without `sessionId`, wait briefly (50ms) for `toolresult`
-        // to supply the authoritative conversation `sessionId` before mounting!
+        // If `toolinput` arrived first without `sessionId`, wait up to 600ms for `toolresult`
+        // to supply the authoritative conversation `sessionId` (avoids premature fallback to `default` on slow OneDrive)!
         if (!effectiveSid) {
           clearDeferredTimer();
           deferredHostMountTimer = setTimeout(() => {
@@ -483,7 +532,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
             lastHandledHostLaunchKeyRef.current = key;
             bootstrapBridge?.consumePendingHostFile(pending.seq);
             void openHostFileDescriptor(pending.file, fallbackSid);
-          }, 50);
+          }, 600);
           return;
         }
 
@@ -667,10 +716,11 @@ export const AppRoot: React.FC<AppRootProps> = ({
     const curDocId = snapshot.docId;
     if (lastStatsDocIdRef.current !== curDocId) {
       lastStatsDocIdRef.current = curDocId;
+      const computed = computeStatsAndTocMemoized(localContent);
       setDerivedDocMeta({
         docId: curDocId,
-        stats: computeDocumentStats(localContent),
-        toc: extractMarkdownToc(localContent),
+        stats: computed.stats,
+        toc: computed.toc,
       });
       setWysiwygActiveHeadingIdx(-1);
       setSourceViewportLine(1);
@@ -682,14 +732,15 @@ export const AppRoot: React.FC<AppRootProps> = ({
     }
 
     const timer = window.setTimeout(() => {
+      const computed = computeStatsAndTocMemoized(localContent);
       setDerivedDocMeta({
         docId: curDocId,
-        stats: computeDocumentStats(localContent),
-        toc: extractMarkdownToc(localContent),
+        stats: computed.stats,
+        toc: computed.toc,
       });
     }, 180);
     return () => window.clearTimeout(timer);
-  }, [snapshot?.hasActiveDocument, snapshot?.docId, localContent]);
+  }, [snapshot?.hasActiveDocument, snapshot?.docId, localContent, computeStatsAndTocMemoized]);
 
   useEffect(() => {
     if (!snapshot?.hasActiveDocument || !snapshot.filePath) return;
@@ -1421,6 +1472,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
   );
 
   const handleBackToWorkspace = useCallback(() => {
+    lastHostMountCompletedAtRef.current = 0;
     void flushHostResourceWrite();
     setSelection(null);
     setCjkRollback(null);
@@ -1490,12 +1542,9 @@ export const AppRoot: React.FC<AppRootProps> = ({
     if (derivedDocMeta.docId === activeDocId) {
       return { stats: derivedDocMeta.stats, toc: derivedDocMeta.toc };
     }
-    // Zero-frame-flash fallback on the initial render of a newly opened document
-    return {
-      stats: computeDocumentStats(localContent),
-      toc: extractMarkdownToc(localContent),
-    };
-  }, [snapshot?.hasActiveDocument, snapshot?.docId, derivedDocMeta, localContent]);
+    // Zero-frame-flash fallback on the initial render of a newly opened document (memo-shared with useEffect)
+    return computeStatsAndTocMemoized(localContent);
+  }, [snapshot?.hasActiveDocument, snapshot?.docId, derivedDocMeta, localContent, computeStatsAndTocMemoized]);
 
   const liveStats = useMemo<DocumentStats>(() => {
     if (!selection || selection.isEmpty || !selection.text.trim()) {

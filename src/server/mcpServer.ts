@@ -251,6 +251,9 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
               allowOutsideWorkspace: true,
             })
           : store.getSnapshot(sessionId);
+        if (args.filePath && sessionId !== 'default') {
+          store.notifyExplicitSessionOpen(sessionId);
+        }
 
         const summary = snapshot.hasActiveDocument
           ? [
