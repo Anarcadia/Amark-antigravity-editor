@@ -1,11 +1,15 @@
 export type EditorMode = 'wysiwyg' | 'source';
 
+export type VisualSelectionSource = 'mermaid' | 'canvas' | 'diagram';
+
 export interface SelectionInfo {
   text: string;
   isEmpty: boolean;
   fromLine: number;
   toLine: number;
   mode: EditorMode;
+  /** Set when selection comes from a rendered read-only diagram/whiteboard rather than editable prose */
+  visualSource?: VisualSelectionSource;
 }
 
 export interface PinnedQuote {
@@ -18,6 +22,7 @@ export interface PinnedQuote {
   toLine: number;
   revision: string;
   createdAt: string;
+  visualSource?: VisualSelectionSource;
 }
 
 export type ThemeMode = 'system' | 'light' | 'dark';

@@ -14,6 +14,7 @@ import {
   type MarkdownCodeBlockRuntimeContext,
 } from '../extensions/markdownCodeBlock.js';
 import type { MermaidVendorContext } from '../utils/mermaidRuntime.js';
+import { extractVisualDomSelection } from '../utils/diagramSelectionAndSvg.js';
 import { useI18n } from '../i18n.js';
 import {
   DiagramLightboxModal,
@@ -361,6 +362,13 @@ export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
 
       const { from, to, empty } = ed.state.selection;
       if (empty || from === to) {
+        const activeVisual = extractVisualDomSelection({
+          scopeEl: wrapRef.current,
+          fullMarkdown: fullMarkdownRef.current,
+        });
+        if (activeVisual) {
+          return;
+        }
         clearKeyboardBubbleTimer();
         pendingSelRef.current = null;
         setBubblePos(null);
@@ -447,6 +455,31 @@ export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
         if (editor.isDestroyed) return;
         const built = buildWysiwygSelectionInfo(editor.state);
         if (!built) {
+          const visual = extractVisualDomSelection({
+            scopeEl: wrapRef.current,
+            fullMarkdown: fullMarkdownRef.current,
+          });
+          if (visual) {
+            const stageRect = getStageRect();
+            const outOfView = stageRect
+              ? visual.anchorBottom < stageRect.top + 8 || visual.anchorTop > stageRect.bottom - 8
+              : visual.anchorBottom < 0 || visual.anchorTop > window.innerHeight;
+            pendingSelRef.current = { from: -1, sel: visual.selInfo };
+            lastEmittedEmptyRef.current = false;
+            onSelectionChangeRef.current(visual.selInfo);
+            setJustPinned(false);
+            selKeySeqRef.current += 1;
+            setBubblePos({
+              anchorTop: visual.anchorTop,
+              anchorBottom: visual.anchorBottom,
+              anchorLeft: visual.anchorLeft,
+              selKey: selKeySeqRef.current,
+              preferCollapsed: false,
+              outOfView,
+              sel: visual.selInfo,
+            });
+            return;
+          }
           pendingSelRef.current = null;
           setBubblePos(null);
           emitEmptyWysiwygSelectionIfNeeded();
@@ -572,6 +605,30 @@ export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
       if (editor.isDestroyed || isPointerSelectingRef.current) return;
       const latest = pendingSelRef.current;
       if (!latest || latest.sel.isEmpty) return;
+      if (latest.sel.visualSource) {
+        const visual = extractVisualDomSelection({
+          scopeEl: wrapRef.current,
+          fullMarkdown: fullMarkdownRef.current,
+        });
+        if (!visual) return;
+        const stageRect = getStageRect();
+        const outOfView = stageRect
+          ? visual.anchorBottom < stageRect.top + 8 || visual.anchorTop > stageRect.bottom - 8
+          : visual.anchorBottom < 0 || visual.anchorTop > window.innerHeight;
+        setBubblePos((prev) =>
+          prev
+            ? {
+                ...prev,
+                anchorTop: visual.anchorTop,
+                anchorBottom: visual.anchorBottom,
+                anchorLeft: visual.anchorLeft,
+                preferCollapsed: true,
+                outOfView,
+              }
+            : null
+        );
+        return;
+      }
       const { from, to, empty } = editor.state.selection;
       if (empty || from === to) return;
       try {
@@ -696,6 +753,23 @@ export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
     onActiveHeadingRef.current?.(jumpRequest.item.headingIndex);
   }, [editor, jumpRequest]);
 
+  // Clear visual diagram selection immediately if user clicks outside `pmDom` (e.g. stage padding/toolbar)
+  const hasActiveVisualSelection = Boolean(bubblePos?.sel.visualSource);
+  useEffect(() => {
+    if (!hasActiveVisualSelection || typeof document === 'undefined') return;
+    const onDocSelectionChange = () => {
+      if (isPointerSelectingRef.current || lightboxPayload) return;
+      const domSel = window.getSelection?.();
+      if (!domSel || domSel.isCollapsed || !domSel.toString().trim()) {
+        pendingSelRef.current = null;
+        setBubblePos(null);
+        emitEmptyWysiwygSelectionIfNeeded();
+      }
+    };
+    document.addEventListener('selectionchange', onDocSelectionChange);
+    return () => document.removeEventListener('selectionchange', onDocSelectionChange);
+  }, [hasActiveVisualSelection, Boolean(lightboxPayload)]);
+
   useEffect(() => {
     setLightboxPayload(null);
   }, [docId]);
@@ -711,7 +785,7 @@ export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
   return (
     <div ref={wrapRef} className="vmark-wysiwyg-wrap tiptap-editor">
       <EditorContent editor={editor} />
-      {bubblePos && (
+      {bubblePos && !lightboxPayload && (
         <SelectionBubbleBar
           position={bubblePos}
           justPinned={justPinned}
@@ -727,6 +801,11 @@ export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
       )}
       <DiagramLightboxModal
         payload={lightboxPayload}
+        fullMarkdown={fullMarkdown}
+        canPinSelection={canPinSelection}
+        onSelectionChange={onSelectionChange}
+        onPinSelection={onPinSelection}
+        onRequestNewChatAsk={onRequestNewChatAsk}
         onClose={() => setLightboxPayload(null)}
       />
     </div>

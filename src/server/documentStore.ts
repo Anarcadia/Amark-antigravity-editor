@@ -2727,6 +2727,7 @@ export class DocumentStore {
       toLine: sel.toLine,
       revision: `rev-${doc.revisionNum}`,
       createdAt: new Date().toISOString(),
+      ...(sel.visualSource ? { visualSource: sel.visualSource } : {}),
     };
     session.pinnedQuotes = [...session.pinnedQuotes, quote];
     this.writeSessionFocusFile(session, doc);

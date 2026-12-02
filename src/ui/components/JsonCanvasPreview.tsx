@@ -15,6 +15,7 @@ import {
   type NormalizedJsonCanvas,
 } from '../../shared/jsonCanvas.js';
 import { formatMsg, getMessages } from '../../shared/i18n/index.js';
+import { isInteractiveDiagramTextTarget } from '../utils/diagramSelectionAndSvg.js';
 import {
   base64ToBlobUrl,
   buildLoopbackCanvasUrl,
@@ -499,6 +500,8 @@ export function mountJsonCanvasCard(
 
   const card = document.createElement('div');
   card.className = 'vmark-canvas-card';
+  card.dataset.canvasTarget = options.target;
+  card.dataset.canvasEmbed = `![[${options.target}]]`;
   if (options.widthPx) {
     card.style.maxWidth = `${Math.max(240, options.widthPx)}px`;
   }
@@ -558,6 +561,8 @@ export function mountJsonCanvasCard(
 
   const stage = document.createElement('div');
   stage.className = 'vmark-canvas-stage';
+  stage.contentEditable = 'false';
+  stage.tabIndex = -1;
 
   card.appendChild(toolbar);
   card.appendChild(stage);
@@ -592,6 +597,8 @@ export function mountJsonCanvasCard(
     ctx.onOpenDiagramLightbox({
       title: `${displayLabel} — ${msgs.diagram.canvasLightboxTitle}`,
       rawSource: loadedData.rawJson,
+      sourceEmbed: `![[${options.target}]]`,
+      visualSource: 'canvas',
       canvasData: {
         canvas: loadedData.canvas,
         displayPath: loadedData.displayPath,
@@ -693,6 +700,10 @@ export function mountJsonCanvasCard(
     viewport.className = 'vmark-canvas-viewport';
     viewport.title = msgs.diagram.canvasLightboxTitle;
     viewport.addEventListener('dblclick', (e) => {
+      if (isInteractiveDiagramTextTarget(e.target)) return;
+      if (typeof window !== 'undefined' && window.getSelection?.()?.toString().trim()) {
+        return;
+      }
       e.preventDefault();
       e.stopPropagation();
       openLightbox();

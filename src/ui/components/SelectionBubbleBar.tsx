@@ -41,14 +41,15 @@ interface SelectionBubbleBarProps {
   position: SelectionBubblePosition;
   justPinned: boolean;
   canPin?: boolean;
+  inLightbox?: boolean;
   onPin: () => void;
-  onAiAction: (
+  onAiAction?: (
     actionKind: QuickAiActionKind,
     promptPrefix: string,
     selection: SelectionInfo,
     forceNewConversation?: boolean
   ) => void;
-  onRequestRefinedSelection: (
+  onRequestRefinedSelection?: (
     targetLang: TranslateTargetLang,
     styleId: RefinedStyleId,
     selection: SelectionInfo,
@@ -66,6 +67,7 @@ export const SelectionBubbleBar: React.FC<SelectionBubbleBarProps> = ({
   position,
   justPinned,
   canPin = true,
+  inLightbox = false,
   onPin,
   onAiAction,
   onRequestRefinedSelection,
@@ -73,6 +75,7 @@ export const SelectionBubbleBar: React.FC<SelectionBubbleBarProps> = ({
 }) => {
   const { anchorTop, anchorBottom, anchorLeft, selKey, preferCollapsed, outOfView, sel: selection } =
     position;
+  const isReadOnlyVisual = Boolean(selection.visualSource);
   const { locale, m, fmt, effectiveDeAiPrompt, effectiveExpandPrompt, effectiveReformatPreset } =
     useI18n();
   const [refinedMenuOpen, setRefinedMenuOpen] = useState(false);
@@ -192,7 +195,7 @@ export const SelectionBubbleBar: React.FC<SelectionBubbleBarProps> = ({
   const stageEl =
     typeof document !== 'undefined' ? document.querySelector('.vmark-stage-frame') : null;
   const stageTop = stageEl ? stageEl.getBoundingClientRect().top : 0;
-  const minTopClearance = stageTop > 0 ? stageTop + 80 : 96;
+  const minTopClearance = inLightbox ? 62 : stageTop > 0 ? stageTop + 80 : 96;
   const placeBelow = anchorTop < minTopClearance;
 
   // Narrow vertical drawer tucked right at the upper-left corner of the selection start
@@ -204,11 +207,12 @@ export const SelectionBubbleBar: React.FC<SelectionBubbleBarProps> = ({
     ? Math.min(vh - 44, anchorBottom + 6)
     : Math.max(8, anchorTop - 6);
   const anchorTransform = placeBelow ? undefined : 'translateY(-100%)';
+  const anchorClassName = `vmark-floating-drawer-anchor${inLightbox ? ' is-in-lightbox' : ''}`;
 
   if (collapsed && !refinedMenuOpen) {
     return (
       <div
-        className="vmark-floating-drawer-anchor"
+        className={anchorClassName}
         style={{
           top: anchorPosTop,
           left: drawerLeft,
@@ -234,7 +238,7 @@ export const SelectionBubbleBar: React.FC<SelectionBubbleBarProps> = ({
   }
 
   const uiTarget = getUiLanguageDisplayName(locale);
-  const bubbleWidth = refinedMenuOpen ? 268 : 432;
+  const bubbleWidth = refinedMenuOpen ? 268 : isReadOnlyVisual ? 248 : 432;
   const safeExpandedLeft = Math.max(4, Math.min(drawerLeft, Math.max(4, vw - bubbleWidth - 8)));
 
   const anchorStyle: React.CSSProperties = refinedMenuOpen
@@ -248,10 +252,15 @@ export const SelectionBubbleBar: React.FC<SelectionBubbleBarProps> = ({
         transform: anchorTransform,
       };
 
+  const visualBadgeLabel =
+    selection.visualSource === 'canvas' ? m.diagram.canvasBadge : m.diagram.mermaidBadge;
+
   return (
-    <div className="vmark-floating-drawer-anchor" style={anchorStyle}>
+    <div className={anchorClassName} style={anchorStyle}>
       <div
-        className={`vmark-floating-ai ${refinedMenuOpen ? 'is-cascader-open' : ''}`}
+        className={`vmark-floating-ai ${refinedMenuOpen ? 'is-cascader-open' : ''}${
+          isReadOnlyVisual ? ' is-visual-readonly' : ''
+        }`}
         style={{ maxWidth: 'calc(100vw - 12px)', flexWrap: 'wrap' }}
         onMouseEnter={handleBarMouseEnter}
         onMouseLeave={handleBarMouseLeave}
@@ -268,16 +277,19 @@ export const SelectionBubbleBar: React.FC<SelectionBubbleBarProps> = ({
             <ChevronLeft size={11} strokeWidth={2.2} />
           </button>
         )}
-        {refinedMenuOpen ? (
+        {refinedMenuOpen && !isReadOnlyVisual ? (
           <RefinedTranslateCascader
             onBack={() => setRefinedMenuOpen(false)}
             onSelectPreset={(targetLang, styleId) => {
               setRefinedMenuOpen(false);
-              onRequestRefinedSelection(targetLang, styleId, selection, false);
+              onRequestRefinedSelection?.(targetLang, styleId, selection, false);
             }}
           />
         ) : (
           <>
+            {isReadOnlyVisual && (
+              <span className="vmark-floating-visual-badge">{visualBadgeLabel}</span>
+            )}
             {canPin && (
               <button
                 type="button"
@@ -290,70 +302,76 @@ export const SelectionBubbleBar: React.FC<SelectionBubbleBarProps> = ({
                 <span>{justPinned ? m.floatingAi.pinnedDone : m.floatingAi.pinButton}</span>
               </button>
             )}
-            <button
-              type="button"
-              className="vmark-btn"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={(e) =>
-                onAiAction('de_ai', effectiveDeAiPrompt, selection, e.altKey)
-              }
-              title={m.floatingAi.deAiTitle}
-            >
-              <Wand2 size={12} />
-              <span>{m.floatingAi.deAiBtn}</span>
-            </button>
-            <button
-              type="button"
-              className="vmark-btn"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={(e) =>
-                onAiAction('expand', effectiveExpandPrompt, selection, e.altKey)
-              }
-              title={m.floatingAi.expandTitle}
-            >
-              <Sparkles size={12} />
-              <span>{m.floatingAi.expandBtn}</span>
-            </button>
-            <button
-              type="button"
-              className="vmark-btn"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={(e) =>
-                onAiAction(
-                  'reformat',
-                  effectiveReformatPreset.prompt,
-                  selection,
-                  e.altKey
-                )
-              }
-              title={fmt(m.floatingAi.reformatTitle, { preset: effectiveReformatPreset.name })}
-            >
-              <LayoutList size={12} />
-              <span>{m.floatingAi.reformatBtn}</span>
-            </button>
-            <button
-              type="button"
-              className="vmark-btn"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={(e) =>
-                onAiAction('quick_translate', '', selection, e.altKey)
-              }
-              title={fmt(m.floatingAi.quickTranslateTitle, { lang: uiTarget.nativeName })}
-            >
-              <Languages size={12} />
-              <span>{m.floatingAi.quickTranslateBtn}</span>
-            </button>
-            <button
-              type="button"
-              className="vmark-btn"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => setRefinedMenuOpen(true)}
-              title={m.floatingAi.refinedTranslateTitle}
-            >
-              <BookOpenCheck size={12} />
-              <span>{m.floatingAi.refinedTranslateBtn}</span>
-              <ChevronDown size={11} style={{ opacity: 0.72, marginLeft: -2 }} />
-            </button>
+            {!isReadOnlyVisual && onAiAction && (
+              <>
+                <button
+                  type="button"
+                  className="vmark-btn"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={(e) =>
+                    onAiAction('de_ai', effectiveDeAiPrompt, selection, e.altKey)
+                  }
+                  title={m.floatingAi.deAiTitle}
+                >
+                  <Wand2 size={12} />
+                  <span>{m.floatingAi.deAiBtn}</span>
+                </button>
+                <button
+                  type="button"
+                  className="vmark-btn"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={(e) =>
+                    onAiAction('expand', effectiveExpandPrompt, selection, e.altKey)
+                  }
+                  title={m.floatingAi.expandTitle}
+                >
+                  <Sparkles size={12} />
+                  <span>{m.floatingAi.expandBtn}</span>
+                </button>
+                <button
+                  type="button"
+                  className="vmark-btn"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={(e) =>
+                    onAiAction(
+                      'reformat',
+                      effectiveReformatPreset.prompt,
+                      selection,
+                      e.altKey
+                    )
+                  }
+                  title={fmt(m.floatingAi.reformatTitle, { preset: effectiveReformatPreset.name })}
+                >
+                  <LayoutList size={12} />
+                  <span>{m.floatingAi.reformatBtn}</span>
+                </button>
+                <button
+                  type="button"
+                  className="vmark-btn"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={(e) =>
+                    onAiAction('quick_translate', '', selection, e.altKey)
+                  }
+                  title={fmt(m.floatingAi.quickTranslateTitle, { lang: uiTarget.nativeName })}
+                >
+                  <Languages size={12} />
+                  <span>{m.floatingAi.quickTranslateBtn}</span>
+                </button>
+              </>
+            )}
+            {!isReadOnlyVisual && onRequestRefinedSelection && (
+              <button
+                type="button"
+                className="vmark-btn"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => setRefinedMenuOpen(true)}
+                title={m.floatingAi.refinedTranslateTitle}
+              >
+                <BookOpenCheck size={12} />
+                <span>{m.floatingAi.refinedTranslateBtn}</span>
+                <ChevronDown size={11} style={{ opacity: 0.72, marginLeft: -2 }} />
+              </button>
+            )}
             <button
               type="button"
               className="vmark-btn vmark-btn-new-chat-ask"

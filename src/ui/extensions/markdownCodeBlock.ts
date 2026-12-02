@@ -1,8 +1,9 @@
 import type { AnyExtension, Node as TiptapNode } from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
 import { NodeSelection, Plugin, TextSelection } from '@tiptap/pm/state';
-import type { LocaleId } from '../../shared/protocol.js';
+import type { LocaleId, VisualSelectionSource } from '../../shared/protocol.js';
 import { getMessages } from '../../shared/i18n/index.js';
+import { isInteractiveDiagramTextTarget } from '../utils/diagramSelectionAndSvg.js';
 import {
   getActiveDocumentTheme,
   renderMermaidDiagram,
@@ -15,6 +16,7 @@ export interface MarkdownCodeBlockRuntimeContext extends MermaidVendorContext {
     title?: string;
     svgHtml: string;
     rawSource?: string;
+    visualSource?: VisualSelectionSource;
   }) => void;
 }
 
@@ -389,6 +391,7 @@ export const MarkdownCodeBlock = BaseCodeBlock.extend<
       const stage = document.createElement('div');
       stage.className = 'vmark-mermaid-stage';
       stage.contentEditable = 'false';
+      stage.tabIndex = -1;
 
       const sourcePre = document.createElement('pre');
       sourcePre.className = 'vmark-mermaid-source';
@@ -430,6 +433,7 @@ export const MarkdownCodeBlock = BaseCodeBlock.extend<
           title: getDict().diagram.mermaidBadge,
           svgHtml: latestSvgHtml,
           rawSource: latestSvgCode || currentNode.textContent,
+          visualSource: 'mermaid',
         });
       };
 
@@ -438,7 +442,13 @@ export const MarkdownCodeBlock = BaseCodeBlock.extend<
       });
 
       zoomBtn.addEventListener('click', openLightbox);
-      stage.addEventListener('dblclick', openLightbox);
+      stage.addEventListener('dblclick', (e) => {
+        if (isInteractiveDiagramTextTarget(e.target)) return;
+        if (typeof window !== 'undefined' && window.getSelection?.()?.toString().trim()) {
+          return;
+        }
+        openLightbox();
+      });
 
       copyBtn.addEventListener('click', () => {
         try {

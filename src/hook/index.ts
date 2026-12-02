@@ -836,7 +836,21 @@ export function runHookFromPayload(
               : effLocale === 'ja'
                 ? '現在の原稿'
                 : '当前文档';
-          const loc = `${q.filePath || q.docTitle || fallbackDoc} (L${q.fromLine}-L${q.toLine})`;
+          const visualTag =
+            q.visualSource === 'canvas'
+              ? effLocale === 'en'
+                ? ' · Canvas Whiteboard Node'
+                : effLocale === 'ja'
+                  ? ' · Canvas ボード要素'
+                  : ' · Canvas 白板节点文字'
+              : q.visualSource
+                ? effLocale === 'en'
+                  ? ' · Mermaid Diagram Label'
+                  : effLocale === 'ja'
+                    ? ' · Mermaid 図表ラベル'
+                    : ' · Mermaid 图表节点文字'
+                : '';
+          const loc = `${q.filePath || q.docTitle || fallbackDoc} (L${q.fromLine}-L${q.toLine}${visualTag})`;
           const head =
             effLocale === 'en'
               ? `[Quote #${q.index} · ${loc}]`
@@ -889,6 +903,7 @@ export function runHookFromPayload(
       sel.fromLine,
       sel.toLine,
       selText,
+      ...(sel.visualSource ? [sel.visualSource] : []),
     ].join('|');
     const selHash = crypto.createHash('sha256').update(hashInput, 'utf8').digest('hex').slice(0, 20);
 
@@ -897,21 +912,34 @@ export function runHookFromPayload(
         focus.filePath ||
         focus.title ||
         (effLocale === 'en' ? 'Current Document' : effLocale === 'ja' ? '現在の原稿' : '当前文档');
+      const visualNote = sel.visualSource
+        ? effLocale === 'en'
+          ? `\nSource Surface: ${
+              sel.visualSource === 'canvas' ? 'Obsidian JSON Canvas whiteboard' : 'Rendered Mermaid diagram'
+            } (read-only visual label inside Lines ${sel.fromLine}-${sel.toLine}; answer questions about this node/flow, or if asked to modify the diagram, inspect the surrounding diagram block and edit with replace_match rather than blind prose replace_selection)`
+          : effLocale === 'ja'
+            ? `\n選択元：${
+                sel.visualSource === 'canvas' ? 'Obsidian JSON Canvas ボード' : 'レンダリング済み Mermaid 図表'
+              }（${sel.fromLine}〜${sel.toLine} 行目の図表内ラベル。質問への回答を優先し、図表を修正する場合はブロック全体を確認のうえ replace_match を使用してください）`
+            : `\n选区来源：${
+                sel.visualSource === 'canvas' ? 'Obsidian Canvas 白板预览' : 'Mermaid 渲染图表节点文字'
+              }（对应第 ${sel.fromLine}-${sel.toLine} 行图表语法块内的局部文字；请优先针对该节点/流程回答提问，若需改图请结合整段图表源码使用 replace_match，勿直接对局部节点词盲目调 replace_selection）`
+        : '';
       blocks.push(
         effLocale === 'en'
           ? `[Amark Live Selection Monitor (The user is currently highlighting this passage in the right editor; if the user refers to "this passage / polish / rewrite" without specifying another location, apply to this live selection, superseding earlier live selections)]\n` +
               `Document: ${docLabel} (Lines ${sel.fromLine}-${sel.toLine}, Rev ${
                 focus.revision || 'rev-1'
-              })\n"""\n${clipText(selText, 1600, 'en')}\n"""`
+              })${visualNote}\n"""\n${clipText(selText, 1600, 'en')}\n"""`
           : effLocale === 'ja'
             ? `[Amark リアルタイム選択モニター（ユーザーは現在右エディタで以下の箇所を選択中です。「ここ／この箇所／書き直して」など場所を明示しない指示は、過去の選択よりこの最新選択箇所を優先対象としてください）]\n` +
                 `対象原稿：${docLabel}（${sel.fromLine}〜${sel.toLine} 行目、版 ${
                   focus.revision || 'rev-1'
-                }）\n"""\n${clipText(selText, 1600, 'ja')}\n"""`
+                }）${visualNote}\n"""\n${clipText(selText, 1600, 'ja')}\n"""`
             : `[Amark 实时框选监控（用户鼠标此刻正在右侧编辑器实时高亮框选以下唯一段落；若用户提及“这段/这里/润色/重写”等而未另行指明位置，默认针对此实时框选内容，并覆盖更早的实时框选）]\n` +
                 `文档：${docLabel}（第 ${sel.fromLine}-${sel.toLine} 行，版本 ${
                   focus.revision || 'rev-1'
-                }）\n"""\n${clipText(selText, 1600, 'zh-CN')}\n"""`
+                }）${visualNote}\n"""\n${clipText(selText, 1600, 'zh-CN')}\n"""`
       );
       atomicWriteFileSyncCrossPlatform(
         injectedTrackPath,

@@ -1321,6 +1321,28 @@ body,
   z-index: 30;
 }
 
+.vmark-floating-drawer-anchor.is-in-lightbox {
+  z-index: 1360;
+}
+
+.vmark-floating-visual-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--accent-primary);
+  background: rgba(56, 107, 75, 0.11);
+  user-select: none;
+}
+
+[data-theme="dark"] .vmark-floating-visual-badge {
+  color: #8ad6a2;
+  background: rgba(115, 205, 148, 0.15);
+}
+
 .vmark-floating-ai {
   display: inline-flex;
   align-items: center;
@@ -3802,6 +3824,9 @@ html.dark .vmark-footnote-editor,
   padding: 12px 10px;
   overflow-x: auto;
   background: var(--bg-primary);
+  outline: none;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .vmark-mermaid-stage:empty {
@@ -3811,6 +3836,30 @@ html.dark .vmark-footnote-editor,
 .vmark-mermaid-stage svg {
   max-width: 100%;
   height: auto;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.vmark-mermaid-stage svg text,
+.vmark-mermaid-stage svg tspan,
+.vmark-mermaid-stage svg div,
+.vmark-mermaid-stage svg p,
+.vmark-mermaid-stage svg span,
+.vmark-mermaid-stage svg code {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.vmark-mermaid-stage svg text,
+.vmark-mermaid-stage svg tspan,
+.vmark-mermaid-stage svg .nodeLabel,
+.vmark-mermaid-stage svg .edgeLabel,
+.vmark-mermaid-stage svg .cluster-label,
+.vmark-mermaid-stage svg p,
+.vmark-mermaid-stage svg span,
+.vmark-mermaid-stage svg code {
+  cursor: text;
+  pointer-events: auto;
 }
 
 .vmark-mermaid-loading {
@@ -3901,21 +3950,40 @@ html.dark .vmark-footnote-editor,
 }
 
 .vmark-diagram-lightbox-canvas {
+  flex-shrink: 0;
   transform-origin: center center;
   transition: transform 0.08s ease-out;
   will-change: transform;
   padding: 20px;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .vmark-diagram-lightbox-canvas.is-dragging {
   transition: none;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .vmark-diagram-lightbox-canvas svg:not(.vmark-canvas-edges-svg) {
-  max-width: min(1020px, 84vw);
-  max-height: 72vh;
-  width: auto;
-  height: auto;
+  display: block;
+  flex-shrink: 0;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.vmark-diagram-lightbox-canvas svg text,
+.vmark-diagram-lightbox-canvas svg tspan,
+.vmark-diagram-lightbox-canvas svg .nodeLabel,
+.vmark-diagram-lightbox-canvas svg .edgeLabel,
+.vmark-diagram-lightbox-canvas svg .cluster-label,
+.vmark-diagram-lightbox-canvas svg p,
+.vmark-diagram-lightbox-canvas svg span,
+.vmark-diagram-lightbox-canvas svg code {
+  cursor: text;
+  pointer-events: auto;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 /* 5. Embedded Obsidian JSON Canvas (.canvas) Read-Only Whiteboard Preview */
@@ -3938,7 +4006,6 @@ html.dark .vmark-footnote-editor,
   border: 1px solid var(--border-primary);
   background: var(--bg-secondary);
   overflow: hidden;
-  user-select: none;
 }
 
 .ProseMirror-selectednode .vmark-canvas-card,
@@ -3956,6 +4023,7 @@ html.dark .vmark-footnote-editor,
   border-bottom: 1px solid var(--border-secondary);
   background: rgba(56, 107, 75, 0.05);
   flex-wrap: wrap;
+  user-select: none;
 }
 
 [data-theme="dark"] .vmark-canvas-toolbar {
@@ -4007,9 +4075,27 @@ html.dark .vmark-footnote-editor,
   align-items: center;
   padding: 8px;
   overflow: hidden;
+  outline: none;
+  user-select: text;
+  -webkit-user-select: text;
   background-color: var(--bg-primary);
   background-image: radial-gradient(rgba(56, 107, 75, 0.16) 1px, transparent 1px);
   background-size: 18px 18px;
+}
+
+.vmark-canvas-text-body,
+.vmark-canvas-edge-label,
+.vmark-canvas-group-label,
+.vmark-canvas-file-head,
+.vmark-canvas-file-dir,
+.vmark-canvas-file-caption,
+.vmark-canvas-file-subpath,
+.vmark-canvas-link-head,
+.vmark-canvas-link-url {
+  pointer-events: auto;
+  cursor: text;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 [data-theme="dark"] .vmark-canvas-stage {

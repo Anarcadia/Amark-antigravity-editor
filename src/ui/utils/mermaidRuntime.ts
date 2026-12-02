@@ -1,3 +1,5 @@
+import { rekeySvgInternalIds } from './diagramSelectionAndSvg.js';
+
 export interface MermaidGlobalApi {
   initialize: (config: Record<string, unknown>) => void;
   parse?: (text: string, parseOptions?: { suppressErrors?: boolean }) => Promise<unknown> | unknown;
@@ -342,7 +344,11 @@ export async function renderMermaidDiagram(
   const cacheKey = `${effectiveMode}|${trimmed}`;
   const cached = renderedSvgCache.get(cacheKey);
   if (cached) {
-    return { ok: true, svg: cached };
+    renderSeq += 1;
+    return {
+      ok: true,
+      svg: rekeySvgInternalIds(cached, `c${renderSeq}`),
+    };
   }
 
   if (isStale?.()) {

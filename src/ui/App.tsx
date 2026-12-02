@@ -737,7 +737,11 @@ export const AppRoot: React.FC<AppRootProps> = ({
       type: 'text' as const,
       text: formatMsg(msg.app.pinnedContextBlock, {
         index: q.index,
-        doc: q.filePath ?? q.docTitle,
+        doc: `${q.filePath ?? q.docTitle}${
+          q.visualSource
+            ? ` [${q.visualSource === 'canvas' ? msg.diagram.canvasBadge : msg.diagram.mermaidBadge}]`
+            : ''
+        }`,
         from: q.fromLine,
         to: q.toLine,
         rev: q.revision,

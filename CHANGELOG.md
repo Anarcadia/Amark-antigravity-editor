@@ -2,6 +2,12 @@
 
 All notable changes to **Amark** (`Amark-antigravity-editor`) are documented in this file.
 
+## [0.5.0-beta.1] - 2026-12-02
+
+### Public Beta — Visual Diagram Text Selection Q&A (`Mermaid` / `.canvas` / Lightbox) & Mermaid Lightbox Blank-Screen Fix
+- **Native Text Selection & Targeted Q&A Inside Mermaid Diagrams, `.canvas` Whiteboards & Zoom Lightbox**: Unlocked native text highlighting (`user-select: text` + `tabIndex = -1` focus isolation so ProseMirror's `selectionchange` observer never collapses DOM selections inside `contentEditable="false"` stages) across `.vmark-mermaid-stage`, `.vmark-canvas-stage`, and `DiagramLightboxModal`, ignoring double-clicks on text labels so word-select never prematurely triggers Lightbox zoom; added a namespace-agnostic `window.getSelection()` visual fallback in `WysiwygCanvas` and `DiagramLightboxModal` that resolves exact diagram fence/node line numbers (`fromLine`–`toLine`), pops a safe read-only `SelectionBubbleBar` (`+ 固定引用` & `+ 新对话提问`, hiding prose-overwrite actions that could corrupt diagram syntax), and injects explicit diagram-source guidance into `PreInvocation` `<SYSTEM_MESSAGE>` (`zh-CN` / `en` / `ja`).
+- **Fixed Blank White `DiagramLightboxModal` on Clicking Mermaid `放大` (`0×0` Flex SVG Collapse)**: Fixed a Chromium Flexbox layout bug where Mermaid v12's `<svg width="100%" style="max-width: ...px" viewBox="...">` (percentage width, no pixel `height` attribute) collapsed to `0×0` inside `.vmark-diagram-lightbox-canvas` when overridden by `width: auto; height: auto;`; `prepareLightboxSvg()` now extracts `viewBox` pixel dimensions onto `<svg width="..." height="...">`, strips inline `max-width` caps, re-keys internal SVG `#id` / `url(#...)` references so `<marker>` arrowheads and `<style>` rules never collide with the background editor card, and applies readable top-aligned initial fit for tall vertical `flowchart TD` pipelines (`22/22` test suites passing).
+
 ## [0.4.2-beta.1] - 2026-12-01
 
 ### Public Beta — Instant Cursor Tooltips, Composite Kepano OFM Reformat, Compact Settings & Cross-Workspace Clarity
