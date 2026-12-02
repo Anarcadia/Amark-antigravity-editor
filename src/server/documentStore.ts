@@ -24,6 +24,11 @@ import { mergeThreeWay } from './threeWayMerge.js';
 import { PluginUpdater } from './pluginUpdater.js';
 import { ConversationBridge } from './conversationBridge.js';
 import {
+  formatShortPathTail,
+  formatWorkspaceRelativePath,
+} from '../shared/displayPaths.js';
+import { parseUserFileInput } from '../shared/pathInputParser.js';
+import {
   DEFAULT_AMARK_SETTINGS,
   type AmarkSettings,
   type DirectoryEntry,
@@ -32,6 +37,7 @@ import {
   type GlobalChatHandoff,
   type LastAiEditInfo,
   type NativeNewConversationPrepared,
+  type PathProbeResult,
   type PendingHookDirective,
   type PinnedQuote,
   type PluginUpdateStatus,
@@ -1877,10 +1883,352 @@ export class DocumentStore {
 
     const baseTitle = path.basename(cleanName, path.extname(cleanName));
     const eol: '\r\n' | '\n' = process.platform === 'win32' ? '\r\n' : '\n';
-    const content = applyEol(params.initialContent ?? `# ${baseTitle}\n\n`, eol);
-    atomicWriteFileSync(targetPath, content);
+    const encoded = applyEol(params.initialContent ?? `# ${baseTitle}\n\n`, eol);
+    atomicWriteFileSync(targetPath, encoded);
     this.invalidateDirCache(dir);
     return this.openFile(targetPath, { sessionId: session.sessionId, createIfMissing: false });
+  }
+
+  probePathInput(rawInput: string, sessionId?: string): PathProbeResult {
+    const session = this.ensureSession(sessionId);
+    const dir = normalizeCanonicalPath(session.currentDir || session.workspaceRoot);
+    const artifactDir = this.resolveSessionArtifactDir(session.sessionId);
+    const parsed = parseUserFileInput(rawInput);
+
+    const computeScope = (target: string): 'workspace' | 'artifact' | 'external' => {
+      if (isWithinRoot(target, session.workspaceRoot)) return 'workspace';
+      if (artifactDir && isWithinRoot(target, artifactDir)) return 'artifact';
+      return 'external';
+    };
+
+    const formatProbeDisplay = (
+      target: string,
+      scope: 'workspace' | 'artifact' | 'external'
+    ): string => {
+      if (scope === 'workspace') {
+        if (isSameFsPath(target, session.workspaceRoot)) {
+          return path.basename(session.workspaceRoot) || target;
+        }
+        return formatWorkspaceRelativePath(target, session.workspaceRoot);
+      }
+      return formatShortPathTail(target, 3);
+    };
+
+    const checkSensitivePath = (target: string): boolean => {
+      const base = path.basename(target);
+      if (base.startsWith('.')) return true;
+      const slashLower = target.replace(/\\/g, '/').toLowerCase();
+      return (
+        slashLower.includes('/.ssh/') ||
+        slashLower.includes('/.gnupg/') ||
+        slashLower.includes('/.aws/') ||
+        slashLower.includes('/.kube/')
+      );
+    };
+
+    if (parsed.kind === 'empty') {
+      return {
+        inputKind: 'empty',
+        canOpen: false,
+        canCreate: false,
+        resolvedPath: null,
+        displayPath: null,
+        scope: null,
+        lineAnchor: null,
+        reasonCode: 'ok',
+      };
+    }
+
+    if (parsed.kind === 'web_url') {
+      return {
+        inputKind: 'web_url',
+        canOpen: false,
+        canCreate: false,
+        resolvedPath: null,
+        displayPath: parsed.cleaned,
+        scope: null,
+        lineAnchor: null,
+        reasonCode: 'web_url_unsupported',
+      };
+    }
+
+    if (parsed.kind === 'filename') {
+      const baseRaw = parsed.cleaned;
+      if (baseRaw.startsWith('.')) {
+        return {
+          inputKind: 'filename',
+          canOpen: false,
+          canCreate: false,
+          resolvedPath: null,
+          displayPath: baseRaw,
+          scope: null,
+          lineAnchor: null,
+          reasonCode: 'forbidden_path',
+        };
+      }
+      const hasAnyExt = /\.[a-zA-Z0-9]{1,12}$/.test(baseRaw);
+      if (hasAnyExt && !EDITABLE_EXT_RE.test(baseRaw)) {
+        return {
+          inputKind: 'filename',
+          canOpen: false,
+          canCreate: false,
+          resolvedPath: null,
+          displayPath: baseRaw,
+          scope: null,
+          lineAnchor: null,
+          reasonCode: 'unsupported_ext',
+        };
+      }
+      const cleanName = EDITABLE_EXT_RE.test(baseRaw) ? baseRaw : `${baseRaw}.md`;
+      const portableErr = getPortableFilenameError(path.basename(cleanName));
+      if (portableErr) {
+        return {
+          inputKind: 'filename',
+          canOpen: false,
+          canCreate: false,
+          resolvedPath: null,
+          displayPath: cleanName,
+          scope: null,
+          lineAnchor: null,
+          reasonCode: 'invalid_filename',
+        };
+      }
+
+      const targetPath = normalizeCanonicalPath(path.resolve(dir, cleanName));
+      if (!isWithinRoot(targetPath, session.workspaceRoot)) {
+        return {
+          inputKind: 'filename',
+          canOpen: false,
+          canCreate: false,
+          resolvedPath: null,
+          displayPath: cleanName,
+          scope: null,
+          lineAnchor: null,
+          reasonCode: 'invalid_filename',
+        };
+      }
+
+      if (fs.existsSync(targetPath)) {
+        try {
+          const st = fs.statSync(targetPath);
+          if (st.isFile()) {
+            fs.accessSync(targetPath, fs.constants.R_OK);
+            return {
+              inputKind: 'filename',
+              canOpen: true,
+              canCreate: false,
+              resolvedPath: targetPath,
+              displayPath: formatWorkspaceRelativePath(targetPath, session.workspaceRoot),
+              scope: 'workspace',
+              appendedMdExt: cleanName !== baseRaw,
+              lineAnchor: parsed.lineAnchor,
+              reasonCode: 'existing_same_name_in_dir',
+            };
+          }
+        } catch {
+          return {
+            inputKind: 'filename',
+            canOpen: false,
+            canCreate: false,
+            resolvedPath: targetPath,
+            displayPath: cleanName,
+            scope: 'workspace',
+            lineAnchor: null,
+            reasonCode: 'unreadable',
+          };
+        }
+      }
+
+      return {
+        inputKind: 'filename',
+        canOpen: false,
+        canCreate: true,
+        resolvedPath: targetPath,
+        displayPath: cleanName,
+        scope: 'workspace',
+        lineAnchor: null,
+        reasonCode: 'ok',
+      };
+    }
+
+    // `parsed.kind === 'local_path'`
+    let resolved: string | null = null;
+    let appendedMdExt = false;
+
+    if (parsed.obsidianVaultRef) {
+      const { vault, file } = parsed.obsidianVaultRef;
+      const home = os.homedir();
+      const candidateVaultRoots: string[] = [];
+      if (path.basename(session.workspaceRoot).toLowerCase() === vault.toLowerCase()) {
+        candidateVaultRoots.push(session.workspaceRoot);
+      }
+      const wsParent = path.dirname(session.workspaceRoot);
+      if (wsParent && wsParent !== session.workspaceRoot) {
+        candidateVaultRoots.push(path.join(wsParent, vault));
+      }
+      if (home) {
+        candidateVaultRoots.push(path.join(home, 'Documents', vault));
+      }
+
+      for (const vRootRaw of candidateVaultRoots) {
+        if (!fs.existsSync(vRootRaw)) continue;
+        const vRoot = normalizeCanonicalPath(vRootRaw);
+        const directCand = normalizeCanonicalPath(path.resolve(vRoot, file));
+        if (isWithinRoot(directCand, vRoot)) {
+          if (fs.existsSync(directCand)) {
+            resolved = directCand;
+            break;
+          }
+          if (!path.extname(directCand) && fs.existsSync(`${directCand}.md`)) {
+            resolved = `${directCand}.md`;
+            appendedMdExt = true;
+            break;
+          }
+        }
+      }
+
+      if (!resolved) {
+        return {
+          inputKind: 'local_path',
+          canOpen: false,
+          canCreate: false,
+          resolvedPath: null,
+          displayPath: parsed.cleaned,
+          scope: 'external',
+          lineAnchor: parsed.lineAnchor,
+          reasonCode: 'not_found',
+        };
+      }
+    } else {
+      let expanded = parsed.cleaned;
+      const home = os.homedir();
+      if (home) {
+        if (expanded === '~') {
+          expanded = home;
+        } else if (expanded.startsWith('~/') || expanded.startsWith('~\\')) {
+          expanded = path.join(home, expanded.slice(2));
+        }
+      }
+      const rawTarget = path.isAbsolute(expanded) ? expanded : path.resolve(dir, expanded);
+      resolved = normalizeCanonicalPath(rawTarget);
+
+      if (!fs.existsSync(resolved) && !path.extname(resolved) && fs.existsSync(`${resolved}.md`)) {
+        resolved = `${resolved}.md`;
+        appendedMdExt = true;
+      }
+    }
+
+    const scope = computeScope(resolved);
+    const displayPath = formatProbeDisplay(resolved, scope);
+
+    if (!fs.existsSync(resolved)) {
+      return {
+        inputKind: 'local_path',
+        canOpen: false,
+        canCreate: false,
+        resolvedPath: resolved,
+        displayPath,
+        scope,
+        lineAnchor: parsed.lineAnchor,
+        reasonCode: 'not_found',
+      };
+    }
+
+    let st: fs.Stats;
+    try {
+      st = fs.statSync(resolved);
+    } catch {
+      return {
+        inputKind: 'local_path',
+        canOpen: false,
+        canCreate: false,
+        resolvedPath: resolved,
+        displayPath,
+        scope,
+        lineAnchor: parsed.lineAnchor,
+        reasonCode: 'unreadable',
+      };
+    }
+
+    if (st.isDirectory()) {
+      return {
+        inputKind: 'local_path',
+        canOpen: false,
+        canCreate: false,
+        resolvedPath: resolved,
+        displayPath,
+        scope,
+        isDirectory: true,
+        lineAnchor: null,
+        reasonCode: 'is_directory',
+      };
+    }
+
+    if (!st.isFile()) {
+      return {
+        inputKind: 'local_path',
+        canOpen: false,
+        canCreate: false,
+        resolvedPath: resolved,
+        displayPath,
+        scope,
+        lineAnchor: parsed.lineAnchor,
+        reasonCode: 'not_found',
+      };
+    }
+
+    if (checkSensitivePath(resolved)) {
+      return {
+        inputKind: 'local_path',
+        canOpen: false,
+        canCreate: false,
+        resolvedPath: resolved,
+        displayPath,
+        scope,
+        lineAnchor: parsed.lineAnchor,
+        reasonCode: 'forbidden_path',
+      };
+    }
+
+    if (!EDITABLE_EXT_RE.test(path.basename(resolved))) {
+      return {
+        inputKind: 'local_path',
+        canOpen: false,
+        canCreate: false,
+        resolvedPath: resolved,
+        displayPath,
+        scope,
+        lineAnchor: parsed.lineAnchor,
+        reasonCode: 'unsupported_ext',
+      };
+    }
+
+    try {
+      fs.accessSync(resolved, fs.constants.R_OK);
+    } catch {
+      return {
+        inputKind: 'local_path',
+        canOpen: false,
+        canCreate: false,
+        resolvedPath: resolved,
+        displayPath,
+        scope,
+        lineAnchor: parsed.lineAnchor,
+        reasonCode: 'unreadable',
+      };
+    }
+
+    return {
+      inputKind: 'local_path',
+      canOpen: true,
+      canCreate: false,
+      resolvedPath: resolved,
+      displayPath,
+      scope,
+      appendedMdExt,
+      lineAnchor: parsed.lineAnchor,
+      reasonCode: 'ok',
+    };
   }
 
   private isBroadSearchParentDir(dirPath: string): boolean {

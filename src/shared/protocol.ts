@@ -276,6 +276,30 @@ export interface BootConfig {
 
 export type TransportKind = 'ws' | 'rpc' | 'connecting';
 
+export type PathProbeReasonCode =
+  | 'ok'
+  | 'existing_same_name_in_dir'
+  | 'not_found'
+  | 'is_directory'
+  | 'unsupported_ext'
+  | 'forbidden_path'
+  | 'unreadable'
+  | 'web_url_unsupported'
+  | 'invalid_filename';
+
+export interface PathProbeResult {
+  inputKind: 'empty' | 'filename' | 'local_path' | 'web_url';
+  canOpen: boolean;
+  canCreate: boolean;
+  resolvedPath: string | null;
+  displayPath: string | null;
+  scope: 'workspace' | 'artifact' | 'external' | null;
+  isDirectory?: boolean;
+  appendedMdExt?: boolean;
+  lineAnchor?: { startLine: number; endLine?: number } | null;
+  reasonCode: PathProbeReasonCode;
+}
+
 export type WsClientMessage =
   | { type: 'auth'; token: string; sessionId?: string; clientId?: string }
   | { type: 'bind_session'; sessionId: string }
@@ -334,7 +358,19 @@ export type WsClientMessage =
     }
   | { type: 'save'; requestId?: string; sessionId?: string; docId: string; saveAsPath?: string }
   | { type: 'save_copy'; requestId?: string; sessionId?: string; docId?: string; targetPath: string }
-  | { type: 'open_file'; requestId?: string; sessionId?: string; filePath: string }
+  | {
+      type: 'open_file';
+      requestId?: string;
+      sessionId?: string;
+      filePath: string;
+      grantExternal?: boolean;
+    }
+  | {
+      type: 'probe_path_input';
+      requestId: string;
+      sessionId?: string;
+      rawInput: string;
+    }
   | {
       type: 'mount_host_file';
       requestId?: string;
@@ -436,6 +472,11 @@ export type WsServerMessage =
       type: 'workspace_preview';
       requestId?: string;
       preview: WorkspaceProjectPreview;
+    }
+  | {
+      type: 'path_probe_result';
+      requestId?: string;
+      probe: PathProbeResult;
     }
   | {
       type: 'native_new_prepared';

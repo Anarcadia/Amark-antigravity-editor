@@ -183,6 +183,10 @@ export const AppRoot: React.FC<AppRootProps> = ({
   tocPinnedRef.current = tocPinned;
   const tocJumpSeqRef = useRef<number>(0);
   const lastStatsDocIdRef = useRef<string>(initialSnapshot?.docId ?? '');
+  const pendingOpenLineAnchorRef = useRef<{
+    filePath: string;
+    startLine: number;
+  } | null>(null);
   const startingChatInFlightRef = useRef<boolean>(false);
 
   const transportRef = useRef<AdaptiveEditorTransport | null>(null);
@@ -686,6 +690,37 @@ export const AppRoot: React.FC<AppRootProps> = ({
     }, 180);
     return () => window.clearTimeout(timer);
   }, [snapshot?.hasActiveDocument, snapshot?.docId, localContent]);
+
+  useEffect(() => {
+    if (!snapshot?.hasActiveDocument || !snapshot.filePath) return;
+    const pending = pendingOpenLineAnchorRef.current;
+    if (!pending) return;
+    if (!isSameDisplayPath(snapshot.filePath, pending.filePath)) return;
+
+    pendingOpenLineAnchorRef.current = null;
+    const curDocId = snapshot.docId;
+    const lines = localContent.split(/\r?\n/);
+    const clampedLine = Math.min(Math.max(1, pending.startLine), Math.max(1, lines.length));
+    let snippet = (lines[clampedLine - 1] ?? '').trim();
+    if (!snippet) {
+      for (let delta = 1; delta <= 3 && !snippet; delta++) {
+        snippet =
+          (lines[clampedLine - 1 + delta] ?? '').trim() ||
+          (lines[clampedLine - 1 - delta] ?? '').trim();
+      }
+    }
+    const timer = window.setTimeout(() => {
+      tocJumpSeqRef.current += 1;
+      setTocJumpRequest({
+        seq: tocJumpSeqRef.current,
+        docId: curDocId,
+        lineNumber: clampedLine,
+        lineSnippet: snippet,
+        totalLines: lines.length,
+      });
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [snapshot?.hasActiveDocument, snapshot?.docId, snapshot?.filePath, localContent]);
 
   const handleSelectTocHeading = useCallback((item: TocHeadingItem) => {
     const curDocId = snapshotRef.current?.docId ?? '';
@@ -1650,7 +1685,24 @@ export const AppRoot: React.FC<AppRootProps> = ({
             latestVersion={snapshot.updateStatus?.latestVersion}
             onToggleSettings={() => setSettingsOpen((v) => !v)}
             onBrowseDir={(dirPath) => void transportRef.current?.browseDir(dirPath)}
-            onOpenFile={(filePath) => void transportRef.current?.openFile(filePath)}
+            onProbePath={(rawInput) =>
+              transportRef.current
+                ? transportRef.current.probePathInput(rawInput)
+                : Promise.resolve(null)
+            }
+            onOpenFile={(filePath, opts) => {
+              if (opts?.lineAnchor?.startLine) {
+                pendingOpenLineAnchorRef.current = {
+                  filePath,
+                  startLine: opts.lineAnchor.startLine,
+                };
+              } else {
+                pendingOpenLineAnchorRef.current = null;
+              }
+              void transportRef.current?.openFile(filePath, {
+                grantExternal: opts?.grantExternal,
+              });
+            }}
             onReopenHostFile={(hf) => void openHostFileDescriptor(hf)}
             onCreateFile={(fileName, dirPath) =>
               void transportRef.current?.createFile(fileName, dirPath)

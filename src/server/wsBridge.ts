@@ -501,8 +501,21 @@ export class WsBridgeServer {
         }
         case 'open_file': {
           const sid = this.resolveMsgSession(ws, msg.sessionId);
-          const snapshot = this.store.openFile(msg.filePath, { sessionId: sid });
+          const snapshot = this.store.openFile(msg.filePath, {
+            sessionId: sid,
+            allowOutsideWorkspace: Boolean(msg.grantExternal),
+          });
           this.send(ws, { type: 'state', snapshot });
+          break;
+        }
+        case 'probe_path_input': {
+          const sid = this.resolveMsgSession(ws, msg.sessionId);
+          const probe = this.store.probePathInput(msg.rawInput, sid);
+          this.send(ws, {
+            type: 'path_probe_result',
+            requestId: msg.requestId,
+            probe,
+          });
           break;
         }
         case 'mount_host_file': {

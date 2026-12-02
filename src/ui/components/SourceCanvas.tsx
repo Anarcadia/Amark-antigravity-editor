@@ -448,8 +448,9 @@ export const SourceCanvas: React.FC<SourceCanvasProps> = ({
     if (!view) return;
     lastJumpSeqRef.current = jumpRequest.seq;
 
+    const rawTargetLine = jumpRequest.lineNumber ?? jumpRequest.item?.lineNumber ?? 1;
     const clampedLine = Math.min(
-      Math.max(1, jumpRequest.item.lineNumber),
+      Math.max(1, rawTargetLine),
       view.state.doc.lines
     );
     const lineObj = view.state.doc.line(clampedLine);

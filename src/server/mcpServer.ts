@@ -549,17 +549,22 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
     'amark_app_open_file',
     {
       title: 'App Open File',
-      description: 'Internal app-only tool to open an existing file inside workspace.',
+      description:
+        'Internal app-only tool to open an existing file inside workspace or via explicit user path grant.',
       inputSchema: {
         sessionId: z.string().optional(),
         filePath: z.string(),
+        grantExternal: z.boolean().optional(),
       },
       _meta: APP_ONLY_META,
     },
     async (args, extra) => {
       try {
         const sid = store.markSessionActive(extractSessionId(extra, args.sessionId));
-        const snapshot = store.openFile(args.filePath, { sessionId: sid });
+        const snapshot = store.openFile(args.filePath, {
+          sessionId: sid,
+          allowOutsideWorkspace: Boolean(args.grantExternal),
+        });
         return {
           content: [{ type: 'text', text: snapshot.filePath ?? snapshot.title }],
           structuredContent: snapshot as unknown as Record<string, unknown>,
@@ -578,21 +583,35 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
     {
       title: 'App Workspace Directory Operations',
       description:
-        'Internal app-only tool for browsing subdirectories within the locked workspace root, creating new files, returning to directory browser, and saving copies.',
+        'Internal app-only tool for browsing subdirectories within the locked workspace root, probing path inputs, creating new files, returning to directory browser, and saving copies.',
       inputSchema: {
         sessionId: z.string().optional(),
-        action: z.enum(['browse_dir', 'create_file', 'close_to_workspace', 'save_copy']),
+        action: z.enum([
+          'browse_dir',
+          'create_file',
+          'close_to_workspace',
+          'save_copy',
+          'probe_path',
+        ]),
         dirPath: z.string().optional(),
         fileName: z.string().optional(),
         initialContent: z.string().optional(),
         docId: z.string().optional(),
         targetPath: z.string().optional(),
+        rawInput: z.string().optional(),
       },
       _meta: APP_ONLY_META,
     },
     async (args, extra) => {
       try {
         const sid = store.markSessionActive(extractSessionId(extra, args.sessionId));
+        if (args.action === 'probe_path') {
+          const probe = store.probePathInput(args.rawInput ?? '', sid);
+          return {
+            content: [{ type: 'text', text: `probe:${probe.reasonCode}` }],
+            structuredContent: { probe } as unknown as Record<string, unknown>,
+          };
+        }
         let snapshot: DocumentSnapshot;
         switch (args.action) {
           case 'browse_dir':

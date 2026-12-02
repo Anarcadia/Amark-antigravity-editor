@@ -2,6 +2,13 @@
 
 All notable changes to **Amark** (`Amark-antigravity-editor`) are documented in this file.
 
+## [0.5.1-beta.1] - 2026-12-02
+
+### Public Beta — Open Document by Path / Link (`打开文档`), Multi-Format Link Tolerance, `#L` Line Jump & Subfolder Shortcut
+- **Workspace Home Dual-Button Mutual Exclusion (`新建文档` ↔ `打开文档`)**: Added a dedicated right-hand `打开文档` (`Open Doc` / `文書を開く`) button beside `新建文档` in `WorkspaceHome` that stays neutral grey by default and activates only when a pasted/typed path or same-name file resolves cleanly on disk (simultaneously greying out `新建文档` at `0ms` on path/link inputs so addresses are never mis-created as filenames), with zero-debounce paste probing, drag-and-drop path capture, one-click `×` clear, and smart `Enter` routing.
+- **Tolerant Multi-Format Path & Link Parser (`pathInputParser.ts`)**: Recognizes raw POSIX/Windows paths (`/Users/...`, `C:\...`, `~/...`, `../...`), missing `.md` suffix fallback, Markdown links (`[label](file:///...#L112)` while preserving bracketed filenames like `[p站]作品(番外).md`), `file://` URIs (including percent-encoded CJK/spaces and Windows `%3A`), IDE links (`vscode://file/...`, `cursor://file/...`, `antigravity://file/...`), Obsidian URIs (`obsidian://open?path=...` & `vault=...&file=...`), outer quotes/backticks/angle brackets, and POSIX terminal drag-and-drop backslash escapes (`\ `, `\( \)`).
+- **Automatic Cross-Workspace Session Grant, `#L` / `:line` Auto-Scroll & Subfolder Shortcut**: Opens in-workspace paths directly while automatically mounting external paths via single-file temporary session grant (`externalGrantedFiles`, keeping the conversation's locked workspace root and prompts untouched), scrolls and flash-highlights target lines in both WYSIWYG and Source modes when `#L112` or `:112` anchors are present, and offers a one-click `进入该目录 →` shortcut when an in-workspace directory path is pasted (`23/23` test suites, `119/119` tests passing).
+
 ## [0.5.0-beta.2] - 2026-12-02
 
 ### Public Beta — HTML `<table>` Multi-Image Gallery Rendering, Clash/Stash TUN Fake-IP Badge Support & `<1 MiB` Chunked Image RPC Fallback

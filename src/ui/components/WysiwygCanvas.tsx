@@ -54,7 +54,10 @@ function getTopLevelHeadingNodes(pmRoot: HTMLElement): HTMLElement[] {
 export interface TocJumpRequest {
   seq: number;
   docId: string;
-  item: TocHeadingItem;
+  item?: TocHeadingItem;
+  lineNumber?: number;
+  lineSnippet?: string;
+  totalLines?: number;
 }
 
 interface WysiwygCanvasProps {
@@ -685,38 +688,84 @@ export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
     lastJumpSeqRef.current = jumpRequest.seq;
 
     const pmDom = editor.view.dom as HTMLElement;
-    const topHeadings = getTopLevelHeadingNodes(pmDom);
-    const wantedText = jumpRequest.item.text.replace(/\s+/g, ' ').trim();
-    const wantedTag = `H${jumpRequest.item.level}`;
+    let targetEl: HTMLElement | undefined;
 
-    let targetEl: HTMLElement | undefined = topHeadings[jumpRequest.item.headingIndex];
-    if (
-      !targetEl ||
-      targetEl.tagName !== wantedTag ||
-      (wantedText && extractCleanHeadingDomText(targetEl) !== wantedText)
-    ) {
-      const knownToc = tocItemsRef.current;
-      let targetOccurrence = 1;
-      if (knownToc.length > 0) {
-        let count = 0;
-        const limit = Math.min(jumpRequest.item.headingIndex, knownToc.length - 1);
-        for (let k = 0; k <= limit; k++) {
-          if (`H${knownToc[k].level}` === wantedTag && knownToc[k].text === wantedText) {
-            count += 1;
+    if (jumpRequest.item) {
+      const topHeadings = getTopLevelHeadingNodes(pmDom);
+      const wantedText = jumpRequest.item.text.replace(/\s+/g, ' ').trim();
+      const wantedTag = `H${jumpRequest.item.level}`;
+
+      targetEl = topHeadings[jumpRequest.item.headingIndex];
+      if (
+        !targetEl ||
+        targetEl.tagName !== wantedTag ||
+        (wantedText && extractCleanHeadingDomText(targetEl) !== wantedText)
+      ) {
+        const knownToc = tocItemsRef.current;
+        let targetOccurrence = 1;
+        if (knownToc.length > 0) {
+          let count = 0;
+          const limit = Math.min(jumpRequest.item.headingIndex, knownToc.length - 1);
+          for (let k = 0; k <= limit; k++) {
+            if (`H${knownToc[k].level}` === wantedTag && knownToc[k].text === wantedText) {
+              count += 1;
+            }
           }
+          if (count > 0) targetOccurrence = count;
         }
-        if (count > 0) targetOccurrence = count;
-      }
-      const matchingTop = topHeadings.filter(
-        (el) => el.tagName === wantedTag && extractCleanHeadingDomText(el) === wantedText
-      );
-      const exactNth = matchingTop[Math.min(targetOccurrence - 1, Math.max(0, matchingTop.length - 1))];
-      const anyHeading =
-        exactNth ??
-        Array.from(pmDom.querySelectorAll<HTMLElement>('h1, h2, h3, h4, h5, h6')).find(
-          (el) => extractCleanHeadingDomText(el) === wantedText
+        const matchingTop = topHeadings.filter(
+          (el) => el.tagName === wantedTag && extractCleanHeadingDomText(el) === wantedText
         );
-      targetEl = anyHeading ?? targetEl;
+        const exactNth = matchingTop[Math.min(targetOccurrence - 1, Math.max(0, matchingTop.length - 1))];
+        const anyHeading =
+          exactNth ??
+          Array.from(pmDom.querySelectorAll<HTMLElement>('h1, h2, h3, h4, h5, h6')).find(
+            (el) => extractCleanHeadingDomText(el) === wantedText
+          );
+        targetEl = anyHeading ?? targetEl;
+      }
+    } else if (jumpRequest.lineNumber && jumpRequest.lineNumber > 0) {
+      const cleanedSnippet = (jumpRequest.lineSnippet ?? '')
+        .replace(/^\s*(?:#{1,6}\s+|[-*+]\s+(?:\[[ xX]\]\s+)?|\d+\.\s+|>\s*)+/, '')
+        .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+        .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+        .replace(/[`*_~]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+      const blockCandidates = Array.from(
+        pmDom.querySelectorAll<HTMLElement>('h1, h2, h3, h4, h5, h6, p, li, pre, blockquote, tr')
+      );
+      const total = Math.max(1, jumpRequest.totalLines ?? 1);
+      const expectedRatio = Math.min(1, Math.max(0, (jumpRequest.lineNumber - 1) / total));
+
+      if (cleanedSnippet.length >= 2 && blockCandidates.length > 0) {
+        const needle = cleanedSnippet.slice(0, 48);
+        const matches = blockCandidates
+          .map((el, idx) => ({
+            el,
+            ratio: blockCandidates.length > 1 ? idx / (blockCandidates.length - 1) : 0,
+            text: (el.textContent ?? '').replace(/\s+/g, ' ').trim(),
+          }))
+          .filter((m) => m.text.includes(needle));
+        if (matches.length > 0) {
+          matches.sort(
+            (a, b) => Math.abs(a.ratio - expectedRatio) - Math.abs(b.ratio - expectedRatio)
+          );
+          targetEl = matches[0].el;
+        }
+      }
+
+      if (!targetEl) {
+        const topChildren = Array.from(pmDom.children) as HTMLElement[];
+        if (topChildren.length > 0) {
+          const approxIdx = Math.min(
+            topChildren.length - 1,
+            Math.max(0, Math.round(expectedRatio * (topChildren.length - 1)))
+          );
+          targetEl = topChildren[approxIdx];
+        }
+      }
     }
 
     onJumpHandledRef.current?.();
@@ -749,8 +798,10 @@ export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
       flashTimerRef.current = null;
     }, 1100);
 
-    lastActiveHeadingIdxRef.current = jumpRequest.item.headingIndex;
-    onActiveHeadingRef.current?.(jumpRequest.item.headingIndex);
+    if (jumpRequest.item) {
+      lastActiveHeadingIdxRef.current = jumpRequest.item.headingIndex;
+      onActiveHeadingRef.current?.(jumpRequest.item.headingIndex);
+    }
   }, [editor, jumpRequest]);
 
   // Clear visual diagram selection immediately if user clicks outside `pmDom` (e.g. stage padding/toolbar)

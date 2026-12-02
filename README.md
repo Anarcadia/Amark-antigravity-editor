@@ -24,7 +24,7 @@
 Amark 采用纯 Node 直调入口（`mcp_config.json` `"command": "node"`），在 **macOS 与 Windows 版 Google Antigravity** 下均可自动复用宿主内置 Node 运行时。
 
 1. 从 [GitHub Releases](https://github.com/Anarcadia/Amark-antigravity-editor/releases) 或国内免代理高速镜像下载发行包：
-   - **最新公开测试版 `v0.5.0-beta.2`**（含 Mermaid 图表 / `.canvas` 白板与放大灯箱内节点文字划词提问闭环、Mermaid 放大灯箱空白修复、HTML `<table>` 双栏多图画廊无损预览、Clash/Stash TUN 外链徽章兼容与 `<1 MiB` 大图分片兜底）：[`Amark-antigravity-editor-v0.5.0-beta.2.zip`](https://img.chuanban.cc/plugins/amark/Amark-antigravity-editor-v0.5.0-beta.2.zip) / [`.tar.gz`](https://img.chuanban.cc/plugins/amark/Amark-antigravity-editor-v0.5.0-beta.2.tar.gz)
+   - **最新公开测试版 `v0.5.1-beta.1`**（含首页粘贴路径/多格式链接直开与跨区特许挂载、`#L` 行号锚点跳转、Mermaid / `.canvas` 灯箱节点划词提问闭环、HTML `<table>` 多图画廊预览与 `<1 MiB` 大图分片兜底）：[`Amark-antigravity-editor-v0.5.1-beta.1.zip`](https://img.chuanban.cc/plugins/amark/Amark-antigravity-editor-v0.5.1-beta.1.zip) / [`.tar.gz`](https://img.chuanban.cc/plugins/amark/Amark-antigravity-editor-v0.5.1-beta.1.tar.gz)
    - **稳定版 `v0.3.0`**：[`Amark-antigravity-editor-v0.3.0.zip`](https://img.chuanban.cc/plugins/amark/Amark-antigravity-editor-v0.3.0.zip) / [`.tar.gz`](https://img.chuanban.cc/plugins/amark/Amark-antigravity-editor-v0.3.0.tar.gz)
 2. 解压至 Antigravity 插件目录，确保解压后路径为 `<plugins>/amark/plugin.json`：
    - **macOS / Linux**：

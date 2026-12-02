@@ -5,6 +5,7 @@ import type {
   BootConfig,
   DocumentSnapshot,
   NativeNewConversationPrepared,
+  PathProbeResult,
   PendingHookDirective,
   SelectionInfo,
   StartConversationResult,
@@ -281,6 +282,16 @@ export class AdaptiveEditorTransport {
               if (p) {
                 this.pendingWsRpcResolvers.delete(msg.requestId);
                 p.resolve(msg.preview);
+              }
+            }
+            return;
+          }
+          if (msg.type === 'path_probe_result') {
+            if (msg.requestId) {
+              const p = this.pendingWsRpcResolvers.get(msg.requestId);
+              if (p) {
+                this.pendingWsRpcResolvers.delete(msg.requestId);
+                p.resolve(msg.probe);
               }
             }
             return;
@@ -568,14 +579,68 @@ export class AdaptiveEditorTransport {
     if (snap && snap.workspace) this.deliverSnapshot(snap as unknown as DocumentSnapshot);
   }
 
-  async openFile(filePath: string): Promise<void> {
+  async openFile(filePath: string, opts?: { grantExternal?: boolean }): Promise<void> {
     await this.flushPendingSync();
-    if (this.sendWs({ type: 'open_file', sessionId: this.sessionId, filePath })) return;
+    if (
+      this.sendWs({
+        type: 'open_file',
+        sessionId: this.sessionId,
+        filePath,
+        ...(opts?.grantExternal ? { grantExternal: true } : {}),
+      })
+    ) {
+      return;
+    }
     const snap = await this.callAppTool<DocumentSnapshot & Record<string, unknown>>(
       'amark_app_open_file',
-      { filePath }
+      { filePath, ...(opts?.grantExternal ? { grantExternal: true } : {}) }
     );
     if (snap && snap.workspace) this.deliverSnapshot(snap as unknown as DocumentSnapshot);
+  }
+
+  async probePathInput(rawInput: string): Promise<PathProbeResult | null> {
+    if (this.destroyed) return null;
+    if (this.wsReady && this.ws && this.ws.readyState === WebSocket.OPEN) {
+      const requestId = `probe_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+      try {
+        return await new Promise<PathProbeResult>((resolve, reject) => {
+          const timer = setTimeout(() => {
+            this.pendingWsRpcResolvers.delete(requestId);
+            reject(new Error('probe_path_input timed out'));
+          }, 3000);
+          this.pendingWsRpcResolvers.set(requestId, {
+            resolve: (val) => {
+              clearTimeout(timer);
+              resolve(val as PathProbeResult);
+            },
+            reject: (err) => {
+              clearTimeout(timer);
+              reject(err);
+            },
+          });
+          if (
+            !this.sendWs({
+              type: 'probe_path_input',
+              requestId,
+              sessionId: this.sessionId,
+              rawInput,
+            })
+          ) {
+            clearTimeout(timer);
+            this.pendingWsRpcResolvers.delete(requestId);
+            reject(new Error('WS send failed'));
+          }
+        });
+      } catch {
+        // Fall through to RPC tool fallback
+      }
+    }
+
+    const res = await this.callAppTool<{ probe?: PathProbeResult }>(
+      'amark_app_workspace',
+      { action: 'probe_path', rawInput }
+    );
+    return res?.probe ?? null;
   }
 
   async mountHostFile(
