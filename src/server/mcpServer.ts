@@ -845,46 +845,95 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
     }
   );
 
+  const MEDIA_RPC_CHUNK_BYTES = 512 * 1024; // 512 KB raw (~683 KB base64), safely under Antigravity's 1 MiB CallToolResult limit
+  const MEDIA_RPC_CACHE_TTL_MS = 15_000;
+  const mediaRpcChunkCache = new Map<
+    string,
+    { mimeType: string; buffer: Buffer; expiresAt: number }
+  >();
+
   server.registerTool(
     'amark_app_read_media',
     {
       title: 'App Read Preview Image Fallback',
       description:
-        'Internal app-only fallback tool to load authorized local/remote preview image bytes as a blob when loopback HTTP is unavailable.',
+        'Internal app-only fallback tool to load authorized local/remote preview image bytes (with automatic <1MiB chunking for multi-MB screenshots) when loopback HTTP is unavailable.',
       inputSchema: {
         sessionId: z.string().optional(),
         docId: z.string().optional(),
         docPath: z.string().optional(),
         src: z.string().max(4096),
+        chunkIndex: z.number().int().min(0).max(256).optional(),
       },
       _meta: APP_ONLY_META,
     },
     async (args, extra) => {
       const sid = store.markSessionActive(extractSessionId(extra, args.sessionId));
-      const media = await resolvePreviewMedia(store, {
-        sessionId: sid,
-        docId: args.docId,
-        docPath: args.docPath,
-        src: args.src,
-      });
-      if (!media.ok) {
+      const chunkIdx = args.chunkIndex ?? 0;
+      const cacheKey = `${sid}|${args.docId ?? ''}|${args.docPath ?? ''}|${args.src}`;
+      const now = Date.now();
+
+      for (const [k, v] of mediaRpcChunkCache.entries()) {
+        if (v.expiresAt <= now) mediaRpcChunkCache.delete(k);
+      }
+
+      let cached = chunkIdx > 0 ? mediaRpcChunkCache.get(cacheKey) : undefined;
+      if (!cached) {
+        const media = await resolvePreviewMedia(store, {
+          sessionId: sid,
+          docId: args.docId,
+          docPath: args.docPath,
+          src: args.src,
+        });
+        if (!media.ok) {
+          return {
+            content: [{ type: 'text', text: media.error }],
+            structuredContent: { ok: false, error: media.error, status: media.status },
+          };
+        }
+        if (media.buffer.byteLength > 25 * 1024 * 1024) {
+          return {
+            content: [{ type: 'text', text: 'Image too large for RPC fallback (>25MB)' }],
+            structuredContent: { ok: false, error: 'Image too large for RPC fallback', status: 413 },
+          };
+        }
+        cached = {
+          mimeType: media.mimeType,
+          buffer: media.buffer,
+          expiresAt: now + MEDIA_RPC_CACHE_TTL_MS,
+        };
+        if (media.buffer.byteLength > MEDIA_RPC_CHUNK_BYTES) {
+          if (mediaRpcChunkCache.size >= 4) {
+            const oldest = mediaRpcChunkCache.keys().next().value;
+            if (oldest) mediaRpcChunkCache.delete(oldest);
+          }
+          mediaRpcChunkCache.set(cacheKey, cached);
+        }
+      }
+
+      const totalBytes = cached.buffer.byteLength;
+      const totalChunks = Math.max(1, Math.ceil(totalBytes / MEDIA_RPC_CHUNK_BYTES));
+      if (chunkIdx >= totalChunks) {
         return {
-          content: [{ type: 'text', text: media.error }],
-          structuredContent: { ok: false, error: media.error, status: media.status },
+          content: [{ type: 'text', text: 'Media chunk index out of range' }],
+          structuredContent: { ok: false, error: 'Media chunk index out of range', status: 416 },
         };
       }
-      if (media.buffer.byteLength > 10 * 1024 * 1024) {
-        return {
-          content: [{ type: 'text', text: 'Image too large for RPC fallback (>10MB)' }],
-          structuredContent: { ok: false, error: 'Image too large for RPC fallback', status: 413 },
-        };
+      const start = chunkIdx * MEDIA_RPC_CHUNK_BYTES;
+      const slice = cached.buffer.subarray(start, Math.min(totalBytes, start + MEDIA_RPC_CHUNK_BYTES));
+      if (chunkIdx === totalChunks - 1) {
+        mediaRpcChunkCache.delete(cacheKey);
       }
+
       return {
-        content: [{ type: 'text', text: `media:${media.mimeType}` }],
+        content: [{ type: 'text', text: `media:${cached.mimeType}:${chunkIdx + 1}/${totalChunks}` }],
         structuredContent: {
           ok: true,
-          mimeType: media.mimeType,
-          base64: media.buffer.toString('base64'),
+          mimeType: cached.mimeType,
+          base64: slice.toString('base64'),
+          chunkIndex: chunkIdx,
+          totalChunks,
+          totalBytes,
         },
       };
     }

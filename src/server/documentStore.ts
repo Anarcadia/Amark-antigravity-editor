@@ -1913,8 +1913,8 @@ export class DocumentStore {
     }
   ): string | null {
     const maxDepth = options?.maxDepth ?? 6;
-    const maxVisitedDirs = options?.maxVisitedDirs ?? 800;
-    const deadlineMs = options?.deadlineMs;
+    const maxVisitedDirs = options?.maxVisitedDirs ?? 4000;
+    const deadlineMs = options?.deadlineMs ?? Date.now() + 2500;
     const allowDotDirs = options?.allowDotDirs ?? true;
     const skipDirKeys = options?.skipDirKeys;
 

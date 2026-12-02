@@ -31,7 +31,12 @@ function extractStandaloneSvgDataUri(rawHtml: string): string | null {
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(withXmlns)}`;
 }
 
-function extractFirstHtmlImgAttr(rawHtml: string): { src: string; alt: string } | null {
+function extractFirstHtmlImgAttr(rawHtml: string): {
+  src: string;
+  alt: string;
+  width?: string;
+  height?: string;
+} | null {
   const imgMatch = /<img\b([^>]*)>/i.exec(rawHtml);
   if (!imgMatch) return null;
   const attrs = imgMatch[1];
@@ -40,7 +45,221 @@ function extractFirstHtmlImgAttr(rawHtml: string): { src: string; alt: string } 
   if (!src) return null;
   const altMatch = /\balt\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs);
   const alt = altMatch?.[1] ?? altMatch?.[2] ?? '';
-  return { src, alt };
+  const widthMatch = /\bwidth\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s/>]+))/i.exec(attrs);
+  const heightMatch = /\bheight\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s/>]+))/i.exec(attrs);
+  const width = (widthMatch?.[1] ?? widthMatch?.[2] ?? widthMatch?.[3] ?? '').trim() || undefined;
+  const height =
+    (heightMatch?.[1] ?? heightMatch?.[2] ?? heightMatch?.[3] ?? '').trim() || undefined;
+  return { src, alt, width, height };
+}
+
+const SAFE_HTML_PREVIEW_TAGS = new Set([
+  'table',
+  'thead',
+  'tbody',
+  'tfoot',
+  'tr',
+  'th',
+  'td',
+  'colgroup',
+  'col',
+  'div',
+  'p',
+  'span',
+  'center',
+  'figure',
+  'figcaption',
+  'details',
+  'summary',
+  'picture',
+  'a',
+  'img',
+  'br',
+  'hr',
+  'b',
+  'strong',
+  'i',
+  'em',
+  'u',
+  's',
+  'del',
+  'code',
+  'pre',
+  'kbd',
+  'mark',
+  'sup',
+  'sub',
+  'small',
+  'blockquote',
+  'ul',
+  'ol',
+  'li',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+]);
+
+const FORBIDDEN_HTML_PREVIEW_TAGS = new Set([
+  'script',
+  'style',
+  'iframe',
+  'object',
+  'embed',
+  'applet',
+  'form',
+  'input',
+  'button',
+  'textarea',
+  'select',
+  'meta',
+  'link',
+  'base',
+  'svg',
+  'math',
+]);
+
+function applySafeSizeAttr(el: HTMLElement, prop: 'width' | 'height', rawVal: string | null): void {
+  if (!rawVal) return;
+  const v = rawVal.trim();
+  if (/^\d{1,4}%$/.test(v)) {
+    el.style[prop] = v;
+  } else if (/^\d{1,4}(?:px)?$/i.test(v)) {
+    const num = parseInt(v, 10);
+    if (num > 0) {
+      if (el.tagName === 'IMG' && prop === 'width') {
+        el.style.maxWidth = `${num}px`;
+        el.style.width = '100%';
+      } else {
+        el.style[prop] = `${num}px`;
+      }
+    }
+  }
+}
+
+/**
+ * Renders rich HTML containers (`<table width="100%">`, `<div align="center">`, `<figure>`,
+ * `<details>`, `<p align="center">`) via a strict whitelist DOM sanitizer and wires ALL internal
+ * `<img>` elements through Amark's authenticated media pipeline (`attachMediaImageElement`).
+ * Returns a cleanup callback when rendered, or `null` if the HTML block is non-previewable (e.g. `<iframe>`).
+ */
+function renderSafeRichHtmlBlock(
+  hostDom: HTMLElement,
+  rawHtml: string,
+  getMediaContext?: () => MediaPreviewRuntimeContext
+): (() => void) | null {
+  if (typeof DOMParser === 'undefined' || typeof document === 'undefined') return null;
+  const trimmed = rawHtml.trim();
+  if (!trimmed || /^<(?:iframe|video|audio|script|style|object|embed)\b/i.test(trimmed)) {
+    return null;
+  }
+
+  let parsed: Document;
+  try {
+    parsed = new DOMParser().parseFromString(trimmed, 'text/html');
+  } catch {
+    return null;
+  }
+
+  const cleanups: Array<() => void> = [];
+  let visibleContentCount = 0;
+
+  const sanitizeNode = (srcNode: globalThis.Node): globalThis.Node | null => {
+    if (srcNode.nodeType === 3) {
+      const txt = srcNode.textContent ?? '';
+      if (txt.trim()) visibleContentCount += 1;
+      return document.createTextNode(txt);
+    }
+    if (srcNode.nodeType !== 1) return null;
+
+    const srcEl = srcNode as Element;
+    const tag = srcEl.tagName.toLowerCase();
+    if (FORBIDDEN_HTML_PREVIEW_TAGS.has(tag)) return null;
+
+    if (!SAFE_HTML_PREVIEW_TAGS.has(tag)) {
+      const frag = document.createDocumentFragment();
+      srcEl.childNodes.forEach((ch) => {
+        const cleanCh = sanitizeNode(ch);
+        if (cleanCh) frag.appendChild(cleanCh);
+      });
+      return frag;
+    }
+
+    if (tag === 'img') {
+      const rawSrc = (srcEl.getAttribute('src') ?? '').trim();
+      if (!rawSrc) return null;
+      const img = document.createElement('img');
+      img.className = 'vmark-inline-img';
+      img.loading = 'lazy';
+      img.decoding = 'async';
+      img.alt = srcEl.getAttribute('alt') ?? '';
+      const title = srcEl.getAttribute('title');
+      if (title) img.title = title;
+      applySafeSizeAttr(img, 'width', srcEl.getAttribute('width'));
+      applySafeSizeAttr(img, 'height', srcEl.getAttribute('height'));
+      visibleContentCount += 1;
+      cleanups.push(attachMediaImageElement(img, rawSrc, getMediaContext));
+      return img;
+    }
+
+    const outEl = document.createElement(tag);
+    if (tag === 'a') {
+      const rawHref = (srcEl.getAttribute('href') ?? '').trim();
+      if (rawHref && !/^\s*(?:javascript|vbscript|data):/i.test(rawHref)) {
+        outEl.setAttribute('href', rawHref);
+      }
+      outEl.addEventListener('click', (e) => {
+        e.preventDefault();
+      });
+    } else if (tag === 'details') {
+      if (srcEl.hasAttribute('open')) outEl.setAttribute('open', '');
+    }
+
+    const align = srcEl.getAttribute('align')?.toLowerCase();
+    if (align === 'left' || align === 'center' || align === 'right') {
+      outEl.style.textAlign = align;
+    }
+    const valign = srcEl.getAttribute('valign')?.toLowerCase();
+    if ((tag === 'td' || tag === 'th' || tag === 'tr') && (valign === 'top' || valign === 'middle' || valign === 'bottom')) {
+      outEl.style.verticalAlign = valign;
+    }
+    if (tag === 'td' || tag === 'th') {
+      const colspan = parseInt(srcEl.getAttribute('colspan') ?? '', 10);
+      const rowspan = parseInt(srcEl.getAttribute('rowspan') ?? '', 10);
+      if (colspan > 1 && colspan <= 24) outEl.setAttribute('colspan', String(colspan));
+      if (rowspan > 1 && rowspan <= 48) outEl.setAttribute('rowspan', String(rowspan));
+    }
+    if (tag === 'table' || tag === 'td' || tag === 'th' || tag === 'div' || tag === 'p') {
+      applySafeSizeAttr(outEl, 'width', srcEl.getAttribute('width'));
+    }
+
+    srcEl.childNodes.forEach((ch) => {
+      const cleanCh = sanitizeNode(ch);
+      if (cleanCh) outEl.appendChild(cleanCh);
+    });
+    return outEl;
+  };
+
+  const wrapper = document.createElement('div');
+  wrapper.className = 'vmark-html-preview';
+  parsed.body.childNodes.forEach((ch) => {
+    const cleanCh = sanitizeNode(ch);
+    if (cleanCh) wrapper.appendChild(cleanCh);
+  });
+
+  if (visibleContentCount === 0) {
+    cleanups.forEach((fn) => fn());
+    return null;
+  }
+
+  hostDom.appendChild(wrapper);
+  return () => {
+    for (const fn of cleanups) {
+      fn();
+    }
+  };
 }
 
 export function parseObsidianEmbed(raw: string): {
@@ -121,9 +340,9 @@ function attachMediaImageElement(
         src: rawSrc,
       });
       if (destroyed) return;
-      if (res.ok && res.base64 && res.mimeType) {
+      if (res.ok && res.mimeType && (res.blobUrl || res.base64)) {
         revoke();
-        activeBlobUrl = base64ToBlobUrl(res.base64, res.mimeType);
+        activeBlobUrl = res.blobUrl ?? base64ToBlobUrl(res.base64!, res.mimeType);
         imgEl.classList.remove('is-broken');
         imgEl.src = activeBlobUrl;
       } else {
@@ -152,11 +371,7 @@ function attachMediaImageElement(
   }
 
   imgEl.addEventListener('error', () => {
-    if (
-      destroyed ||
-      triedRpc ||
-      (/^https?:\/\//i.test(rawSrc) && Boolean(getMediaContext?.()?.wsPort))
-    ) {
+    if (destroyed || triedRpc || /^(?:data:|blob:)/i.test(rawSrc)) {
       imgEl.classList.add('is-broken');
       return;
     }
@@ -706,6 +921,11 @@ export const RawMarkdownBlock = Node.create<PassthroughExtensionOptions, Passthr
             dom.appendChild(img);
             return;
           }
+          const richCleanup = renderSafeRichHtmlBlock(dom, raw, this.options.getMediaContext);
+          if (richCleanup) {
+            cleanupImg = richCleanup;
+            return;
+          }
           const imgInfo = extractFirstHtmlImgAttr(raw);
           if (imgInfo) {
             const img = document.createElement('img');
@@ -1050,6 +1270,23 @@ export const RawMarkdownInline = Node.create<PassthroughExtensionOptions, Passth
           const m = /^\[([^\]]+)\]\s*\[([^\]]*)\]$/.exec(raw);
           dom.textContent = m ? m[1] : raw;
           return;
+        }
+
+        if (kind === 'html_inline') {
+          const imgInfo = extractFirstHtmlImgAttr(raw);
+          if (imgInfo) {
+            dom.className = `vmark-raw-inline is-${kind} is-inline-img-wrap`;
+            const img = document.createElement('img');
+            img.className = 'vmark-inline-img is-inline-badge';
+            img.loading = 'lazy';
+            img.decoding = 'async';
+            img.alt = imgInfo.alt;
+            if (imgInfo.width) applySafeSizeAttr(img, 'width', imgInfo.width);
+            if (imgInfo.height) applySafeSizeAttr(img, 'height', imgInfo.height);
+            dom.appendChild(img);
+            cleanupImg = attachMediaImageElement(img, imgInfo.src, this.options.getMediaContext);
+            return;
+          }
         }
 
         dom.textContent = raw;

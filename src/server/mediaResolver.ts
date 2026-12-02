@@ -247,7 +247,41 @@ export function isPrivateOrBlockedIp(ip: string): boolean {
   return false;
 }
 
-async function resolveAndPinPublicIp(parsed: URL): Promise<{ address: string; family: 4 | 6 }> {
+/**
+ * Detects `198.18.0.0/15` (and its IPv4-mapped `::ffff:198.18.x.x` / SIIT `::ffff:0:198.18.x.x` IPv6 forms)
+ * assigned by Clash / Mihomo / Stash / Surge / Shadowrocket TUN Fake-IP DNS on macOS & Windows.
+ * Note: Raw literal IP URLs (`https://198.18.0.1/`) and plain `http:` remain blocked by `isPrivateOrBlockedIp`;
+ * this helper is ONLY consulted for `https:` requests to verified non-IP public domain names where
+ * mandatory TLS CA + SNI hostname verification (`rejectUnauthorized: true`) prevents local SSRF.
+ */
+export function isTunFakeIpAddress(ip: string): boolean {
+  const clean = ip.replace(/^\[|\]$/g, '').trim();
+  const v4 = parseIpv4Bytes(clean);
+  if (v4) {
+    return v4[0] === 198 && (v4[1] === 18 || v4[1] === 19);
+  }
+  const v6 = parseIpv6Bytes(clean);
+  if (!v6) return false;
+  const isMappedV4 =
+    v6.slice(0, 10).every((x) => x === 0) && v6[10] === 0xff && v6[11] === 0xff;
+  const isSiitTranslatedV4 =
+    v6.slice(0, 8).every((x) => x === 0) &&
+    v6[8] === 0xff &&
+    v6[9] === 0xff &&
+    v6[10] === 0x00 &&
+    v6[11] === 0x00;
+  if (isMappedV4 || isSiitTranslatedV4) {
+    return v6[12] === 198 && (v6[13] === 18 || v6[13] === 19);
+  }
+  return false;
+}
+
+interface PinnedLookupResult {
+  primary: { address: string; family: 4 | 6 };
+  candidates: Array<{ address: string; family: 4 | 6 }>;
+}
+
+async function resolveAndPinPublicIp(parsed: URL): Promise<PinnedLookupResult> {
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
     throw new Error('Unsupported URL protocol');
   }
@@ -266,27 +300,46 @@ async function resolveAndPinPublicIp(parsed: URL): Promise<{ address: string; fa
     if (isPrivateOrBlockedIp(hostname)) {
       throw new Error('Blocked private or loopback IP');
     }
-    return { address: hostname, family: ipVer };
+    const single: { address: string; family: 4 | 6 } = {
+      address: hostname,
+      family: ipVer === 6 ? 6 : 4,
+    };
+    return { primary: single, candidates: [single] };
   }
   const records = await dns.lookup(hostname, { all: true });
   if (!records || records.length === 0) {
     throw new Error('DNS resolution failed');
   }
+  const isHttpsPublicDomain = parsed.protocol === 'https:' && hostname.includes('.');
   for (const rec of records) {
     if (isPrivateOrBlockedIp(rec.address)) {
+      if (isHttpsPublicDomain && isTunFakeIpAddress(rec.address)) {
+        continue;
+      }
       throw new Error('Blocked private DNS target');
     }
   }
-  const primary = records[0];
-  return {
-    address: primary.address,
-    family: primary.family === 6 ? 6 : 4,
-  };
+
+  const normalized: Array<{ address: string; family: 4 | 6 }> = records.map((r) => ({
+    address: r.address,
+    family: r.family === 6 ? 6 : 4,
+  }));
+  // Prefer genuine public IP first; when all records are TUN Fake-IPs, prefer native IPv4 `198.18.x.x` over SIIT `::ffff:0:...`
+  const directPublic = normalized.find((r) => !isPrivateOrBlockedIp(r.address));
+  const preferredV4Fake = normalized.find((r) => r.family === 4 && isTunFakeIpAddress(r.address));
+  const primary = directPublic ?? preferredV4Fake ?? normalized[0];
+  // Keep all SSRF-validated candidates (with `primary` first, dropping SIIT `::ffff:0:` duplicates when IPv4 Fake-IP exists)
+  // so Node Happy Eyeballs (`autoSelectFamily`) works seamlessly on direct dual-stack networks!
+  const filteredCandidates = preferredV4Fake
+    ? normalized.filter((r) => !(r.family === 6 && isTunFakeIpAddress(r.address)))
+    : normalized;
+  const ordered = [primary, ...filteredCandidates.filter((r) => r.address !== primary.address)];
+  return { primary, candidates: ordered };
 }
 
 function requestWithPinnedIp(
   parsed: URL,
-  pinned: { address: string; family: 4 | 6 }
+  pinned: PinnedLookupResult
 ): Promise<{
   statusCode: number;
   headers: http.IncomingHttpHeaders;
@@ -305,13 +358,18 @@ function requestWithPinnedIp(
         path: `${parsed.pathname}${parsed.search}`,
         method: 'GET',
         timeout: REMOTE_FETCH_TIMEOUT_MS,
-        ...(isHttps && !net.isIP(cleanHost) ? { servername: cleanHost } : {}),
+        ...(isHttps
+          ? {
+              rejectUnauthorized: true,
+              ...(!net.isIP(cleanHost) ? { servername: cleanHost } : {}),
+            }
+          : {}),
         lookup: (_host, opts, cb) => {
           const allOpt = typeof opts === 'object' && opts !== null && 'all' in opts && opts.all;
           if (allOpt) {
-            cb(null, [{ address: pinned.address, family: pinned.family }]);
+            cb(null, pinned.candidates);
           } else {
-            cb(null, pinned.address, pinned.family);
+            cb(null, pinned.primary.address, pinned.primary.family);
           }
         },
         headers: {
@@ -388,7 +446,7 @@ async function fetchRemoteImageSafe(rawUrl: string): Promise<ResolvedMediaResult
         return { ok: false, status: 400, error: 'Invalid image URL' };
       }
 
-      let pinned: { address: string; family: 4 | 6 };
+      let pinned: PinnedLookupResult;
       try {
         pinned = await resolveAndPinPublicIp(parsed);
       } catch (err) {

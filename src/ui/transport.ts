@@ -69,6 +69,8 @@ export class AdaptiveEditorTransport {
     pendingDirective?: PendingHookDirective | null;
   } | null = null;
   private syncDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  private activeMediaRpcCount = 0;
+  private mediaRpcQueue: Array<() => void> = [];
 
   constructor(
     app: App,
@@ -809,36 +811,108 @@ export class AdaptiveEditorTransport {
     if (snap && snap.workspace) this.deliverSnapshot(snap as unknown as DocumentSnapshot);
   }
 
+  private async withMediaRpcPermit<T>(isRemoteHttp: boolean, task: () => Promise<T>): Promise<T> {
+    const MAX_CONCURRENT_MEDIA_RPC = 2;
+    if (this.activeMediaRpcCount >= MAX_CONCURRENT_MEDIA_RPC) {
+      await new Promise<void>((resolve) => {
+        // Prioritize fast local disk images ahead of potentially slow external `https://` fetches
+        if (isRemoteHttp) {
+          this.mediaRpcQueue.push(resolve);
+        } else {
+          this.mediaRpcQueue.unshift(resolve);
+        }
+      });
+    }
+    this.activeMediaRpcCount += 1;
+    try {
+      return await task();
+    } finally {
+      this.activeMediaRpcCount = Math.max(0, this.activeMediaRpcCount - 1);
+      const next = this.mediaRpcQueue.shift();
+      if (next) next();
+    }
+  }
+
   async readMediaFallback(params: {
     docId?: string;
     docPath?: string | null;
     src: string;
-  }): Promise<{ ok: boolean; mimeType?: string; base64?: string; error?: string }> {
+  }): Promise<{
+    ok: boolean;
+    mimeType?: string;
+    base64?: string;
+    blobUrl?: string;
+    error?: string;
+  }> {
     if (this.destroyed) return { ok: false, error: 'Transport destroyed' };
-    try {
-      const fullArgs: Record<string, unknown> = {
-        ...(this.sessionId ? { sessionId: this.sessionId } : {}),
-        ...(params.docId ? { docId: params.docId } : {}),
-        ...(params.docPath ? { docPath: params.docPath } : {}),
-        src: params.src,
-      };
-      const result = await this.app.callServerTool({
-        name: 'amark_app_read_media',
-        arguments: fullArgs,
-      });
-      const sc = (result.structuredContent ?? {}) as {
-        ok?: boolean;
-        mimeType?: string;
-        base64?: string;
-        error?: string;
-      };
-      if (sc.ok && sc.base64 && sc.mimeType) {
-        return { ok: true, mimeType: sc.mimeType, base64: sc.base64 };
-      }
-      return { ok: false, error: sc.error || 'Media read failed' };
-    } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    const isRemoteHttp = /^https?:\/\//i.test(String(params.src || '').trim());
+    // When `this.wsReady` is true, loopback `/amark-media` on `boot.wsPort` is proven alive —
+    // so an `https://` image error means the remote host itself timed out / 404'd (e.g. direct network
+    // without VPN). Skip a redundant second 12s timeout over RPC!
+    if (isRemoteHttp && this.wsReady && Boolean(this.boot.wsPort)) {
+      return { ok: false, error: 'Remote image unreachable' };
     }
+    return this.withMediaRpcPermit(isRemoteHttp, async () => {
+      if (this.destroyed) return { ok: false, error: 'Transport destroyed' };
+      try {
+        const baseArgs: Record<string, unknown> = {
+          ...(this.sessionId ? { sessionId: this.sessionId } : {}),
+          ...(params.docId ? { docId: params.docId } : {}),
+          ...(params.docPath ? { docPath: params.docPath } : {}),
+          src: params.src,
+        };
+        const firstRes = await this.app.callServerTool({
+          name: 'amark_app_read_media',
+          arguments: { ...baseArgs, chunkIndex: 0 },
+        });
+        const firstSc = (firstRes.structuredContent ?? {}) as {
+          ok?: boolean;
+          mimeType?: string;
+          base64?: string;
+          chunkIndex?: number;
+          totalChunks?: number;
+          error?: string;
+        };
+        if (!firstSc.ok || !firstSc.base64 || !firstSc.mimeType) {
+          return { ok: false, error: firstSc.error || 'Media read failed' };
+        }
+
+        const totalChunks = firstSc.totalChunks ?? 1;
+        if (totalChunks <= 1) {
+          return { ok: true, mimeType: firstSc.mimeType, base64: firstSc.base64 };
+        }
+
+        const decodeB64 = (b64: string): Uint8Array => {
+          const bin = atob(b64);
+          const arr = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i += 1) arr[i] = bin.charCodeAt(i);
+          return arr;
+        };
+
+        const chunks: BlobPart[] = [decodeB64(firstSc.base64) as unknown as BlobPart];
+        for (let idx = 1; idx < totalChunks; idx += 1) {
+          if (this.destroyed) return { ok: false, error: 'Transport destroyed' };
+          const partRes = await this.app.callServerTool({
+            name: 'amark_app_read_media',
+            arguments: { ...baseArgs, chunkIndex: idx },
+          });
+          const partSc = (partRes.structuredContent ?? {}) as {
+            ok?: boolean;
+            base64?: string;
+            error?: string;
+          };
+          if (!partSc.ok || !partSc.base64) {
+            return { ok: false, error: partSc.error || `Media chunk ${idx} failed` };
+          }
+          chunks.push(decodeB64(partSc.base64) as unknown as BlobPart);
+        }
+
+        const blobUrl = URL.createObjectURL(new Blob(chunks, { type: firstSc.mimeType }));
+        return { ok: true, mimeType: firstSc.mimeType, blobUrl };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    });
   }
 
   async readCanvasFallback(params: {

@@ -2720,10 +2720,51 @@ body,
   user-select: all;
 }
 
-.vmark-raw-block.is-html_block:has(img) {
-  padding: 4px;
+.vmark-raw-block.is-html_block:has(img),
+.vmark-raw-block.is-html_block:has(.vmark-html-preview) {
+  padding: 4px 0;
   background: transparent;
   border: none;
+  user-select: text;
+}
+
+.vmark-html-preview {
+  width: 100%;
+  overflow-x: auto;
+  font-family: var(--font-sans);
+  color: var(--text-primary);
+}
+
+.vmark-html-preview table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 4px 0;
+}
+
+.vmark-html-preview th,
+.vmark-html-preview td {
+  padding: 8px 10px;
+  border: 1px solid var(--border-secondary);
+  vertical-align: top;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.vmark-html-preview td p {
+  margin: 6px 0 2px;
+}
+
+.vmark-raw-inline.is-inline-img-wrap {
+  padding: 0;
+  background: transparent;
+  border: none;
+  vertical-align: middle;
+}
+
+.vmark-inline-img.is-inline-badge {
+  display: inline-block;
+  margin: 2px 3px 2px 0;
+  vertical-align: middle;
 }
 
 .vmark-raw-badge {

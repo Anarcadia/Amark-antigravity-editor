@@ -2,6 +2,13 @@
 
 All notable changes to **Amark** (`Amark-antigravity-editor`) are documented in this file.
 
+## [0.5.0-beta.2] - 2026-12-02
+
+### Public Beta — HTML `<table>` Multi-Image Gallery Rendering, Clash/Stash TUN Fake-IP Badge Support & `<1 MiB` Chunked Image RPC Fallback
+- **Lossless HTML `<table>` / `<p align>` Protection & Multi-Image Gallery Preview (`renderSafeRichHtmlBlock`)**: Added `'table'`, `'picture'`, and attributed `<p ...>` to `scanBalancedHtmlBlocks` so multi-column HTML showcase tables (`<table width="100%"><tr><td><a href="..."><img .../></a><p>...</p></td></tr></table>`) roundtrip 100% byte-for-byte without fragmenting into inline capsules or indented code blocks, and upgraded `RawMarkdownBlock` + `RawMarkdownInline` with a strict whitelist DOM sanitizer that renders all internal `<img>` screenshots, inline badge images, and formatted descriptions cleanly in WYSIWYG.
+- **Clash / Stash / Mihomo / Shadowrocket TUN Fake-IP (`198.18.0.0/15`) HTTPS Remote Image Compatibility**: Allowed TLS-verified `https:` requests (`rejectUnauthorized: true` + SNI `servername`) to non-IP public domains (`img.shields.io`, `raw.githubusercontent.com`, etc.) when system DNS returns TUN Fake-IPs (`198.18.0.0/15` / `::ffff:0:c612:...`), while keeping raw literal IP and plain `http:` SSRF blocks intact.
+- **Chunked `< 512 KB` Media RPC Streaming & 2-Slot Concurrency Semaphore (`amark_app_read_media`)**: Upgraded `amark_app_read_media` and `AmarkTransport.readMediaFallback()` with `512 KB` chunked streaming (`< 700 KB` base64 per IPC frame, safely beneath Antigravity's `1 MiB` `CallToolResult` ceiling), a 2-permit RPC concurrency queue (keeping 2 of 4 host IPC slots free for live typing), `https://` RPC failover after hot-update port rotation, and expanded `4,000`-dir workspace resolution for deep monorepos (`22/22` test suites, `114/114` tests passing).
+
 ## [0.5.0-beta.1] - 2026-12-02
 
 ### Public Beta — Visual Diagram Text Selection Q&A (`Mermaid` / `.canvas` / Lightbox) & Mermaid Lightbox Blank-Screen Fix

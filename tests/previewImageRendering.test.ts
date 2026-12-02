@@ -8,7 +8,11 @@ import { describe, expect, it } from 'vitest';
 import { DocumentStore } from '../src/server/documentStore.js';
 import { WsBridgeServer } from '../src/server/wsBridge.js';
 import { createAmarkMcpServer } from '../src/server/mcpServer.js';
-import { isPrivateOrBlockedIp, resolvePreviewMedia } from '../src/server/mediaResolver.js';
+import {
+  isPrivateOrBlockedIp,
+  isTunFakeIpAddress,
+  resolvePreviewMedia,
+} from '../src/server/mediaResolver.js';
 import {
   MarkdownImage,
   buildLoopbackMediaUrl,
@@ -657,6 +661,151 @@ describe('WYSIWYG Preview Local & External Image Rendering + Lossless Roundtrip'
       expect(savedMd).toContain('\\*\\*「非粗体」\\*\\*');
     } finally {
       editor.destroy();
+    }
+  });
+
+  it('renders all images & captions inside multi-column HTML <table> galleries losslessly, recognizes TUN Fake-IPs safely, and streams >1MB images in <512KB RPC chunks', async () => {
+    // 1. TUN Fake-IP classifier keeps raw private IP check intact while recognizing IPv4 & SIIT IPv6 Fake-IPs
+    expect(isPrivateOrBlockedIp('198.18.4.3')).toBe(true);
+    expect(isTunFakeIpAddress('198.18.4.3')).toBe(true);
+    expect(isTunFakeIpAddress('198.19.255.10')).toBe(true);
+    expect(isTunFakeIpAddress('::ffff:0:c612:403')).toBe(true);
+    expect(isTunFakeIpAddress('::ffff:198.18.4.3')).toBe(true);
+    expect(isTunFakeIpAddress('127.0.0.1')).toBe(false);
+    expect(isTunFakeIpAddress('192.168.1.1')).toBe(false);
+    expect(isTunFakeIpAddress('10.0.0.1')).toBe(false);
+
+    // 2. HTML `<table width="100%">` 2-column theme gallery with 4 images & indented `<p>` descriptions
+    const readmeGalleryMd = [
+      '# Theme Gallery',
+      '',
+      '<table width="100%">',
+      '  <tr>',
+      '    <td width="50%" valign="top">',
+      '      <a href="assets/meadow.png"><img src="assets/meadow.png" width="100%" alt="Meadow" /></a>',
+      '      <p><b><code>🌱</code> 草墨石砚</b> — 清爽现代风<br/>细腻描述一。</p>',
+      '    </td>',
+      '    <td width="50%" valign="top">',
+      '      <a href="assets/forest.png"><img src="assets/forest.png" width="100%" alt="Forest" /></a>',
+      '      <p><b><code>🌲</code> 幽林深色</b> — 草木夜间风<br/>细腻描述二。</p>',
+      '    </td>',
+      '  </tr>',
+      '  <tr>',
+      '    <td width="50%" valign="top">',
+      '      <a href="assets/morandi.png"><img src="assets/morandi.png" width="100%" alt="Morandi" /></a>',
+      '      <p><b><code>MO</code> 莫兰迪色</b> — 古典矿物风。</p>',
+      '    </td>',
+      '    <td width="50%" valign="top">',
+      '      <a href="assets/dark.png"><img src="assets/dark.png" width="100%" alt="Dark" /><script>window.__xss = 1;</script></a>',
+      '      <p><b><code>🌙</code> 深色模式</b> — 审阅对比风。</p>',
+      '    </td>',
+      '  </tr>',
+      '</table>',
+      '',
+    ].join('\n');
+
+    const hostEl = document.createElement('div');
+    const editor = new Editor({
+      element: hostEl,
+      extensions: [
+        StarterKit,
+        MarkdownImage,
+        RawMarkdownBlock.configure({
+          getMediaContext: () => ({
+            wsPort: 55111,
+            mediaToken: 'tok_gallery',
+            filePath: '/tmp/theme/README.md',
+          }),
+        }),
+        RawMarkdownInline,
+      ],
+      content: markdownBodyToHtml(readmeGalleryMd),
+    });
+
+    try {
+      const previewImgs = hostEl.querySelectorAll('.vmark-html-preview img.vmark-inline-img');
+      expect(previewImgs.length).toBe(4);
+      expect(hostEl.querySelector('.vmark-html-preview script')).toBeNull();
+      expect(hostEl.querySelector('.vmark-html-preview')?.textContent).toContain('草墨石砚');
+      expect(hostEl.querySelector('.vmark-html-preview')?.textContent).toContain('幽林深色');
+
+      // Saving back to Markdown is 100% byte-for-byte lossless with ZERO `data-amark-raw-inline` leak!
+      const savedGalleryMd = htmlToMarkdownBody(editor.getHTML());
+      expect(savedGalleryMd.trim()).toBe(readmeGalleryMd.trim());
+      expect(savedGalleryMd).not.toContain('data-amark-raw-inline');
+    } finally {
+      editor.destroy();
+    }
+
+    // 3. Multi-MB (`1.3 MB` > `512 KB`) PNG streams cleanly in `< 512 KB` chunks over `amark_app_read_media` RPC!
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'amark-chunk-media-'));
+    const wsDir = path.join(tmpDir, 'ws');
+    const assetsDir = path.join(wsDir, 'assets');
+    const dataDir = path.join(tmpDir, 'data');
+    fs.mkdirSync(assetsDir, { recursive: true });
+    fs.mkdirSync(dataDir, { recursive: true });
+
+    // Construct a 1.3 MB buffer starting with valid PNG magic bytes
+    const largePng = Buffer.alloc(1300 * 1024, 0x42);
+    TINY_PNG.copy(largePng, 0);
+    fs.writeFileSync(path.join(assetsDir, 'huge-preview.png'), largePng);
+    const readmePath = path.join(wsDir, 'README.md');
+    fs.writeFileSync(readmePath, '# Demo\n\n![](assets/huge-preview.png)\n', 'utf8');
+
+    const store = new DocumentStore({ dataDir, workspaceDir: wsDir });
+    const snap = store.openFile(readmePath, { sessionId: 'sess_chunk_img' });
+    const mcpServer = createAmarkMcpServer({
+      store,
+      resolveHtml: () => '<html></html>',
+    });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'test-client', version: '1.0.0' });
+    await Promise.all([mcpServer.connect(serverTransport), client.connect(clientTransport)]);
+
+    try {
+      const c0 = await client.callTool({
+        name: 'amark_app_read_media',
+        arguments: {
+          sessionId: 'sess_chunk_img',
+          docId: snap.docId,
+          src: 'assets/huge-preview.png',
+          chunkIndex: 0,
+        },
+      });
+      const sc0 = c0.structuredContent as {
+        ok: boolean;
+        mimeType: string;
+        base64: string;
+        chunkIndex: number;
+        totalChunks: number;
+        totalBytes: number;
+      };
+      expect(sc0.ok).toBe(true);
+      expect(sc0.totalChunks).toBe(3);
+      expect(sc0.totalBytes).toBe(largePng.byteLength);
+      // Every single chunk's JSON response stays strictly under Antigravity's 1 MiB IPC limit!
+      expect(sc0.base64.length).toBeLessThan(750 * 1024);
+
+      const parts: Buffer[] = [Buffer.from(sc0.base64, 'base64')];
+      for (let idx = 1; idx < sc0.totalChunks; idx += 1) {
+        const ci = await client.callTool({
+          name: 'amark_app_read_media',
+          arguments: {
+            sessionId: 'sess_chunk_img',
+            docId: snap.docId,
+            src: 'assets/huge-preview.png',
+            chunkIndex: idx,
+          },
+        });
+        const sci = ci.structuredContent as { ok: boolean; base64: string };
+        expect(sci.ok).toBe(true);
+        parts.push(Buffer.from(sci.base64, 'base64'));
+      }
+      expect(Buffer.concat(parts).equals(largePng)).toBe(true);
+    } finally {
+      await client.close().catch(() => undefined);
+      await mcpServer.close().catch(() => undefined);
+      fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 });

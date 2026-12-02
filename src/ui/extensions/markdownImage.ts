@@ -15,7 +15,13 @@ export interface MediaPreviewRuntimeContext {
     docId?: string;
     docPath?: string | null;
     src: string;
-  }) => Promise<{ ok: boolean; mimeType?: string; base64?: string; error?: string }>;
+  }) => Promise<{
+    ok: boolean;
+    mimeType?: string;
+    base64?: string;
+    blobUrl?: string;
+    error?: string;
+  }>;
   fetchCanvasViaRpc?: (params: {
     docId?: string;
     docPath?: string | null;
@@ -206,9 +212,9 @@ export const MarkdownImage = Node.create<MarkdownImageOptions, MarkdownImageStor
           });
           if (destroyed || lastAppliedKey !== keyAtStart) return;
 
-          if (res.ok && res.base64 && res.mimeType) {
+          if (res.ok && res.mimeType && (res.blobUrl || res.base64)) {
             revokeBlob();
-            activeBlobUrl = base64ToBlobUrl(res.base64, res.mimeType);
+            activeBlobUrl = res.blobUrl ?? base64ToBlobUrl(res.base64!, res.mimeType);
             dom.classList.remove('is-broken');
             delete dom.dataset.mediaError;
             dom.src = activeBlobUrl;
@@ -299,11 +305,8 @@ export const MarkdownImage = Node.create<MarkdownImageOptions, MarkdownImageStor
           dom.classList.add('is-broken');
           return;
         }
-        // For remote `https://` URLs that already failed over loopback HTTP, avoid waiting a second 12s timeout via RPC
-        if (/^https?:\/\//i.test(rawSrc) && Boolean(this.options.getMediaContext?.()?.wsPort)) {
-          dom.classList.add('is-broken');
-          return;
-        }
+        // Allow one RPC fallback attempt for BOTH local and remote `https://` images
+        // (essential when loopback `wsPort` changed after a hot-update / MCP server restart!)
         if (triedRpcForKey !== lastAppliedKey) {
           triedRpcForKey = lastAppliedKey;
           void tryRpcFallback(rawSrc, lastAppliedKey);

@@ -135,6 +135,8 @@ function hasBalancedRubyTags(text: string, isExcluded: (s: number, e: number) =>
  * so nested same-name tags are never truncated at the first inner closing tag (`P0-3`).
  */
 const BLOCK_HTML_TAG_NAMES = new Set([
+  'table',
+  'picture',
   'details',
   'figure',
   'div',
@@ -146,6 +148,7 @@ const BLOCK_HTML_TAG_NAMES = new Set([
   'svg',
   'center',
   'callout',
+  'p',
 ]);
 
 function scanBalancedHtmlBlocks(
@@ -154,7 +157,7 @@ function scanBalancedHtmlBlocks(
 ): OffsetRange[] {
   const results: OffsetRange[] = [];
   const openTagRe =
-    /<(details|figure|div|section|aside|iframe|video|audio|svg|center|callout)\b[^>]*>/gi;
+    /<(table|picture|details|figure|div|section|aside|iframe|video|audio|svg|center|callout)\b[^>]*>|<(p)\s+[^>\n]+>/gi;
 
   let searchFrom = 0;
   while (searchFrom < text.length) {
@@ -175,7 +178,7 @@ function scanBalancedHtmlBlocks(
       continue;
     }
 
-    const tagName = openMatch[1].toLowerCase();
+    const tagName = (openMatch[1] || openMatch[2] || '').toLowerCase();
     if (!BLOCK_HTML_TAG_NAMES.has(tagName)) {
       searchFrom = openEnd;
       continue;
