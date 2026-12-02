@@ -175,6 +175,37 @@ function decodeFileUriToPath(uriWithoutHash: string): string {
   return `//${decodedUnc}`;
 }
 
+function stripTrailingSentencePunctuation(input: string): string {
+  const isPathOrUri = looksLikePathOrUriTarget(input);
+  if (!isPathOrUri) return input;
+  let cur = input.trim();
+  // Strip trailing CJK / ASCII prose punctuation accidentally selected after a path in chat
+  cur = cur.replace(/[，。、；！？,;]+$/g, '').trim();
+  // Strip unbalanced trailing closing brackets/parens (e.g. `（见 /Users/.../doc.md）` copied without `（`)
+  const pairs: Array<[string, string]> = [
+    ['（', '）'],
+    ['(', ')'],
+    ['【', '】'],
+    ['[', ']'],
+    ['《', '》'],
+  ];
+  for (let pass = 0; pass < 2; pass++) {
+    let changed = false;
+    for (const [openCh, closeCh] of pairs) {
+      if (cur.endsWith(closeCh)) {
+        const openCount = cur.split(openCh).length - 1;
+        const closeCount = cur.split(closeCh).length - 1;
+        if (closeCount > openCount) {
+          cur = cur.slice(0, -closeCh.length).trim();
+          changed = true;
+        }
+      }
+    }
+    if (!changed) break;
+  }
+  return cur;
+}
+
 export function parseUserFileInput(rawInput: string): ParsedFileInput {
   const raw = String(rawInput ?? '');
   // Take first non-empty line if multiline clipboard text was pasted, strip zero-width chars
@@ -200,7 +231,7 @@ export function parseUserFileInput(rawInput: string): ParsedFileInput {
   let lineAnchor: LineAnchorInfo | null = null;
   let obsidianVaultRef: ObsidianVaultRef | null = null;
 
-  const firstUnwrap = unwrapOuterWrappers(firstLine);
+  const firstUnwrap = unwrapOuterWrappers(stripTrailingSentencePunctuation(firstLine));
   let cur = firstUnwrap.text;
 
   // 1. Unwrap Markdown link `[label](target)` ONLY if `target` looks like a URI or path
@@ -340,8 +371,10 @@ export function parseUserFileInput(rawInput: string): ParsedFileInput {
     };
   } else {
     // 6. Plain path or filename
-    // Unescape POSIX shell backslash sequences (`\ `, `\(`, `\)`, etc.) when clearly a POSIX path
-    if (cur.startsWith('/') || cur.startsWith('~/')) {
+    cur = stripTrailingSentencePunctuation(cur);
+    // Unescape POSIX shell backslash sequences (`\ `, `\(`, `\)`, etc.) on any non-Windows slash path
+    const isWinDriveOrUnc = /^[a-zA-Z]:\\/.test(cur) || cur.startsWith('\\\\');
+    if (!isWinDriveOrUnc && (cur.includes('/') || cur.startsWith('~'))) {
       const unescaped = cur.replace(POSIX_SHELL_ESCAPE_RE, '$1');
       if (unescaped !== cur) {
         cur = unescaped;

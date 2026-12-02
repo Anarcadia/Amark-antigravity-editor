@@ -190,6 +190,111 @@ describe('DocumentStore.probePathInput & cross-workspace session grant', () => {
 
     store.closeWatchers();
   });
+
+  it('resolves partial, leading-slash relative, ancestor-truncated, mouse-clipped, mid-tree, and git-diff paths', () => {
+    const tmpBase = makeTempDir();
+    const fakeUserRoot = path.join(tmpBase, 'yunhanbao');
+    const docsDir = path.join(fakeUserRoot, 'Documents');
+    const wsRoot = path.join(docsDir, 'Root');
+    const issueDir = path.join(wsRoot, 'issue');
+    const deepProjDir = path.join(wsRoot, 'Factory', 'projects', 'Amark-antigravity-editor');
+    const wikiDir = path.join(docsDir, 'Wiki');
+
+    fs.mkdirSync(issueDir, { recursive: true });
+    fs.mkdirSync(deepProjDir, { recursive: true });
+    fs.mkdirSync(wikiDir, { recursive: true });
+
+    const issueDoc = path.join(issueDir, 'issue-D171-vmark-antigravity-mcp-app.md');
+    const projReadme = path.join(deepProjDir, 'README.md');
+    const wikiIndex = path.join(wikiDir, 'INDEX.md');
+    fs.writeFileSync(issueDoc, '# D171\n', 'utf8');
+    fs.writeFileSync(projReadme, '# Amark\n', 'utf8');
+    fs.writeFileSync(wikiIndex, '# Wiki\n', 'utf8');
+
+    const store = new DocumentStore({ dataDir: path.join(tmpBase, 'data') });
+    store.recordConversationWorkspace('conv-root', wsRoot);
+
+    const expectedIssue = path.resolve(issueDoc);
+    const expectedProj = path.resolve(projReadme);
+    const expectedWiki = path.resolve(wikiIndex);
+
+    // Screenshot 1: `/yunhanbao/Documents/Root/issue/issue-D171-vmark-antigravity-mcp-app.md`
+    expect(
+      store.probePathInput(
+        '/yunhanbao/Documents/Root/issue/issue-D171-vmark-antigravity-mcp-app.md',
+        'conv-root'
+      )
+    ).toMatchObject({
+      canOpen: true,
+      canCreate: false,
+      scope: 'workspace',
+      resolvedPath: expectedIssue,
+    });
+
+    // Screenshot 2: `/issue/issue-D171-vmark-antigravity-mcp-app.md` (leading slash workspace-relative)
+    expect(
+      store.probePathInput('/issue/issue-D171-vmark-antigravity-mcp-app.md', 'conv-root')
+    ).toMatchObject({
+      canOpen: true,
+      canCreate: false,
+      scope: 'workspace',
+      resolvedPath: expectedIssue,
+    });
+
+    // Workspace-prefixed (`Root/issue/...` and `/Root/issue/...`) & Documents-prefixed (`/Documents/Root/...`)
+    expect(
+      store.probePathInput('Root/issue/issue-D171-vmark-antigravity-mcp-app.md', 'conv-root')
+        .resolvedPath
+    ).toBe(expectedIssue);
+    expect(
+      store.probePathInput(
+        '/Documents/Root/issue/issue-D171-vmark-antigravity-mcp-app.md',
+        'conv-root'
+      ).resolvedPath
+    ).toBe(expectedIssue);
+
+    // Mouse-selection clipped first characters (`unhanbao/Documents/...`, `oot/issue/...`, `ssue/issue-D171...`)
+    expect(
+      store.probePathInput(
+        'unhanbao/Documents/Root/issue/issue-D171-vmark-antigravity-mcp-app.md',
+        'conv-root'
+      ).resolvedPath
+    ).toBe(expectedIssue);
+    expect(
+      store.probePathInput('oot/issue/issue-D171-vmark-antigravity-mcp-app.md', 'conv-root')
+        .resolvedPath
+    ).toBe(expectedIssue);
+    expect(
+      store.probePathInput('ssue/issue-D171-vmark-antigravity-mcp-app.md', 'conv-root')
+        .resolvedPath
+    ).toBe(expectedIssue);
+
+    // Mid-tree partial subpath (`Amark-antigravity-editor/README.md` skipping `Factory/projects/`)
+    // & single-segment leading-slash filename (`/issue-D171-vmark-antigravity-mcp-app.md`)
+    expect(
+      store.probePathInput('Amark-antigravity-editor/README.md', 'conv-root').resolvedPath
+    ).toBe(expectedProj);
+    expect(
+      store.probePathInput('/issue-D171-vmark-antigravity-mcp-app.md', 'conv-root').resolvedPath
+    ).toBe(expectedIssue);
+
+    // Git diff prefix `a/...` and trailing prose punctuation `。` / `）`
+    expect(
+      store.probePathInput('a/issue/issue-D171-vmark-antigravity-mcp-app.md。）', 'conv-root')
+        .resolvedPath
+    ).toBe(expectedIssue);
+
+    // Sibling workspace partial path (`/Wiki/INDEX.md` and `Wiki/INDEX`) -> external scope!
+    expect(store.probePathInput('/Wiki/INDEX', 'conv-root')).toMatchObject({
+      canOpen: true,
+      canCreate: false,
+      scope: 'external',
+      appendedMdExt: true,
+      resolvedPath: expectedWiki,
+    });
+
+    store.closeWatchers();
+  });
 });
 
 describe('WorkspaceHome dual-button mutual exclusion UI', () => {

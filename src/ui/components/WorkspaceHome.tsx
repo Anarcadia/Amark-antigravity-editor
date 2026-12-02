@@ -112,7 +112,7 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
 
     const seq = ++probeSeqRef.current;
     const targetInput = newFileName;
-    const delayMs = immediateProbeRef.current ? 0 : 120;
+    const delayMs = immediateProbeRef.current ? 0 : 35;
     immediateProbeRef.current = false;
 
     const timer = window.setTimeout(() => {
@@ -127,7 +127,7 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
     }, delayMs);
 
     return () => window.clearTimeout(timer);
-  }, [newFileName, dirKey, localParsed.kind, onProbePath]);
+  }, [newFileName, dirKey, localParsed.kind, onProbePath, transportKind]);
 
   const activeProbe =
     probeState && probeState.forInput === newFileName && probeState.dirKey === dirKey
@@ -470,7 +470,16 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
                 placeholder={fmt(m.home.createPlaceholder, { dir: relDisplay })}
                 value={newFileName}
                 onPaste={handleInputPaste}
-                onChange={(e) => setNewFileName(e.target.value)}
+                onChange={(e) => {
+                  const nextVal = e.target.value;
+                  if (
+                    Math.abs(nextVal.length - newFileName.length) >= 4 &&
+                    isLikelyAddressInput(nextVal)
+                  ) {
+                    immediateProbeRef.current = true;
+                  }
+                  setNewFileName(nextVal);
+                }}
               />
               {newFileName && (
                 <button

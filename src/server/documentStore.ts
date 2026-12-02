@@ -2100,22 +2100,9 @@ export class DocumentStore {
         };
       }
     } else {
-      let expanded = parsed.cleaned;
-      const home = os.homedir();
-      if (home) {
-        if (expanded === '~') {
-          expanded = home;
-        } else if (expanded.startsWith('~/') || expanded.startsWith('~\\')) {
-          expanded = path.join(home, expanded.slice(2));
-        }
-      }
-      const rawTarget = path.isAbsolute(expanded) ? expanded : path.resolve(dir, expanded);
-      resolved = normalizeCanonicalPath(rawTarget);
-
-      if (!fs.existsSync(resolved) && !path.extname(resolved) && fs.existsSync(`${resolved}.md`)) {
-        resolved = `${resolved}.md`;
-        appendedMdExt = true;
-      }
+      const flexHit = this.resolveFlexibleLocalPath(parsed.cleaned, session, dir);
+      resolved = flexHit.resolved;
+      appendedMdExt = flexHit.appendedMdExt;
     }
 
     const scope = computeScope(resolved);
@@ -2229,6 +2216,362 @@ export class DocumentStore {
       lineAnchor: parsed.lineAnchor,
       reasonCode: 'ok',
     };
+  }
+
+  /**
+   * 6-Tier tolerant path resolver for partial, leading-slash relative, ancestor-truncated,
+   * mouse-selection-clipped, sibling-workspace, and mid-tree subpath inputs.
+   */
+  private resolveFlexibleLocalPath(
+    rawCleaned: string,
+    session: SessionView,
+    dir: string
+  ): { resolved: string; appendedMdExt: boolean } {
+    const home = os.homedir();
+    const isCaseInsensitive = process.platform === 'win32' || process.platform === 'darwin';
+    const fold = (s: string) => (isCaseInsensitive ? s.toLowerCase() : s);
+    const hasTrailingSlash = /[\\/]$/.test(rawCleaned);
+    const preferFileOverDir = !hasTrailingSlash;
+
+    let firstDirHit: { resolved: string; appendedMdExt: boolean } | null = null;
+    const seenProbed = new Set<string>();
+
+    const checkCandidate = (
+      candRaw: string
+    ): { resolved: string; appendedMdExt: boolean; isFile: boolean } | null => {
+      if (!candRaw) return null;
+      const norm = normalizeCanonicalPath(candRaw);
+      if (path.parse(norm).root === norm) return null;
+      const key = pathComparisonKey(norm);
+      if (seenProbed.has(key)) return null;
+      seenProbed.add(key);
+
+      if (!path.extname(norm) && preferFileOverDir && fs.existsSync(`${norm}.md`)) {
+        try {
+          if (fs.statSync(`${norm}.md`).isFile()) {
+            return { resolved: `${norm}.md`, appendedMdExt: true, isFile: true };
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      if (fs.existsSync(norm)) {
+        try {
+          const st = fs.statSync(norm);
+          if (st.isFile()) {
+            return { resolved: norm, appendedMdExt: false, isFile: true };
+          }
+          if (st.isDirectory()) {
+            const dirRes = { resolved: norm, appendedMdExt: false, isFile: false };
+            if (!firstDirHit) {
+              firstDirHit = { resolved: norm, appendedMdExt: false };
+            }
+            return dirRes;
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      if (!path.extname(norm) && fs.existsSync(`${norm}.md`)) {
+        try {
+          if (fs.statSync(`${norm}.md`).isFile()) {
+            return { resolved: `${norm}.md`, appendedMdExt: true, isFile: true };
+          }
+        } catch {
+          // ignore
+        }
+      }
+      return null;
+    };
+
+    // Tier 1: Exact literal / `~` expanded / direct `currentDir`-relative path
+    let expanded = rawCleaned;
+    if (home) {
+      if (expanded === '~') {
+        expanded = home;
+      } else if (expanded.startsWith('~/') || expanded.startsWith('~\\')) {
+        expanded = path.join(home, expanded.slice(2));
+      }
+    }
+    const defaultLiteral = normalizeCanonicalPath(
+      path.isAbsolute(expanded) ? expanded : path.resolve(dir, expanded)
+    );
+    const tier1 = checkCandidate(defaultLiteral);
+    if (tier1?.isFile) return tier1;
+
+    // Strip leading `/`, `\`, `~/`, `./` to inspect relative/truncated segments
+    const strippedLead = rawCleaned
+      .replace(/^(?:~[\\/]+|[\\/]+|(?:\.[\\/])+)+/, '')
+      .replace(/[\\/]+$/, '');
+    if (!strippedLead) {
+      return firstDirHit ?? { resolved: defaultLiteral, appendedMdExt: false };
+    }
+
+    const relPosix = strippedLead.replace(/\\/g, '/').replace(/\/+/g, '/');
+    const segs = relPosix.split('/').filter((s) => s.length > 0 && s !== '.');
+    if (segs.length === 0) {
+      return firstDirHit ?? { resolved: defaultLiteral, appendedMdExt: false };
+    }
+
+    // Tier 2: Leading-slash relative to `currentDir` or `workspaceRoot` (e.g. `/issue/issue-D171.md`),
+    //         Git diff `a/...` / `b/...` prefixes, and missing-leading-slash OS root (`Users/...`)
+    const tier2Bases = [
+      path.join(dir, ...segs),
+      path.join(session.workspaceRoot, ...segs),
+    ];
+    if (segs.length >= 2 && (segs[0] === 'a' || segs[0] === 'b')) {
+      tier2Bases.push(
+        path.join(dir, ...segs.slice(1)),
+        path.join(session.workspaceRoot, ...segs.slice(1))
+      );
+    }
+    tier2Bases.push(path.join(path.parse(session.workspaceRoot).root, ...segs));
+
+    for (const cand of tier2Bases) {
+      const hit = checkCandidate(cand);
+      if (hit?.isFile) return hit;
+    }
+
+    // Collect ordered ancestor chain from `dir`, `workspaceRoot`, `~/Documents`, `~`, and known workspaces
+    const knownRoots = this.conversationBridge.getKnownWorkspaceRoots();
+    const ancestorList: string[] = [];
+    const seenAncKeys = new Set<string>();
+    const collectAncestors = (startDir: string | undefined | null) => {
+      if (!startDir) return;
+      let cur = normalizeCanonicalPath(startDir);
+      for (let depth = 0; depth < 24; depth++) {
+        const parsedRoot = path.parse(cur).root;
+        if (!cur || cur === parsedRoot) break;
+        const k = pathComparisonKey(cur);
+        if (!seenAncKeys.has(k)) {
+          seenAncKeys.add(k);
+          ancestorList.push(cur);
+        }
+        const parent = path.dirname(cur);
+        if (!parent || parent === cur) break;
+        cur = parent;
+      }
+    };
+    collectAncestors(dir);
+    collectAncestors(session.workspaceRoot);
+    if (home) {
+      collectAncestors(path.join(home, 'Documents'));
+      collectAncestors(home);
+    }
+    for (const kr of knownRoots) {
+      collectAncestors(kr);
+    }
+
+    const firstSegFolded = fold(segs[0]);
+
+    // Tier 3A: Exact ancestor-segment overlap (e.g. `/yunhanbao/Documents/Root/issue/...`, `/Documents/Root/...`, `Root/issue/...`)
+    for (const anc of ancestorList) {
+      const ancBase = path.basename(anc);
+      if (ancBase && fold(ancBase) === firstSegFolded) {
+        const cand = segs.length === 1 ? anc : path.join(anc, ...segs.slice(1));
+        const hit = checkCandidate(cand);
+        if (hit?.isFile) return hit;
+      }
+    }
+
+    // Tier 3B: Mouse-selection truncated first segment on ancestor (e.g. `unhanbao/Documents/...`, `sers/yunhanbao/...`, `oot/issue/...`)
+    if (segs.length >= 2 && segs[0].length >= 2) {
+      for (const anc of ancestorList) {
+        const ancBase = path.basename(anc);
+        if (
+          ancBase &&
+          ancBase.length > segs[0].length &&
+          fold(ancBase).endsWith(firstSegFolded)
+        ) {
+          const hit = checkCandidate(path.join(anc, ...segs.slice(1)));
+          if (hit?.isFile) return hit;
+        }
+      }
+    }
+
+    // Tier 4: Parent workspace containers (`~/Documents/Root`, `~/Documents`), `~`, and known workspaces
+    //         (including truncated first child folder name like `ssue/issue-D171.md` -> `issue/issue-D171.md`)
+    const containerRoots: string[] = [];
+    const seenContainerKeys = new Set<string>();
+    const pushContainer = (cDir: string | undefined | null, allowHome = false) => {
+      if (!cDir || !fs.existsSync(cDir)) return;
+      if (!allowHome && this.isBroadSearchParentDir(cDir)) return;
+      const canon = normalizeCanonicalPath(cDir);
+      const k = pathComparisonKey(canon);
+      if (seenContainerKeys.has(k)) return;
+      seenContainerKeys.add(k);
+      containerRoots.push(canon);
+    };
+    pushContainer(dir);
+    pushContainer(session.workspaceRoot);
+    let climbWs = path.dirname(session.workspaceRoot);
+    for (let d = 0; d < 6 && climbWs && climbWs !== path.dirname(climbWs); d++) {
+      if (this.isBroadSearchParentDir(climbWs)) break;
+      pushContainer(climbWs);
+      climbWs = path.dirname(climbWs);
+    }
+    if (home) {
+      pushContainer(path.join(home, 'Documents'));
+      pushContainer(home, true);
+    }
+    for (const kr of knownRoots) {
+      pushContainer(kr);
+    }
+
+    for (const cRoot of containerRoots) {
+      const hit = checkCandidate(path.join(cRoot, ...segs));
+      if (hit?.isFile) return hit;
+    }
+
+    if (segs.length >= 2 && segs[0].length >= 2) {
+      for (const cRoot of containerRoots) {
+        try {
+          const entries = fs.readdirSync(cRoot, { withFileTypes: true });
+          for (const ent of entries) {
+            if (ent.name.startsWith('.') || IGNORED_DIRS.has(ent.name)) continue;
+            if (
+              ent.name.length > segs[0].length &&
+              fold(ent.name).endsWith(firstSegFolded)
+            ) {
+              const hit = checkCandidate(path.join(cRoot, ent.name, ...segs.slice(1)));
+              if (hit?.isFile) return hit;
+            }
+          }
+        } catch {
+          // ignore unreadable container
+        }
+      }
+    }
+
+    // If an earlier tier already matched an existing directory (e.g. `/issue` -> `Root/issue`),
+    // prefer returning that direct directory unless `segs` looks like a document filename/subpath
+    const lastSeg = segs[segs.length - 1];
+    const looksLikeFileQuery = EDITABLE_EXT_RE.test(lastSeg) || !firstDirHit;
+
+    // Tier 5: Session externalGrantedFiles & recentFiles suffix match
+    if (looksLikeFileQuery) {
+      const wantedExactSuffix = fold(`/${relPosix}`);
+      const wantedExactMdSuffix = !path.extname(lastSeg) ? fold(`/${relPosix}.md`) : null;
+      for (const recent of [...(session.externalGrantedFiles ?? []), ...this.recentFiles]) {
+        if (!fs.existsSync(recent)) continue;
+        const normRecentPosix = fold(normalizeCanonicalPath(recent).replace(/\\/g, '/'));
+        if (normRecentPosix.endsWith(wantedExactSuffix)) {
+          const hit = checkCandidate(recent);
+          if (hit?.isFile) return hit;
+        }
+        if (wantedExactMdSuffix && normRecentPosix.endsWith(wantedExactMdSuffix)) {
+          const hit = checkCandidate(recent);
+          if (hit?.isFile) return { ...hit, appendedMdExt: true };
+        }
+      }
+    }
+
+    // Tier 6: Fast bounded BFS subtree suffix search (handles mid-tree partial subpaths like
+    //         `Amark-antigravity-editor/README.md` or `/issue-D171-vmark-antigravity-mcp-app.md`)
+    if (looksLikeFileQuery) {
+      const deadlineMs = Date.now() + 65;
+      const targetLeafFolded = fold(lastSeg);
+      const targetLeafMdFolded = !path.extname(lastSeg) ? fold(`${lastSeg}.md`) : null;
+      const exactSuffix = fold(`/${relPosix}`);
+      const exactSuffixMd = targetLeafMdFolded ? fold(`/${relPosix}.md`) : null;
+      const allowClippedFirstSeg = segs.length >= 2 && segs[0].length >= 2;
+      const clippedSuffix = allowClippedFirstSeg ? fold(relPosix) : null;
+      const clippedSuffixMd =
+        allowClippedFirstSeg && targetLeafMdFolded ? fold(`${relPosix}.md`) : null;
+
+      let clippedFallbackHit: { resolved: string; appendedMdExt: boolean } | null = null;
+      const visitedRealDirs = new Set<string>();
+
+      const searchSubtree = (
+        searchRoot: string,
+        maxDepth: number,
+        maxDirs: number
+      ): { resolved: string; appendedMdExt: boolean } | null => {
+        if (!searchRoot || !fs.existsSync(searchRoot)) return null;
+        let count = 0;
+        const queue: Array<{ d: string; depth: number }> = [{ d: searchRoot, depth: 0 }];
+        while (queue.length > 0 && count < maxDirs) {
+          if (count % 24 === 0 && Date.now() > deadlineMs) break;
+          const cur = queue.shift()!;
+          let realKey = pathComparisonKey(cur.d);
+          try {
+            realKey = pathComparisonKey(fs.realpathSync(cur.d));
+          } catch {
+            // ignore
+          }
+          if (visitedRealDirs.has(realKey)) continue;
+          visitedRealDirs.add(realKey);
+          count += 1;
+
+          let entries: fs.Dirent[];
+          try {
+            entries = fs.readdirSync(cur.d, { withFileTypes: true });
+          } catch {
+            continue;
+          }
+
+          for (const ent of entries) {
+            if (IGNORED_DIRS.has(ent.name) || ent.name.startsWith('.')) continue;
+            const full = path.join(cur.d, ent.name);
+            const kind = resolveDirentKind(full, ent);
+            if (kind === 'file') {
+              const entFolded = fold(ent.name.normalize('NFC'));
+              const isLeafExact = entFolded === targetLeafFolded;
+              const isLeafMd = Boolean(targetLeafMdFolded && entFolded === targetLeafMdFolded);
+              if (!isLeafExact && !isLeafMd) continue;
+
+              const fullNorm = normalizeCanonicalPath(full);
+              const fullPosixFolded = fold(fullNorm.replace(/\\/g, '/'));
+              if (isLeafExact && fullPosixFolded.endsWith(exactSuffix)) {
+                return { resolved: fullNorm, appendedMdExt: false };
+              }
+              if (isLeafMd && exactSuffixMd && fullPosixFolded.endsWith(exactSuffixMd)) {
+                return { resolved: fullNorm, appendedMdExt: true };
+              }
+              if (!clippedFallbackHit) {
+                if (isLeafExact && clippedSuffix && fullPosixFolded.endsWith(clippedSuffix)) {
+                  clippedFallbackHit = { resolved: fullNorm, appendedMdExt: false };
+                } else if (
+                  isLeafMd &&
+                  clippedSuffixMd &&
+                  fullPosixFolded.endsWith(clippedSuffixMd)
+                ) {
+                  clippedFallbackHit = { resolved: fullNorm, appendedMdExt: true };
+                }
+              }
+            } else if (
+              kind === 'directory' &&
+              cur.depth < maxDepth &&
+              isAllowedTraversableDirName(ent.name)
+            ) {
+              queue.push({ d: full, depth: cur.depth + 1 });
+            }
+          }
+        }
+        return null;
+      };
+
+      const inWsHit = searchSubtree(session.workspaceRoot, 5, 1400);
+      if (inWsHit) return inWsHit;
+
+      const wsParent = path.dirname(session.workspaceRoot);
+      if (wsParent && wsParent !== session.workspaceRoot && !this.isBroadSearchParentDir(wsParent)) {
+        const parentHit = searchSubtree(wsParent, 3, 500);
+        if (parentHit) return parentHit;
+      }
+
+      for (const kr of knownRoots) {
+        if (Date.now() > deadlineMs) break;
+        const krHit = searchSubtree(kr, 3, 300);
+        if (krHit) return krHit;
+      }
+
+      if (clippedFallbackHit) return clippedFallbackHit;
+    }
+
+    return firstDirHit ?? { resolved: defaultLiteral, appendedMdExt: false };
   }
 
   private isBroadSearchParentDir(dirPath: string): boolean {

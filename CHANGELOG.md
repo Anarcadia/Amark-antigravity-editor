@@ -2,6 +2,12 @@
 
 All notable changes to **Amark** (`Amark-antigravity-editor`) are documented in this file.
 
+## [0.5.1-beta.2] - 2026-12-02
+
+### Public Beta — 6-Tier Partial / Truncated / Leading-Slash Relative Path Resolution & `35ms` Instant Probing
+- **6-Tier Partial & Truncated Path Resolver (`resolveFlexibleLocalPath`)**: Upgraded `DocumentStore.probePathInput()` so partial and imperfect path copies resolve effortlessly across 6 priority tiers: (1) literal / `~/` / current-folder paths, (2) leading-slash workspace-relative paths (`/issue/issue-D171-...md`), `git diff` `a/`/`b/` prefixes, and missing-leading-slash OS paths (`Users/...`), (3) ancestor-chain overlap (`/yunhanbao/Documents/Root/...`, `/Documents/Root/...`, `Root/issue/...`) plus mouse-selection clipped first segments (`unhanbao/Documents/...`, `oot/issue/...`, `ssue/issue-D171-...`), (4) parent & sibling workspace containers (`/Wiki/INDEX.md`, `~/Dropbox/...`), (5) session recent/granted suffix matches, and (6) fast bounded subtree suffix search for mid-tree subpaths (`Amark-antigravity-editor/README.md` or `/issue-D171-...md`).
+- **Chat Sentence Punctuation Tolerance & `35ms` Snappy Probing**: Automatically strips trailing CJK/ASCII prose punctuation (`。` `，` `；` and unbalanced `）` `】` `》` `)`) accidentally selected after paths in chat, lowers typing probe debounce from `120ms` to `35ms` (`0ms` instant probe on paste or multi-character input), and re-probes automatically on cold-start transport upgrade (`23/23` test suites, `120/120` tests passing).
+
 ## [0.5.1-beta.1] - 2026-12-02
 
 ### Public Beta — Open Document by Path / Link (`打开文档`), Multi-Format Link Tolerance, `#L` Line Jump & Subfolder Shortcut
