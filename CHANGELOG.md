@@ -2,6 +2,14 @@
 
 All notable changes to **Amark** (`Amark-antigravity-editor`) are documented in this file.
 
+## [0.5.1] - 2026-12-02
+
+### Official Release — Open Document by Path / Link (`6-Tier` Smart Resolution), Mermaid & `.canvas` Visual Preview + Text Q&A, Lossless HTML Galleries & Full-Page Auto-Retreat
+- **Workspace Home Open-by-Path / Link (`打开文档` + 6-Tier Tolerant Resolver + `#L` Line Jump)**: Added a mutually exclusive `打开文档` (`Open Doc` / `文書を開く`) button beside `新建文档` in `WorkspaceHome` powered by a 6-tier tolerant path resolver (`pathInputParser.ts` + `resolveFlexibleLocalPath`) that seamlessly handles full paths, leading-slash workspace-relative paths (`/issue/...`), truncated ancestor/mouse-clipped paths (`/yunhanbao/Documents/...`, `unhanbao/...`, `oot/issue/...`), mid-tree subpaths (`Amark-antigravity-editor/README.md`), `file://` / `vscode://` / `obsidian://` / Markdown links, `#L112` & `:112` line auto-scroll, one-click subfolder entry (`进入该目录 →`), and automatic single-file cross-workspace session grants (`35ms` debounce / `0ms` instant paste).
+- **Offline Mermaid Diagrams, Obsidian `.canvas` Whiteboards, Callouts & Native Diagram Text Q&A**: Shipped zero-first-paint-bloat lazy Mermaid v12 SVG cards, Obsidian JSON Canvas Spec 1.0 (`.canvas`) vector whiteboards, 13 Obsidian Callout types, lossless Obsidian footnotes, and full-viewport zoom lightboxes with native node text selection + targeted AI Q&A capsules.
+- **Lossless HTML `<table>` Multi-Image Galleries, `<1 MiB` Chunked Media RPC & Clash Fake-IP Compatibility**: Preserved multi-column HTML showcase tables byte-for-byte with sanitized WYSIWYG image rendering, added `512 KB` chunked `amark_app_read_media` streaming, and supported TLS-verified remote badges under Clash/Stash TUN Fake-IP (`198.18.0.0/15`).
+- **Zero-Credential Native Conversation Activation, Full-Page Retreat & Compact Settings**: Enabled zero-token `ui/message(target="new")` + theme-bridge conversation creation with automatic full-page-to-side-pane retreat, instant cursor-following tooltips, composite Kepano OFM reformat presets, and compact collapsible settings (`23/23` test suites, `120/120` tests passing).
+
 ## [0.5.1-beta.2] - 2026-12-02
 
 ### Public Beta — 6-Tier Partial / Truncated / Leading-Slash Relative Path Resolution & `35ms` Instant Probing
