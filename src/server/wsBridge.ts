@@ -432,6 +432,11 @@ export class WsBridgeServer {
           break;
         case 'bind_session': {
           const sid = this.resolveMsgSession(ws, msg.sessionId);
+          if (sid === 'default') {
+            this.store.onGlobalEntryOpened();
+          } else {
+            this.store.syncGlobalFromSession(sid);
+          }
           this.send(ws, { type: 'state', snapshot: this.store.getSnapshot(sid) });
           break;
         }
@@ -561,6 +566,16 @@ export class WsBridgeServer {
         case 'browse_dir': {
           const sid = this.resolveMsgSession(ws, msg.sessionId);
           const snapshot = this.store.browseDirectory(msg.dirPath, sid);
+          this.send(ws, { type: 'state', snapshot });
+          break;
+        }
+        case 'set_global_workspace': {
+          const sid = this.resolveMsgSession(ws, msg.sessionId);
+          const snapshot = this.store.setGlobalWorkspace({
+            sessionId: sid,
+            workspacePath: msg.workspacePath,
+            pinMode: msg.pinMode,
+          });
           this.send(ws, { type: 'state', snapshot });
           break;
         }

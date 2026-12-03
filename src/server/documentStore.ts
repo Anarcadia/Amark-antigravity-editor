@@ -35,6 +35,7 @@ import {
   type DiskConflictInfo,
   type DocumentSnapshot,
   type GlobalChatHandoff,
+  type KnownWorkspaceItem,
   type LastAiEditInfo,
   type NativeNewConversationPrepared,
   type PathProbeResult,
@@ -294,6 +295,7 @@ export class DocumentStore {
   private persistMetaTimer: ReturnType<typeof setTimeout> | null = null;
   private hostRoots: string[] = [];
   private lastSessionId: string = DEFAULT_SESSION_ID;
+  private manualGlobalWorkspaceOverride: string | null = null;
   private watchersClosed = false;
   private recentFiles: string[] = [];
   private settings: AmarkSettings = { ...DEFAULT_AMARK_SETTINGS };
@@ -655,8 +657,11 @@ export class DocumentStore {
         } else if (!sid) {
           const def = this.sessions.get(DEFAULT_SESSION_ID);
           const latestRoot = this.readHookWorkspaceForSession('_latest');
-          if (def && latestRoot && !isSameFsPath(def.workspaceRoot, latestRoot) && !def.activeDocId) {
-            this.bindSessionWorkspace(DEFAULT_SESSION_ID, latestRoot);
+          if (latestRoot && !this.getEffectivePinnedGlobalWorkspace()) {
+            this.manualGlobalWorkspaceOverride = null;
+            if (def && !isSameFsPath(def.workspaceRoot, latestRoot) && !def.activeDocId) {
+              this.bindSessionWorkspace(DEFAULT_SESSION_ID, latestRoot);
+            }
           }
         }
       });
@@ -860,9 +865,7 @@ export class DocumentStore {
 
     if (!isSameFsPath(existing.workspaceRoot, resolvedRoot)) {
       existing.workspaceRoot = resolvedRoot;
-      if (!isWithinRoot(existing.currentDir, resolvedRoot)) {
-        existing.currentDir = resolvedRoot;
-      }
+      existing.currentDir = resolvedRoot;
       if (existing.activeDocId) {
         const doc = this.docs.get(existing.activeDocId);
         const isGrantedExt =
@@ -878,21 +881,194 @@ export class DocumentStore {
     }
   }
 
+  private getEffectivePinnedGlobalWorkspace(): string | null {
+    const raw = this.settings.pinnedGlobalWorkspace;
+    if (!raw || typeof raw !== 'string') return null;
+    const trimmed = raw.trim();
+    if (!trimmed || isInternalPluginOrHiddenDir(trimmed)) return null;
+    try {
+      if (fs.existsSync(trimmed) && fs.statSync(trimmed).isDirectory()) {
+        return normalizeCanonicalPath(trimmed);
+      }
+    } catch {
+      // ignore inaccessible path
+    }
+    return null;
+  }
+
+  private recordSavedGlobalWorkspace(dirPath: string): void {
+    if (!dirPath || isInternalPluginOrHiddenDir(dirPath)) return;
+    const canon = normalizeCanonicalPath(dirPath);
+    const key = pathComparisonKey(canon);
+    const prev = Array.isArray(this.settings.savedGlobalWorkspaces)
+      ? this.settings.savedGlobalWorkspaces
+      : [];
+    const deduped = [
+      canon,
+      ...prev.filter((p) => {
+        if (!p || isInternalPluginOrHiddenDir(p)) return false;
+        return pathComparisonKey(normalizeCanonicalPath(p)) !== key;
+      }),
+    ].slice(0, 15);
+    this.settings.savedGlobalWorkspaces = deduped;
+  }
+
+  private collectKnownWorkspaces(currentRoot: string): KnownWorkspaceItem[] {
+    const out: KnownWorkspaceItem[] = [];
+    const seen = new Set<string>();
+    const addCandidate = (rawPath: string | null | undefined) => {
+      if (!rawPath || typeof rawPath !== 'string') return;
+      const trimmed = rawPath.trim();
+      if (!trimmed || isInternalPluginOrHiddenDir(trimmed)) return;
+      try {
+        if (!fs.existsSync(trimmed) || !fs.statSync(trimmed).isDirectory()) return;
+        const canon = normalizeCanonicalPath(trimmed);
+        const key = pathComparisonKey(canon);
+        if (seen.has(key)) return;
+        seen.add(key);
+        out.push({
+          path: canon,
+          name: path.basename(canon) || canon,
+        });
+      } catch {
+        // ignore unreadable dir
+      }
+    };
+
+    addCandidate(currentRoot);
+    addCandidate(this.getEffectivePinnedGlobalWorkspace());
+    addCandidate(this.readHookWorkspaceForSession('_latest'));
+    for (const sess of this.sessions.values()) {
+      addCandidate(sess.workspaceRoot);
+    }
+    for (const saved of this.settings.savedGlobalWorkspaces ?? []) {
+      addCandidate(saved);
+    }
+    for (const host of this.hostRoots) {
+      addCandidate(host);
+    }
+    for (const known of this.conversationBridge.getKnownWorkspaceRoots()) {
+      addCandidate(known);
+    }
+    return out.slice(0, 24);
+  }
+
+  private resolveGlobalTargetRoot(): string | null {
+    if (
+      this.manualGlobalWorkspaceOverride &&
+      !isInternalPluginOrHiddenDir(this.manualGlobalWorkspaceOverride) &&
+      fs.existsSync(this.manualGlobalWorkspaceOverride)
+    ) {
+      return this.manualGlobalWorkspaceOverride;
+    }
+    const pinned = this.getEffectivePinnedGlobalWorkspace();
+    if (pinned) return pinned;
+    if (this.explicitWorkspaceDir && fs.existsSync(this.explicitWorkspaceDir)) {
+      return this.explicitWorkspaceDir;
+    }
+    const latest = this.readHookWorkspaceForSession('_latest');
+    if (latest) return latest;
+    if (this.hostRoots.length > 0 && fs.existsSync(this.hostRoots[0])) {
+      return this.hostRoots[0];
+    }
+    return null;
+  }
+
+  /**
+   * Synchronize `_latest.json` (and standalone `global` view when unpinned & idle)
+   * whenever the user opens/activates Amark inside a specific conversation's side pane.
+   */
+  syncGlobalFromSession(sessionId?: string): void {
+    const clean = sessionId?.trim();
+    if (!clean || clean === DEFAULT_SESSION_ID) return;
+    const session = this.ensureSession(clean);
+    const wsRoot = session.workspaceRoot;
+    if (!wsRoot || isInternalPluginOrHiddenDir(wsRoot) || !fs.existsSync(wsRoot)) return;
+
+    const latestPath = path.join(this.sessionsDir, '_latest.json');
+    let prevSessionMeta: Record<string, unknown> = {};
+    try {
+      const exactPath = path.join(this.sessionsDir, `${clean}.json`);
+      if (fs.existsSync(exactPath)) {
+        prevSessionMeta = JSON.parse(fs.readFileSync(exactPath, 'utf8')) as Record<string, unknown>;
+      }
+    } catch {
+      // ignore
+    }
+
+    let shouldWriteLatest = true;
+    try {
+      if (fs.existsSync(latestPath)) {
+        const curLatest = JSON.parse(fs.readFileSync(latestPath, 'utf8')) as HookSessionRecord;
+        if (
+          curLatest.conversationId === clean &&
+          curLatest.workspaceRoot &&
+          isSameFsPath(curLatest.workspaceRoot, wsRoot)
+        ) {
+          shouldWriteLatest = false;
+        }
+      }
+    } catch {
+      // overwrite malformed _latest.json
+    }
+
+    if (shouldWriteLatest) {
+      atomicWriteFileSync(
+        latestPath,
+        JSON.stringify(
+          {
+            ...prevSessionMeta,
+            conversationId: clean,
+            workspaceRoot: wsRoot,
+            updatedAt: new Date().toISOString(),
+          },
+          null,
+          2
+        )
+      );
+    }
+
+    if (!this.getEffectivePinnedGlobalWorkspace()) {
+      this.manualGlobalWorkspaceOverride = null;
+      const def = this.sessions.get(DEFAULT_SESSION_ID);
+      if (def && !def.activeDocId && !isSameFsPath(def.workspaceRoot, wsRoot)) {
+        this.bindSessionWorkspace(DEFAULT_SESSION_ID, wsRoot);
+      }
+    }
+  }
+
+  /**
+   * Called when the user explicitly opens the standalone `global` Amark entrypoint from the sidebar.
+   * Resets any transient temporary folder browse back to the pinned default (or latest active session)
+   * when no document is currently open in the standalone view.
+   */
+  onGlobalEntryOpened(): void {
+    const def = this.sessions.get(DEFAULT_SESSION_ID);
+    if (def?.activeDocId) return;
+    this.manualGlobalWorkspaceOverride = null;
+    const target = this.resolveGlobalTargetRoot();
+    if (target) {
+      this.bindSessionWorkspace(DEFAULT_SESSION_ID, target);
+    }
+  }
+
   private resolveWorkspaceForSession(sessionId: string): string {
     if (sessionId && sessionId !== DEFAULT_SESSION_ID) {
       const exact = this.readHookWorkspaceForSession(sessionId);
       if (exact) return exact;
+    } else {
+      const globalTarget = this.resolveGlobalTargetRoot();
+      if (globalTarget) return globalTarget;
     }
 
     if (this.explicitWorkspaceDir && fs.existsSync(this.explicitWorkspaceDir)) {
       return this.explicitWorkspaceDir;
     }
+    const latest = this.readHookWorkspaceForSession('_latest');
+    if (latest) return latest;
     if (this.hostRoots.length > 0 && fs.existsSync(this.hostRoots[0])) {
       return this.hostRoots[0];
     }
-
-    const latest = this.readHookWorkspaceForSession('_latest');
-    if (latest) return latest;
 
     const docsDir = path.join(os.homedir(), 'Documents');
     if (fs.existsSync(docsDir) && fs.statSync(docsDir).isDirectory()) {
@@ -906,7 +1082,7 @@ export class DocumentStore {
     const hookRoot =
       id !== DEFAULT_SESSION_ID
         ? this.readHookWorkspaceForSession(id)
-        : this.explicitWorkspaceDir || this.hostRoots[0] || this.readHookWorkspaceForSession('_latest');
+        : this.resolveGlobalTargetRoot();
 
     let session = this.sessions.get(id);
     if (!session) {
@@ -923,10 +1099,13 @@ export class DocumentStore {
     }
 
     if (hookRoot && !isSameFsPath(session.workspaceRoot, hookRoot)) {
-      session.workspaceRoot = hookRoot;
-      if (!isWithinRoot(session.currentDir, hookRoot)) {
-        session.currentDir = hookRoot;
+      // Do not forcibly interrupt an actively open document in standalone `global` view
+      // unless the user explicitly changed it via `setGlobalWorkspace` / `bindSessionWorkspace`.
+      if (id === DEFAULT_SESSION_ID && session.activeDocId) {
+        return session;
       }
+      session.workspaceRoot = hookRoot;
+      session.currentDir = hookRoot;
       if (session.activeDocId) {
         const doc = this.docs.get(session.activeDocId);
         const isGrantedExt =
@@ -961,7 +1140,14 @@ export class DocumentStore {
 
     this.hostRoots = valid;
     const def = this.sessions.get(DEFAULT_SESSION_ID);
-    if (def && !this.readHookWorkspaceForSession(DEFAULT_SESSION_ID)) {
+    if (
+      def &&
+      !def.activeDocId &&
+      !this.getEffectivePinnedGlobalWorkspace() &&
+      !this.manualGlobalWorkspaceOverride &&
+      !this.readHookWorkspaceForSession('_latest') &&
+      !this.readHookWorkspaceForSession(DEFAULT_SESSION_ID)
+    ) {
       this.bindSessionWorkspace(DEFAULT_SESSION_ID, this.hostRoots[0]);
     }
   }
@@ -1045,6 +1231,7 @@ export class DocumentStore {
       }
     }
 
+    const isGlobal = session.sessionId === DEFAULT_SESSION_ID;
     return {
       workspaceRoot: root,
       workspaceName: path.basename(root) || root,
@@ -1052,6 +1239,13 @@ export class DocumentStore {
       relativeDir,
       parentDir,
       entries: this.listDirectoryEntries(dir, root),
+      isGlobalSession: isGlobal,
+      ...(isGlobal
+        ? {
+            pinnedGlobalWorkspace: this.getEffectivePinnedGlobalWorkspace(),
+            knownWorkspaces: this.collectKnownWorkspaces(root),
+          }
+        : {}),
     };
   }
 
@@ -1749,6 +1943,85 @@ export class DocumentStore {
     this.schedulePersistMeta();
     this.emitSessionChange(session.sessionId);
     return this.getSnapshot(session.sessionId);
+  }
+
+  /**
+   * Switch workspace root and/or pin/unpin default workspace for the standalone `global` view.
+   * Session-bound conversation side-panes (`sessionId !== 'default'`) remain strictly locked to
+   * their own conversation workspace and reject root-switching requests.
+   */
+  setGlobalWorkspace(params: {
+    sessionId?: string;
+    workspacePath?: string;
+    pinMode?: 'keep' | 'pin' | 'unpin';
+  }): DocumentSnapshot {
+    const reqSid = params.sessionId?.trim() || DEFAULT_SESSION_ID;
+    if (reqSid !== DEFAULT_SESSION_ID) {
+      throw new Error('对话右侧分屏已严格锁定本对话所属工作区，仅独立全屏页支持切换或固定默认工作区');
+    }
+
+    const def = this.ensureSession(DEFAULT_SESSION_ID);
+    let nextRoot: string | null = null;
+
+    if (typeof params.workspacePath === 'string' && params.workspacePath.trim()) {
+      const parsed = parseUserFileInput(params.workspacePath);
+      let candidate = (parsed.cleaned || params.workspacePath).trim();
+      if (candidate === '~') {
+        candidate = os.homedir();
+      } else if (candidate.startsWith('~/') || candidate.startsWith('~\\')) {
+        candidate = path.join(os.homedir(), candidate.slice(2));
+      } else if (!path.isAbsolute(candidate) && !/^[a-zA-Z]:[\\/]/.test(candidate)) {
+        candidate = path.resolve(def.currentDir || def.workspaceRoot, candidate);
+      }
+
+      if (!fs.existsSync(candidate) || !fs.statSync(candidate).isDirectory()) {
+        throw new Error(`工作区文件夹不存在：${candidate}`);
+      }
+      const resolved = normalizeCanonicalPath(candidate);
+      if (isInternalPluginOrHiddenDir(resolved)) {
+        throw new Error(`受安全策略保护，不能将隐藏或插件系统目录设为工作区：${resolved}`);
+      }
+      nextRoot = resolved;
+      this.recordSavedGlobalWorkspace(resolved);
+    }
+
+    const mode = params.pinMode ?? 'keep';
+    if (mode === 'pin') {
+      const targetPin = nextRoot ?? def.workspaceRoot;
+      this.settings.pinnedGlobalWorkspace = targetPin;
+      this.manualGlobalWorkspaceOverride = null;
+      nextRoot = targetPin;
+    } else if (mode === 'unpin') {
+      this.settings.pinnedGlobalWorkspace = null;
+      if (nextRoot) {
+        this.manualGlobalWorkspaceOverride = nextRoot;
+      } else {
+        this.manualGlobalWorkspaceOverride = null;
+        nextRoot = this.resolveGlobalTargetRoot() ?? def.workspaceRoot;
+      }
+    } else if (nextRoot) {
+      this.manualGlobalWorkspaceOverride = nextRoot;
+    }
+
+    if (nextRoot) {
+      this.invalidateDirCache(nextRoot);
+      def.workspaceRoot = nextRoot;
+      def.currentDir = nextRoot;
+      if (def.activeDocId) {
+        const doc = this.docs.get(def.activeDocId);
+        const isGrantedExt =
+          doc &&
+          (doc.filePath.startsWith('antigravity-file://') ||
+            (def.externalGrantedFiles ?? []).some((p) => isSameFsPath(p, doc.filePath)));
+        if (!doc || (!isWithinRoot(doc.filePath, nextRoot) && !isGrantedExt)) {
+          def.activeDocId = null;
+        }
+      }
+    }
+
+    this.persistMetaNow();
+    this.emitSessionChange(DEFAULT_SESSION_ID);
+    return this.getSnapshot(DEFAULT_SESSION_ID);
   }
 
   closeToWorkspace(sessionId?: string): DocumentSnapshot {
@@ -3850,6 +4123,31 @@ export class DocumentStore {
     if (typeof raw.translateGlossary === 'string') {
       clean.translateGlossary = raw.translateGlossary.slice(0, 8000);
     }
+    if (raw.pinnedGlobalWorkspace === null) {
+      clean.pinnedGlobalWorkspace = null;
+    } else if (typeof raw.pinnedGlobalWorkspace === 'string') {
+      const trimmed = raw.pinnedGlobalWorkspace.trim();
+      if (!trimmed) {
+        clean.pinnedGlobalWorkspace = null;
+      } else if (!isInternalPluginOrHiddenDir(trimmed)) {
+        clean.pinnedGlobalWorkspace = normalizeCanonicalPath(trimmed);
+      }
+    }
+    if (Array.isArray(raw.savedGlobalWorkspaces)) {
+      const validSaved: string[] = [];
+      const seenSaved = new Set<string>();
+      for (const item of raw.savedGlobalWorkspaces) {
+        if (typeof item !== 'string' || !item.trim() || isInternalPluginOrHiddenDir(item)) continue;
+        const canon = normalizeCanonicalPath(item.trim());
+        const key = pathComparisonKey(canon);
+        if (!seenSaved.has(key)) {
+          seenSaved.add(key);
+          validSaved.push(canon);
+        }
+        if (validSaved.length >= 15) break;
+      }
+      clean.savedGlobalWorkspaces = validSaved;
+    }
     return clean;
   }
 
@@ -3860,6 +4158,10 @@ export class DocumentStore {
       ...this.settings,
       ...sanitized,
     };
+    if (patch.pinnedGlobalWorkspace !== undefined) {
+      this.manualGlobalWorkspaceOverride = null;
+      this.ensureSession(DEFAULT_SESSION_ID);
+    }
     this.persistMetaNow();
     for (const [sid, sess] of this.sessions.entries()) {
       if (sanitized.locale !== undefined) {

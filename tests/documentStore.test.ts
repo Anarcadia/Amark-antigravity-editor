@@ -295,4 +295,85 @@ describe('DocumentStore v0.3.0-beta.2 session-locked workspace', () => {
 
     store.closeWatchers();
   });
+
+  it('syncs standalone global view with active side-pane session and supports pinning/switching default workspace', () => {
+    const root = makeTempDir();
+    const dataDir = path.join(root, 'data');
+    const wsParent = path.join(root, 'Root');
+    const wsNestedSub = path.join(wsParent, 'Thinktank');
+    const wsWriting = path.join(root, 'Writing');
+    fs.mkdirSync(wsNestedSub, { recursive: true });
+    fs.mkdirSync(wsWriting, { recursive: true });
+    fs.writeFileSync(path.join(wsParent, 'root-note.md'), '# Root\n', 'utf8');
+    fs.writeFileSync(path.join(wsNestedSub, 'sub-note.md'), '# Sub\n', 'utf8');
+    fs.writeFileSync(path.join(wsWriting, 'essay.md'), '# Essay\n', 'utf8');
+
+    const store = new DocumentStore({ dataDir });
+    store.recordConversationWorkspace('conv-root', wsParent);
+    store.recordConversationWorkspace('conv-thinktank', wsNestedSub);
+    const canonParent = path.resolve(wsParent);
+    const canonNestedSub = path.resolve(wsNestedSub);
+    const canonWriting = path.resolve(wsWriting);
+
+    // Initially `_latest.json` points to Thinktank; global (`default`) follows Thinktank
+    const global1 = store.getSnapshot('default');
+    expect(global1.workspace.isGlobalSession).toBe(true);
+    expect(global1.workspace.workspaceRoot).toBe(canonNestedSub);
+    expect(global1.workspace.currentDir).toBe(canonNestedSub);
+
+    // User opens Amark in `conv-root` right side pane (empty args `{}`) -> syncGlobalFromSession updates `_latest` & global!
+    // Also verifies nested child -> parent switch resets `currentDir` cleanly to `wsParent`!
+    store.syncGlobalFromSession('conv-root');
+    store.onGlobalEntryOpened();
+    const global2 = store.getSnapshot('default');
+    expect(global2.workspace.workspaceRoot).toBe(canonParent);
+    expect(global2.workspace.currentDir).toBe(canonParent);
+    expect(global2.workspace.relativeDir).toBe('/');
+
+    // Side-pane sessions strictly reject `setGlobalWorkspace`
+    expect(() =>
+      store.setGlobalWorkspace({
+        sessionId: 'conv-root',
+        workspacePath: wsWriting,
+        pinMode: 'pin',
+      })
+    ).toThrow(/仅独立全屏页支持/);
+
+    // User pins `Root` as standalone default workspace
+    const pinnedSnap = store.setGlobalWorkspace({
+      sessionId: 'default',
+      workspacePath: wsParent,
+      pinMode: 'pin',
+    });
+    expect(pinnedSnap.workspace.pinnedGlobalWorkspace).toBe(canonParent);
+    expect(pinnedSnap.workspace.knownWorkspaces?.map((k) => k.path)).toContain(canonNestedSub);
+
+    // Background / other conversation activity updates `_latest.json` to Thinktank,
+    // but standalone `global` stays locked to pinned `Root`!
+    store.syncGlobalFromSession('conv-thinktank');
+    expect(store.getSnapshot('default').workspace.workspaceRoot).toBe(canonParent);
+
+    // User temporarily switches standalone `global` to `Writing` (keep pin on `Root`),
+    // then reopens `global` from sidebar -> returns to pinned default `Root`!
+    const tempBrowse = store.setGlobalWorkspace({
+      sessionId: 'default',
+      workspacePath: wsWriting,
+      pinMode: 'keep',
+    });
+    expect(tempBrowse.workspace.workspaceRoot).toBe(canonWriting);
+    expect(tempBrowse.workspace.pinnedGlobalWorkspace).toBe(canonParent);
+
+    store.onGlobalEntryOpened();
+    expect(store.getSnapshot('default').workspace.workspaceRoot).toBe(canonParent);
+
+    // Unpinning immediately resumes following `_latest.json` (`Thinktank`)
+    const unpinned = store.setGlobalWorkspace({
+      sessionId: 'default',
+      pinMode: 'unpin',
+    });
+    expect(unpinned.workspace.pinnedGlobalWorkspace).toBeNull();
+    expect(unpinned.workspace.workspaceRoot).toBe(canonNestedSub);
+
+    store.closeWatchers();
+  });
 });

@@ -2,6 +2,12 @@
 
 All notable changes to **Amark** (`Amark-antigravity-editor`) are documented in this file.
 
+## [0.5.3] - 2026-12-03
+
+### Official Release — Standalone Global Workspace Switcher, Default Pinning & Active Side-Pane Sync
+- **Active Side-Pane & Foreground Chat Sync (`documentStore.ts` + `mcpServer.ts` + `wsBridge.ts` + `hook/index.ts`)**: Opening Amark in a conversation's right side pane (`amark_open` / `amark_file_viewer` / `bind_session`) or sending a foreground user message (`PreInvocation` turn step 1) now automatically updates `_latest.json` and syncs the standalone `global` view (when unpinned & idle), while filtering out mid-turn tool loops (`invocationNum > 1`) and headless `antigravity-cli` runs; also fixed nested child-to-parent workspace switches resetting `currentDir` cleanly to the new root.
+- **Standalone Global Workspace Switcher & Pinned Default Workspace (`WorkspaceHome.tsx` + `protocol.ts` + `transport.ts`)**: Upgraded the standalone `global` entrypoint header with an interactive workspace switcher popover (listing all known & recently visited workspaces plus custom local folder path input / paste-to-switch) and a one-click **Pin as Default** vs **Follow Active Chat** toggle (`pinnedGlobalWorkspace` persisted in `state.json`). Conversation side panes remain strictly session-locked with zero conflict (`24/24` test suites, `126/126` tests passing).
+
 ## [0.5.2] - 2026-12-02
 
 ### Official Release — Windows / OneDrive Instant Document Open Overhaul (`< 95ms` Non-Blocking Mount & Zero First-Click Blank)

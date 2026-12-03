@@ -1734,6 +1734,9 @@ export const AppRoot: React.FC<AppRootProps> = ({
             latestVersion={snapshot.updateStatus?.latestVersion}
             onToggleSettings={() => setSettingsOpen((v) => !v)}
             onBrowseDir={(dirPath) => void transportRef.current?.browseDir(dirPath)}
+            onSetGlobalWorkspace={(opts) =>
+              void transportRef.current?.setGlobalWorkspace(opts)
+            }
             onProbePath={(rawInput) =>
               transportRef.current
                 ? transportRef.current.probePathInput(rawInput)

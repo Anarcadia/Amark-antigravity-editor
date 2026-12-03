@@ -362,4 +362,79 @@ describe('Chuanban Antigravity Theme detection & Windows typography CSS contract
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it('refreshes _latest.json on foreground PreInvocation turn start while ignoring headless antigravity-cli runs', () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'amark-hook-latest-'));
+    try {
+      const dataDir = path.join(tmpRoot, 'data');
+      const wsThinktank = path.join(tmpRoot, 'Thinktank');
+      const wsRoot = path.join(tmpRoot, 'Root');
+      const wsCli = path.join(tmpRoot, 'CliBatch');
+      fs.mkdirSync(wsThinktank, { recursive: true });
+      fs.mkdirSync(wsRoot, { recursive: true });
+      fs.mkdirSync(wsCli, { recursive: true });
+
+      // 1. Existing Root session recorded earlier, then Thinktank session started later
+      runHookFromPayload(
+        { conversationId: 'cid_root', workspacePaths: [wsRoot] },
+        'session-start',
+        dataDir
+      );
+      runHookFromPayload(
+        { conversationId: 'cid_thinktank', workspacePaths: [wsThinktank] },
+        'session-start',
+        dataDir
+      );
+
+      const latestPath = path.join(dataDir, 'sessions', '_latest.json');
+      expect(JSON.parse(fs.readFileSync(latestPath, 'utf8')).workspaceRoot).toBe(
+        normalizeCanonicalPath(wsThinktank)
+      );
+
+      // 2. Sending a new message in existing foreground `cid_root` (PreInvocation step 1) updates `_latest.json` to Root!
+      runHookFromPayload(
+        {
+          conversationId: 'cid_root',
+          invocationNum: 1,
+          workspacePaths: [wsRoot],
+          transcriptPath: '/Users/demo/.gemini/antigravity/brain/cid_root/transcript.jsonl',
+        },
+        'pre-invocation',
+        dataDir
+      );
+      expect(JSON.parse(fs.readFileSync(latestPath, 'utf8')).workspaceRoot).toBe(
+        normalizeCanonicalPath(wsRoot)
+      );
+
+      // 3. Mid-turn agent tool loop step (`invocationNum: 4`) in another session must NOT steal `_latest.json`
+      runHookFromPayload(
+        {
+          conversationId: 'cid_thinktank',
+          invocationNum: 4,
+          workspacePaths: [wsThinktank],
+        },
+        'pre-invocation',
+        dataDir
+      );
+      expect(JSON.parse(fs.readFileSync(latestPath, 'utf8')).workspaceRoot).toBe(
+        normalizeCanonicalPath(wsRoot)
+      );
+
+      // 4. Headless `antigravity-cli` background session must NOT pollute desktop `_latest.json`
+      runHookFromPayload(
+        {
+          conversationId: 'cid_cli_worker',
+          workspacePaths: [wsCli],
+          transcriptPath: 'C:\\Users\\demo\\.gemini\\antigravity-cli\\brain\\cid_cli_worker\\transcript.jsonl',
+        },
+        'session-start',
+        dataDir
+      );
+      expect(JSON.parse(fs.readFileSync(latestPath, 'utf8')).workspaceRoot).toBe(
+        normalizeCanonicalPath(wsRoot)
+      );
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });

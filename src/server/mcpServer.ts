@@ -244,6 +244,11 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
         if (args.workspaceDir) {
           store.recordConversationWorkspace(sessionId, args.workspaceDir);
         }
+        if (sessionId === 'default') {
+          store.onGlobalEntryOpened();
+        } else {
+          store.syncGlobalFromSession(sessionId);
+        }
         const snapshot = args.filePath
           ? store.openFile(args.filePath, {
               sessionId,
@@ -317,6 +322,9 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
     },
     async (args, extra) => {
       const sessionId = store.markSessionActive(extractSessionId(extra));
+      if (sessionId !== 'default') {
+        store.syncGlobalFromSession(sessionId);
+      }
       const snapshot = store.getSnapshot(sessionId);
       const fileName = args.file?.name ?? 'Markdown';
       return {
@@ -591,12 +599,15 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
         sessionId: z.string().optional(),
         action: z.enum([
           'browse_dir',
+          'set_global_workspace',
           'create_file',
           'close_to_workspace',
           'save_copy',
           'probe_path',
         ]),
         dirPath: z.string().optional(),
+        workspacePath: z.string().optional(),
+        pinMode: z.enum(['keep', 'pin', 'unpin']).optional(),
         fileName: z.string().optional(),
         initialContent: z.string().optional(),
         docId: z.string().optional(),
@@ -619,6 +630,13 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
         switch (args.action) {
           case 'browse_dir':
             snapshot = store.browseDirectory(args.dirPath, sid);
+            break;
+          case 'set_global_workspace':
+            snapshot = store.setGlobalWorkspace({
+              sessionId: sid,
+              workspacePath: args.workspacePath,
+              pinMode: args.pinMode,
+            });
             break;
           case 'create_file':
             snapshot = store.createFileInDir({

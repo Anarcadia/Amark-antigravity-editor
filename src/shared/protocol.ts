@@ -87,6 +87,10 @@ export interface AmarkSettings {
   reformatPresetId?: ReformatPresetId;
   /** Optional custom terminology glossary (one per line: Source -> Target) for Refined Translate */
   translateGlossary?: string;
+  /** Optional pinned default workspace root for standalone `global` view; null/empty follows latest active session */
+  pinnedGlobalWorkspace?: string | null;
+  /** Recently visited custom workspace roots in standalone `global` view */
+  savedGlobalWorkspaces?: string[];
 }
 
 export const DEFAULT_AMARK_SETTINGS: AmarkSettings = {
@@ -101,6 +105,8 @@ export const DEFAULT_AMARK_SETTINGS: AmarkSettings = {
   expandPrompt: '',
   reformatPresetId: 'markdown-repair',
   translateGlossary: '',
+  pinnedGlobalWorkspace: null,
+  savedGlobalWorkspaces: [],
 };
 
 export interface ReviewProposal {
@@ -153,6 +159,11 @@ export interface DirectoryEntry {
   size?: number;
 }
 
+export interface KnownWorkspaceItem {
+  path: string;
+  name: string;
+}
+
 export interface WorkspaceState {
   workspaceRoot: string;
   workspaceName: string;
@@ -160,6 +171,9 @@ export interface WorkspaceState {
   relativeDir: string;
   parentDir: string | null;
   entries: DirectoryEntry[];
+  isGlobalSession?: boolean;
+  pinnedGlobalWorkspace?: string | null;
+  knownWorkspaces?: KnownWorkspaceItem[];
 }
 
 export interface HostFileDescriptor {
@@ -380,6 +394,13 @@ export type WsClientMessage =
       content: string;
     }
   | { type: 'browse_dir'; requestId?: string; sessionId?: string; dirPath?: string }
+  | {
+      type: 'set_global_workspace';
+      requestId?: string;
+      sessionId?: string;
+      workspacePath?: string;
+      pinMode?: 'keep' | 'pin' | 'unpin';
+    }
   | {
       type: 'create_file';
       requestId?: string;

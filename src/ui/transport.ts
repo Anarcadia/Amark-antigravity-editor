@@ -687,6 +687,32 @@ export class AdaptiveEditorTransport {
     if (snap && snap.workspace) this.deliverSnapshot(snap as unknown as DocumentSnapshot);
   }
 
+  async setGlobalWorkspace(opts: {
+    workspacePath?: string;
+    pinMode?: 'keep' | 'pin' | 'unpin';
+  }): Promise<void> {
+    await this.flushPendingSync();
+    if (
+      this.sendWs({
+        type: 'set_global_workspace',
+        sessionId: this.sessionId,
+        ...(opts.workspacePath ? { workspacePath: opts.workspacePath } : {}),
+        ...(opts.pinMode ? { pinMode: opts.pinMode } : {}),
+      })
+    ) {
+      return;
+    }
+    const snap = await this.callAppTool<DocumentSnapshot & Record<string, unknown>>(
+      'amark_app_workspace',
+      {
+        action: 'set_global_workspace',
+        ...(opts.workspacePath ? { workspacePath: opts.workspacePath } : {}),
+        ...(opts.pinMode ? { pinMode: opts.pinMode } : {}),
+      }
+    );
+    if (snap && snap.workspace) this.deliverSnapshot(snap as unknown as DocumentSnapshot);
+  }
+
   async createFile(fileName: string, dirPath?: string): Promise<void> {
     await this.flushPendingSync();
     if (this.sendWs({ type: 'create_file', sessionId: this.sessionId, dirPath, fileName })) return;

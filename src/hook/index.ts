@@ -582,42 +582,37 @@ export function runHookFromPayload(
     const projChanged = Boolean(nextProj && prevSession?.projectId !== nextProj);
     const lifecycleChanged =
       !prevSession?.firstSeenAt || Boolean(prevSession?.hasPriorTurn) !== nextHasPriorTurn;
+    const isTurnEntry =
+      !isPreInvocation || typeof payload.invocationNum !== 'number' || payload.invocationNum <= 1;
+    const isCliHeadless = /[/\\]antigravity-cli(?:[/\\]|$)/i.test(
+      `${typeof payload.transcriptPath === 'string' ? payload.transcriptPath : ''}|${rawArtifactDir}`
+    );
+    const shouldSyncLatest =
+      isTurnEntry && !isCliHeadless && env.AMARK_SKIP_LATEST_SYNC !== '1' && Boolean(nextWs || nextProj || nextArt);
+
+    const recordObj = {
+      conversationId: cid,
+      firstSeenAt,
+      hasPriorTurn: nextHasPriorTurn,
+      ...(nextWs ? { workspaceRoot: nextWs } : {}),
+      ...(nextProj ? { projectId: nextProj } : {}),
+      ...(nextArt ? { artifactDirectoryPath: nextArt } : {}),
+      updatedAt: nowIso,
+    };
 
     if (wsChanged || artChanged || projChanged || lifecycleChanged) {
-      const record = JSON.stringify(
-        {
-          conversationId: cid,
-          firstSeenAt,
-          hasPriorTurn: nextHasPriorTurn,
-          ...(nextWs ? { workspaceRoot: nextWs } : {}),
-          ...(nextProj ? { projectId: nextProj } : {}),
-          ...(nextArt ? { artifactDirectoryPath: nextArt } : {}),
-          updatedAt: nowIso,
-        },
-        null,
-        2
-      );
-      atomicWriteFileSyncCrossPlatform(sessionFile, record);
-      if (!isPreInvocation && (nextWs || nextProj || nextArt)) {
-        atomicWriteFileSyncCrossPlatform(path.join(sessionsDir, '_latest.json'), record);
+      atomicWriteFileSyncCrossPlatform(sessionFile, JSON.stringify(recordObj, null, 2));
+    }
+    if (shouldSyncLatest) {
+      const latestPath = path.join(sessionsDir, '_latest.json');
+      const prevLatest = readJsonSafe<PersistedHookSessionRecord>(latestPath);
+      const latestNeedsUpdate =
+        !prevLatest ||
+        prevLatest.conversationId !== cid ||
+        (Boolean(nextWs) && (!prevLatest.workspaceRoot || !isSameFsPath(prevLatest.workspaceRoot, nextWs)));
+      if (latestNeedsUpdate) {
+        atomicWriteFileSyncCrossPlatform(latestPath, JSON.stringify(recordObj, null, 2));
       }
-    } else if (!isPreInvocation && (nextWs || nextProj || nextArt)) {
-      atomicWriteFileSyncCrossPlatform(
-        path.join(sessionsDir, '_latest.json'),
-        JSON.stringify(
-          {
-            conversationId: cid,
-            firstSeenAt,
-            hasPriorTurn: nextHasPriorTurn,
-            ...(nextWs ? { workspaceRoot: nextWs } : {}),
-            ...(nextProj ? { projectId: nextProj } : {}),
-            ...(nextArt ? { artifactDirectoryPath: nextArt } : {}),
-            updatedAt: nowIso,
-          },
-          null,
-          2
-        )
-      );
     }
   }
 

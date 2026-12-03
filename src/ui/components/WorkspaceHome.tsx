@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUp,
+  Check,
+  ChevronDown,
   ChevronRight,
   Clock,
   ExternalLink,
@@ -10,6 +12,8 @@ import {
   FolderOpen,
   Lock,
   MessageSquarePlus,
+  Pin,
+  RefreshCw,
   Search,
   Sparkles,
   X,
@@ -24,6 +28,7 @@ import type {
 import {
   formatShortPathTail,
   formatWorkspaceRelativePath,
+  isSameDisplayPath,
 } from '../../shared/displayPaths.js';
 import {
   isLikelyAddressInput,
@@ -50,6 +55,10 @@ interface WorkspaceHomeProps {
   latestVersion?: string | null;
   onToggleSettings: () => void;
   onBrowseDir: (dirPath?: string) => void;
+  onSetGlobalWorkspace?: (opts: {
+    workspacePath?: string;
+    pinMode?: 'keep' | 'pin' | 'unpin';
+  }) => void;
   onProbePath?: (rawInput: string) => Promise<PathProbeResult | null>;
   onOpenFile: (filePath: string, opts?: OpenFileUIOptions) => void;
   onReopenHostFile: (hostFile: HostFileDescriptor) => void;
@@ -84,6 +93,7 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
   latestVersion = null,
   onToggleSettings,
   onBrowseDir,
+  onSetGlobalWorkspace,
   onProbePath,
   onOpenFile,
   onReopenHostFile,
@@ -95,10 +105,42 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
   const [filterText, setFilterText] = useState('');
   const [ctxMenu, setCtxMenu] = useState<FileContextMenuState | null>(null);
   const [probeState, setProbeState] = useState<ProbeCacheState | null>(null);
+  const [wsMenuOpen, setWsMenuOpen] = useState(false);
+  const [customWsInput, setCustomWsInput] = useState('');
   const ctxMenuRef = useRef<HTMLDivElement | null>(null);
+  const wsMenuWrapRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const probeSeqRef = useRef<number>(0);
   const immediateProbeRef = useRef<boolean>(false);
+
+  const isGlobalSession = Boolean(workspace.isGlobalSession && onSetGlobalWorkspace);
+  const pinnedGlobalRoot = workspace.pinnedGlobalWorkspace ?? null;
+  const isPinnedCurrent = Boolean(
+    pinnedGlobalRoot && isSameDisplayPath(pinnedGlobalRoot, workspace.workspaceRoot)
+  );
+  const isTempGlobalBrowse = Boolean(pinnedGlobalRoot && !isPinnedCurrent);
+  const pinnedGlobalName = pinnedGlobalRoot ? formatShortPathTail(pinnedGlobalRoot, 1) : '';
+  const knownWorkspaces = workspace.knownWorkspaces ?? [];
+
+  useEffect(() => {
+    if (!wsMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (wsMenuWrapRef.current && !wsMenuWrapRef.current.contains(e.target as Node)) {
+        setWsMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setWsMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [wsMenuOpen]);
 
   const dirKey = `${workspace.workspaceRoot}::${workspace.currentDir}`;
   const localParsed = useMemo(() => parseUserFileInput(newFileName), [newFileName]);
@@ -327,6 +369,7 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
     text: string;
     fullTitle?: string;
     enterDirPath?: string;
+    switchWorkspacePath?: string;
   } | null => {
     if (localParsed.kind === 'empty') return null;
     if (localParsed.kind === 'web_url') {
@@ -380,6 +423,14 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
                 enterDirPath: activeProbe.resolvedPath,
               };
             }
+            if (isGlobalSession && activeProbe.resolvedPath) {
+              return {
+                tone: 'ready',
+                text: activeProbe.resolvedPath,
+                fullTitle: activeProbe.resolvedPath,
+                switchWorkspacePath: activeProbe.resolvedPath,
+              };
+            }
             return {
               tone: 'warn',
               text: m.home.probeDirExternal,
@@ -417,24 +468,215 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
     }
 
     return null;
-  }, [activeProbe, fmt, localParsed, m.home, syncFilenameMatch]);
+  }, [activeProbe, fmt, isGlobalSession, localParsed, m.home, syncFilenameMatch]);
 
   const relDisplay =
     workspace.relativeDir === '/'
       ? workspace.workspaceName
       : `${workspace.workspaceName}${workspace.relativeDir}`;
 
+  const handleSubmitCustomWs = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = customWsInput.trim();
+    if (!trimmed || !onSetGlobalWorkspace) return;
+    onSetGlobalWorkspace({ workspacePath: trimmed, pinMode: 'keep' });
+    setCustomWsInput('');
+    setWsMenuOpen(false);
+  };
+
+  const globalSubText = isPinnedCurrent
+    ? fmt(m.home.globalPinnedSub, { root: workspace.workspaceRoot })
+    : isTempGlobalBrowse && pinnedGlobalRoot
+      ? fmt(m.home.globalTempSub, {
+          root: workspace.workspaceRoot,
+          defaultRoot: pinnedGlobalRoot,
+        })
+      : fmt(m.home.globalFollowSub, { root: workspace.workspaceRoot });
+
   return (
     <div className="vmark-home-wrap">
       <div className="vmark-toolbar">
         <div className="vmark-toolbar-group" style={{ flex: 1, minWidth: 0 }}>
-          <div className="vmark-home-title" title={workspace.workspaceRoot}>
-            <Lock size={13} style={{ opacity: 0.7, flexShrink: 0 }} />
-            <span className="vmark-doc-name" style={{ maxWidth: 150 }}>
-              {workspace.workspaceName}
-            </span>
-            <span className="vmark-pill-tag">{m.home.currentWorkspacePill}</span>
-          </div>
+          {isGlobalSession && onSetGlobalWorkspace ? (
+            <div className="vmark-ws-switcher-wrap" ref={wsMenuWrapRef}>
+              <button
+                type="button"
+                className={`vmark-ws-switcher-btn${wsMenuOpen ? ' is-open' : ''}`}
+                title={m.home.globalSwitcherTip}
+                aria-expanded={wsMenuOpen}
+                onClick={() => setWsMenuOpen((v) => !v)}
+              >
+                {isPinnedCurrent ? (
+                  <Pin size={13} className="vmark-ws-pin-icon is-pinned" />
+                ) : (
+                  <FolderOpen size={13} style={{ opacity: 0.78, flexShrink: 0 }} />
+                )}
+                <span className="vmark-doc-name" style={{ maxWidth: 160 }}>
+                  {workspace.workspaceName}
+                </span>
+                <span
+                  className={`vmark-pill-tag${
+                    isPinnedCurrent ? ' is-same-ws' : isTempGlobalBrowse ? ' is-cross-ws' : ''
+                  }`}
+                >
+                  {isPinnedCurrent
+                    ? m.home.globalPinnedPill
+                    : isTempGlobalBrowse
+                      ? fmt(m.home.globalTempBrowsePill, { name: pinnedGlobalName })
+                      : m.home.globalFollowPill}
+                </span>
+                <ChevronDown size={13} style={{ opacity: 0.65, flexShrink: 0 }} />
+              </button>
+
+              <button
+                type="button"
+                className={`vmark-ws-pin-btn${isPinnedCurrent ? ' is-active' : ''}`}
+                title={isPinnedCurrent ? m.home.globalUnpinTip : m.home.globalPinCurrentTip}
+                aria-label={isPinnedCurrent ? m.home.globalUnpinTip : m.home.globalPinCurrentTip}
+                onClick={() => {
+                  if (isPinnedCurrent) {
+                    onSetGlobalWorkspace({ pinMode: 'unpin' });
+                  } else {
+                    onSetGlobalWorkspace({
+                      workspacePath: workspace.workspaceRoot,
+                      pinMode: 'pin',
+                    });
+                  }
+                }}
+              >
+                <Pin size={12} />
+              </button>
+
+              {wsMenuOpen && (
+                <div className="vmark-ws-popover" role="dialog">
+                  <div className="vmark-ws-mode-bar">
+                    <button
+                      type="button"
+                      className={`vmark-ws-mode-btn${!pinnedGlobalRoot ? ' is-active' : ''}`}
+                      onClick={() => {
+                        onSetGlobalWorkspace({ pinMode: 'unpin' });
+                        setWsMenuOpen(false);
+                      }}
+                    >
+                      <RefreshCw size={11} />
+                      <span>{m.home.globalModeFollowBtn}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`vmark-ws-mode-btn${isPinnedCurrent ? ' is-active' : ''}`}
+                      onClick={() => {
+                        onSetGlobalWorkspace({
+                          workspacePath: workspace.workspaceRoot,
+                          pinMode: 'pin',
+                        });
+                        setWsMenuOpen(false);
+                      }}
+                    >
+                      <Pin size={11} />
+                      <span>{m.home.globalModePinCurrentBtn}</span>
+                    </button>
+                  </div>
+
+                  {knownWorkspaces.length > 0 && (
+                    <>
+                      <div className="vmark-ws-popover-label">
+                        {m.home.globalKnownWorkspacesLabel}
+                      </div>
+                      <div className="vmark-ws-list">
+                        {knownWorkspaces.map((item) => {
+                          const isCurrent = isSameDisplayPath(
+                            item.path,
+                            workspace.workspaceRoot
+                          );
+                          const isDefaultItem = Boolean(
+                            pinnedGlobalRoot && isSameDisplayPath(item.path, pinnedGlobalRoot)
+                          );
+                          return (
+                            <div key={item.path} className="vmark-ws-item-row">
+                              <button
+                                type="button"
+                                className={`vmark-ws-item-btn${isCurrent ? ' is-current' : ''}`}
+                                title={item.path}
+                                onClick={() => {
+                                  onSetGlobalWorkspace({
+                                    workspacePath: item.path,
+                                    pinMode: 'keep',
+                                  });
+                                  setWsMenuOpen(false);
+                                }}
+                              >
+                                <span className="vmark-ws-item-check">
+                                  {isCurrent ? <Check size={12} /> : <Folder size={12} />}
+                                </span>
+                                <span className="vmark-ws-item-name">{item.name}</span>
+                                {isDefaultItem && (
+                                  <span className="vmark-pill-tag is-same-ws">
+                                    {m.home.globalDefaultBadge}
+                                  </span>
+                                )}
+                                <span className="vmark-ws-item-tail">
+                                  {formatShortPathTail(item.path, 2)}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                className={`vmark-ws-item-pin${isDefaultItem ? ' is-pinned' : ''}`}
+                                title={
+                                  isDefaultItem
+                                    ? m.home.globalUnpinTip
+                                    : fmt(m.home.globalPinItemTip, { name: item.name })
+                                }
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  if (isDefaultItem) {
+                                    onSetGlobalWorkspace({ pinMode: 'unpin' });
+                                  } else {
+                                    onSetGlobalWorkspace({
+                                      workspacePath: item.path,
+                                      pinMode: 'pin',
+                                    });
+                                    setWsMenuOpen(false);
+                                  }
+                                }}
+                              >
+                                <Pin size={11} />
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </>
+                  )}
+
+                  <div className="vmark-dropdown-sep" />
+                  <form className="vmark-ws-custom-form" onSubmit={handleSubmitCustomWs}>
+                    <input
+                      type="text"
+                      className="vmark-input"
+                      placeholder={m.home.globalCustomDirPlaceholder}
+                      value={customWsInput}
+                      onChange={(e) => setCustomWsInput(e.target.value)}
+                    />
+                    <button
+                      type="submit"
+                      className="vmark-btn vmark-btn-primary"
+                      disabled={!customWsInput.trim()}
+                    >
+                      {m.home.globalSwitchDirBtn}
+                    </button>
+                  </form>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="vmark-home-title" title={workspace.workspaceRoot}>
+              <Lock size={13} style={{ opacity: 0.7, flexShrink: 0 }} />
+              <span className="vmark-doc-name" style={{ maxWidth: 150 }}>
+                {workspace.workspaceName}
+              </span>
+              <span className="vmark-pill-tag">{m.home.currentWorkspacePill}</span>
+            </div>
+          )}
         </div>
 
         <HeaderRightCluster
@@ -448,7 +690,9 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
 
       <div className="vmark-home">
         <div className="vmark-home-sub" title={workspace.workspaceRoot}>
-          {fmt(m.home.lockedRootPrefix, { root: workspace.workspaceRoot })}
+          {isGlobalSession
+            ? globalSubText
+            : fmt(m.home.lockedRootPrefix, { root: workspace.workspaceRoot })}
         </div>
 
         {/* Create New Document OR Open Existing Document by Path / Link */}
@@ -535,6 +779,21 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
                   }}
                 >
                   {m.home.probeEnterDirBtn}
+                </button>
+              )}
+              {probeHint.switchWorkspacePath && onSetGlobalWorkspace && (
+                <button
+                  type="button"
+                  className="vmark-link-btn"
+                  style={{ flexShrink: 0, fontWeight: 600 }}
+                  onClick={() => {
+                    const targetWs = probeHint.switchWorkspacePath!;
+                    setNewFileName('');
+                    setProbeState(null);
+                    onSetGlobalWorkspace({ workspacePath: targetWs, pinMode: 'keep' });
+                  }}
+                >
+                  {m.home.globalSwitchDirBtn} →
                 </button>
               )}
             </div>

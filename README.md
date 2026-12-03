@@ -24,18 +24,18 @@
 Amark 采用纯 Node 直调入口（`mcp_config.json` `"command": "node"`），在 **macOS 与 Windows 版 Google Antigravity** 下均可自动复用宿主内置 Node 运行时。
 
 1. 从 [GitHub Releases](https://github.com/Anarcadia/Amark-antigravity-editor/releases) 或国内免代理高速镜像下载发行包：
-   - **最新正式稳定版 `v0.5.2`**（含 Windows / OneDrive `<95ms` 极速无阻塞打开与首击零白屏加固、6 级完整/残缺/前导斜杠路径与多格式链接直开及 `#L` 行号跳转、离线 Mermaid 与 `.canvas` 白板预览及节点划词提问、HTML `<table>` 多图画廊与零凭证反向发起新对话）：[`Amark-antigravity-editor-v0.5.2.zip`](https://img.chuanban.cc/plugins/amark/Amark-antigravity-editor-v0.5.2.zip) / [`.tar.gz`](https://img.chuanban.cc/plugins/amark/Amark-antigravity-editor-v0.5.2.tar.gz)
+   - **最新正式稳定版 `v0.5.3`**（含独立全屏页顶栏一键切换与固定默认工作区及前台会话联动同步、Windows / OneDrive `<95ms` 极速无阻塞打开与首击零白屏加固、6 级完整/残缺/前导斜杠路径与多格式链接直开及 `#L` 行号跳转、离线 Mermaid 与 `.canvas` 白板预览及节点划词提问）：[`Amark-antigravity-editor-v0.5.3.zip`](https://img.chuanban.cc/plugins/amark/Amark-antigravity-editor-v0.5.3.zip) / [`.tar.gz`](https://img.chuanban.cc/plugins/amark/Amark-antigravity-editor-v0.5.3.tar.gz)
    - **历史稳定版 `v0.3.0`**：[`Amark-antigravity-editor-v0.3.0.zip`](https://img.chuanban.cc/plugins/amark/Amark-antigravity-editor-v0.3.0.zip) / [`.tar.gz`](https://img.chuanban.cc/plugins/amark/Amark-antigravity-editor-v0.3.0.tar.gz)
 2. 解压至 Antigravity 插件目录，确保解压后路径为 `<plugins>/amark/plugin.json`：
    - **macOS / Linux**：
      ```bash
      mkdir -p ~/.gemini/config/plugins
-     tar -xzf Amark-antigravity-editor-v0.5.2.tar.gz -C ~/.gemini/config/plugins/
+     tar -xzf Amark-antigravity-editor-v0.5.3.tar.gz -C ~/.gemini/config/plugins/
      ```
    - **Windows（PowerShell）**：
      ```powershell
      New-Item -ItemType Directory -Force -Path "$HOME\.gemini\config\plugins" | Out-Null
-     Expand-Archive -Path .\Amark-antigravity-editor-v0.5.2.zip -DestinationPath "$HOME\.gemini\config\plugins" -Force
+     Expand-Archive -Path .\Amark-antigravity-editor-v0.5.3.zip -DestinationPath "$HOME\.gemini\config\plugins" -Force
      ```
 3. 在 Google Antigravity 右侧辅助分屏点击 **`+`** 选择 **Amark**（或直接点击对话中的 `.md` 文档链接）即可开始写作，默认严格锁定在当前会话所属工作区根目录。
 4. **后续免手动升级**：首次安装后，后续版本可直接在右上角 **`⚙ 设置 → 版本与一键更新`** 中一键热升级（内置 **Cloudflare R2 国内直连源 + GitHub Releases 双源容灾**、`SHA-256` 完整性校验、写稿冲突安全门禁与一键回滚）。
