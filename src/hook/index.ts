@@ -76,6 +76,8 @@ interface PersistedHookSessionRecord {
 }
 
 const HANDOFF_TTL_MS = 20 * 60 * 1000;
+const AUTO_SUBMITTED_HANDOFF_TTL_MS = 30 * 1000;
+const CROSS_WORKSPACE_FALLBACK_WINDOW_MS = 15 * 1000;
 const NATIVE_NEW_HANDOFF_TTL_MS = 30 * 1000;
 const SELECTION_TTL_MS = 15 * 60 * 1000;
 const DIRECTIVE_TTL_MS = 5 * 60 * 1000;
@@ -367,10 +369,27 @@ function isSessionEligibleForUnboundHandoff(
 
   // 3. Workspace boundary check:
   //    - If handoff specifies a workspaceRoot, require `resolvedWs` to match it;
+  //    - For auto-activated cross-workspace launches within a short grace window, also allow an
+  //      explicit `fallbackWorkspaceRoots` entry (the originating workspace) in case the host/theme
+  //      bridge fell back to creating the new conversation in the caller's active workspace;
   //    - If handoff has empty workspaceRoot (scratch/no-workspace chat), only allow no-workspace chats.
   if (peek.workspaceRoot) {
-    if (!resolvedWs || !isSameFsPath(peek.workspaceRoot, resolvedWs)) {
-      return false;
+    const primaryMatch = Boolean(resolvedWs && isSameFsPath(peek.workspaceRoot, resolvedWs));
+    if (!primaryMatch) {
+      const ageMs = peek.createdAt ? Date.now() - Date.parse(peek.createdAt) : Infinity;
+      const fallbackMatch = Boolean(
+        resolvedWs &&
+          peek.autoActivated &&
+          ageMs >= -5000 &&
+          ageMs <= CROSS_WORKSPACE_FALLBACK_WINDOW_MS &&
+          Array.isArray(peek.fallbackWorkspaceRoots) &&
+          peek.fallbackWorkspaceRoots.some(
+            (fb) => typeof fb === 'string' && fb.trim().length > 0 && isSameFsPath(fb, resolvedWs)
+          )
+      );
+      if (!fallbackMatch) {
+        return false;
+      }
     }
   } else if (resolvedWs) {
     return false;
@@ -423,7 +442,11 @@ function tryClaimUnboundHandoffFile(params: {
   if (!peek) return null;
 
   const ageMs = peek.createdAt ? Date.now() - Date.parse(peek.createdAt) : Infinity;
-  if (ageMs < 0 || ageMs > ttlMs) {
+  const effectiveTtlMs =
+    peek.autoActivated && peek.promptAlreadySubmitted
+      ? Math.min(ttlMs, AUTO_SUBMITTED_HANDOFF_TTL_MS)
+      : ttlMs;
+  if (ageMs < -5000 || ageMs > effectiveTtlMs) {
     try {
       fs.unlinkSync(handoffPath);
     } catch {

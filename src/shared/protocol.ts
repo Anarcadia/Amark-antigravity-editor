@@ -192,6 +192,12 @@ export interface GlobalChatHandoff {
   toLine: number;
   promptPrefix: string;
   pendingDirective?: PendingHookDirective | null;
+  /**
+   * Optional originating workspace root(s) allowed to claim an auto-activated handoff within a short
+   * grace window if the host/theme bridge falls back to creating the new conversation in the caller's
+   * active workspace instead of the document's owning workspace.
+   */
+  fallbackWorkspaceRoots?: string[];
   /** Originating conversation ID so the source chat never steals its own handoff */
   originSessionId?: string | null;
   /** True when only a newly started session should claim this handoff */

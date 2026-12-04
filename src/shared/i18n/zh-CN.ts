@@ -76,6 +76,12 @@ export const ZH_CN_MESSAGES = {
   toolbar: {
     backToDir: '目录',
     backToDirTitle: '返回工作区与目录',
+    copyPathBtn: '复制路径',
+    copyPathTitle: '复制文章绝对路径：{path}',
+    copyPathUnavailableTitle: '当前文档为临时虚拟视图，暂无本地绝对路径',
+    copyFileNameBtn: '复制文件名',
+    copyFileNameTitle: '复制文件名：{name}',
+    copiedDone: '已复制',
     savingStatus: '自动保存中…',
     savedStatus: '已实时保存',
     artifactTag: '✦ 会话产物',

@@ -2,6 +2,14 @@
 
 All notable changes to **Amark** (`Amark-antigravity-editor`) are documented in this file.
 
+## [0.5.4] - 2026-12-04
+
+### Official Release — Directory Scroll & Selection Memory, Toolbar Copy Path/Filename Buttons, Host Theme Sync & Cross-Workspace Handoff Hardening
+- **Directory Browser Scroll, Filter & Selection Memory (`dirBrowseMemory.ts` + `WorkspaceHome.tsx` + `App.tsx` + `documentStore.ts`)**: Added cross-platform per-directory browsing memory (LRU-capped to 64 folders, mirrored to `sessionStorage` with sandboxed-iframe error tolerance) that remembers both `.vmark-entry-list` and `.vmark-home` scroll positions, last-clicked file/folder highlight (`.is-last-selected`), and per-folder filter text (with a one-click clear `×` button). Opening an article and clicking `← 目录` or diving into a subfolder and pressing `↑` restores the exact scroll position without flicker (`useLayoutEffect` + premature zero-clamp guard), automatically scrolls directly opened/returned files into view when needed, and keeps `session.currentDir` intact in `closeToWorkspace()` when returning from external granted files or session artifacts.
+- **One-Click Toolbar Copy Absolute Path & Copy Filename Buttons (`TopToolbar.tsx` + `i18n` `zh-CN` / `en` / `ja` + `styles.css`)**: Added compact `复制路径` (`Copy Path`) and `复制文件名` (`Copy Name`) buttons right next to the document title & save indicator in the editor top bar, with automatic responsive icon-only collapse on narrow side panes (`≤ 560px`), green `✓ 已复制` transient confirmation, cross-platform Windows/POSIX basename extraction, virtual-buffer disable guarding, and a focus-preserving `execCommand('copy')` fallback for restricted sandboxed webview iframes.
+- **Live Antigravity Host Theme Sync (`main.tsx` + `App.tsx`)**: Upgraded `themeMode: 'system'` to follow Antigravity's live `hostContext.theme` and `hostcontextchanged` notifications ahead of OS `prefers-color-scheme`, so switching Antigravity's in-app Light/Dark theme syncs Amark immediately.
+- **Cross-Workspace Auto-Activated Handoff Fallback Window (`hook/index.ts` + `documentStore.ts` + `protocol.ts`)**: Added a `15s` `fallbackWorkspaceRoots` grace window and `30s` auto-submitted TTL for reverse-activated cross-workspace handoffs so new conversations still claim their pre-mounted document context cleanly if the host/theme bridge falls back to the caller's active workspace (`26/26` test suites, `136/136` tests passing).
+
 ## [0.5.3] - 2026-12-03
 
 ### Official Release — Standalone Global Workspace Switcher, Default Pinning & Active Side-Pane Sync

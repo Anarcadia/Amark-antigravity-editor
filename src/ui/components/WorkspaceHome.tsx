@@ -1,4 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   ArrowUp,
   Check,
@@ -37,6 +44,11 @@ import {
 } from '../../shared/pathInputParser.js';
 import { HeaderRightCluster } from './HeaderRightCluster.js';
 import { useI18n } from '../i18n.js';
+import {
+  dirBrowseMemory,
+  makeDirBrowseKey,
+  type DirBrowseMemoryStore,
+} from '../utils/dirBrowseMemory.js';
 
 export interface OpenFileUIOptions {
   grantExternal?: boolean;
@@ -49,6 +61,8 @@ interface WorkspaceHomeProps {
   externalRecentFiles: string[];
   sessionArtifacts?: DirectoryEntry[];
   lastHostFile: HostFileDescriptor | null;
+  lastClosedFilePath?: string | null;
+  browseMemory?: DirBrowseMemoryStore;
   transportKind: TransportKind;
   settingsOpen: boolean;
   hasUpdate?: boolean;
@@ -87,6 +101,8 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
   externalRecentFiles,
   sessionArtifacts = [],
   lastHostFile,
+  lastClosedFilePath = null,
+  browseMemory = dirBrowseMemory,
   transportKind,
   settingsOpen,
   hasUpdate = false,
@@ -101,8 +117,14 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
   onRequestStartChat,
 }) => {
   const { m, fmt } = useI18n();
+  const dirKey = makeDirBrowseKey(workspace.workspaceRoot, workspace.currentDir);
   const [newFileName, setNewFileName] = useState('');
-  const [filterText, setFilterText] = useState('');
+  const [filterText, setFilterText] = useState<string>(
+    () => browseMemory.get(workspace.workspaceRoot, workspace.currentDir)?.filterText ?? ''
+  );
+  const [lastSelectedPath, setLastSelectedPath] = useState<string | null>(
+    () => browseMemory.get(workspace.workspaceRoot, workspace.currentDir)?.lastSelectedPath ?? null
+  );
   const [ctxMenu, setCtxMenu] = useState<FileContextMenuState | null>(null);
   const [probeState, setProbeState] = useState<ProbeCacheState | null>(null);
   const [wsMenuOpen, setWsMenuOpen] = useState(false);
@@ -110,6 +132,17 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
   const ctxMenuRef = useRef<HTMLDivElement | null>(null);
   const wsMenuWrapRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const homeScrollRef = useRef<HTMLDivElement | null>(null);
+  const entryListRef = useRef<HTMLDivElement | null>(null);
+  const lastSelectedRowRef = useRef<HTMLDivElement | null>(null);
+  const syncedDirKeyRef = useRef<string | null>(null);
+  const isRestoringScrollRef = useRef<boolean>(false);
+  const pendingRestoreTargetRef = useRef<{ entryListScrollTop: number; homeScrollTop: number }>({
+    entryListScrollTop: 0,
+    homeScrollTop: 0,
+  });
+  const restoreRafRef = useRef<number | null>(null);
+  const userInteractedScrollRef = useRef<boolean>(false);
   const probeSeqRef = useRef<number>(0);
   const immediateProbeRef = useRef<boolean>(false);
 
@@ -121,6 +154,260 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
   const isTempGlobalBrowse = Boolean(pinnedGlobalRoot && !isPinnedCurrent);
   const pinnedGlobalName = pinnedGlobalRoot ? formatShortPathTail(pinnedGlobalRoot, 1) : '';
   const knownWorkspaces = workspace.knownWorkspaces ?? [];
+
+  const effectiveHighlightPath = useMemo(() => {
+    if (
+      lastClosedFilePath &&
+      workspace.entries.some((entry) => isSameDisplayPath(entry.path, lastClosedFilePath))
+    ) {
+      return lastClosedFilePath;
+    }
+    if (
+      lastSelectedPath &&
+      workspace.entries.some((entry) => isSameDisplayPath(entry.path, lastSelectedPath))
+    ) {
+      return lastSelectedPath;
+    }
+    return null;
+  }, [lastClosedFilePath, lastSelectedPath, workspace.entries]);
+
+  const cancelPendingRestoreRaf = useCallback(() => {
+    if (restoreRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(restoreRafRef.current);
+      restoreRafRef.current = null;
+    }
+  }, []);
+
+  const markUserScrollInteraction = useCallback(() => {
+    userInteractedScrollRef.current = true;
+    isRestoringScrollRef.current = false;
+    cancelPendingRestoreRaf();
+  }, [cancelPendingRestoreRaf]);
+
+  const captureBrowsePosition = useCallback(
+    (selectedPath?: string | null) => {
+      const currentHomeTop = homeScrollRef.current?.scrollTop ?? 0;
+      const currentEntryTop = entryListRef.current?.scrollTop ?? 0;
+      const existing = browseMemory.get(workspace.workspaceRoot, workspace.currentDir);
+      const preservePendingRestore =
+        isRestoringScrollRef.current &&
+        !userInteractedScrollRef.current &&
+        existing !== null;
+      const nextEntryTop =
+        preservePendingRestore && currentEntryTop === 0 && existing.entryListScrollTop > 0
+          ? existing.entryListScrollTop
+          : currentEntryTop;
+      const nextHomeTop =
+        preservePendingRestore && currentHomeTop === 0 && existing.homeScrollTop > 0
+          ? existing.homeScrollTop
+          : currentHomeTop;
+      const nextSelected =
+        selectedPath !== undefined
+          ? selectedPath
+          : (existing?.lastSelectedPath ?? lastSelectedPath);
+      if (selectedPath !== undefined) {
+        setLastSelectedPath(selectedPath);
+      }
+      browseMemory.save(workspace.workspaceRoot, workspace.currentDir, {
+        entryListScrollTop: nextEntryTop,
+        homeScrollTop: nextHomeTop,
+        lastSelectedPath: nextSelected,
+        filterText,
+      });
+    },
+    [
+      browseMemory,
+      filterText,
+      lastSelectedPath,
+      workspace.currentDir,
+      workspace.workspaceRoot,
+    ]
+  );
+
+  const handleContainerScroll = useCallback(() => {
+    if (syncedDirKeyRef.current !== dirKey) return;
+    const currentHomeTop = homeScrollRef.current?.scrollTop ?? 0;
+    const currentEntryTop = entryListRef.current?.scrollTop ?? 0;
+
+    if (isRestoringScrollRef.current) {
+      const target = pendingRestoreTargetRef.current;
+      const entryClampedZero = currentEntryTop === 0 && target.entryListScrollTop > 0;
+      const homeClampedZero = currentHomeTop === 0 && target.homeScrollTop > 0;
+      const matchesTarget =
+        Math.abs(currentEntryTop - target.entryListScrollTop) <= 1 &&
+        Math.abs(currentHomeTop - target.homeScrollTop) <= 1;
+      if (entryClampedZero || homeClampedZero || matchesTarget) {
+        return;
+      }
+      // Genuine scroll to a new position before rAF completed: stop restoring and accept it.
+      userInteractedScrollRef.current = true;
+      isRestoringScrollRef.current = false;
+      cancelPendingRestoreRaf();
+    }
+
+    browseMemory.save(workspace.workspaceRoot, workspace.currentDir, {
+      entryListScrollTop: currentEntryTop,
+      homeScrollTop: currentHomeTop,
+      filterText,
+    });
+  }, [
+    browseMemory,
+    cancelPendingRestoreRaf,
+    dirKey,
+    filterText,
+    workspace.currentDir,
+    workspace.workspaceRoot,
+  ]);
+
+  const handleFilterChange = useCallback(
+    (nextFilter: string) => {
+      setFilterText(nextFilter);
+      browseMemory.save(workspace.workspaceRoot, workspace.currentDir, {
+        entryListScrollTop: entryListRef.current?.scrollTop ?? 0,
+        homeScrollTop: homeScrollRef.current?.scrollTop ?? 0,
+        filterText: nextFilter,
+      });
+    },
+    [browseMemory, workspace.currentDir, workspace.workspaceRoot]
+  );
+
+  const openFileWithMemory = useCallback(
+    (filePath: string, opts?: OpenFileUIOptions, explicitSelectedPath?: string) => {
+      const matchedEntry =
+        explicitSelectedPath ??
+        workspace.entries.find((entry) => isSameDisplayPath(entry.path, filePath))?.path;
+      captureBrowsePosition(matchedEntry !== undefined ? matchedEntry : undefined);
+      onOpenFile(filePath, opts);
+    },
+    [captureBrowsePosition, onOpenFile, workspace.entries]
+  );
+
+  const browseDirWithMemory = useCallback(
+    (dirPath?: string, explicitSelectedPath?: string) => {
+      captureBrowsePosition(explicitSelectedPath !== undefined ? explicitSelectedPath : undefined);
+      onBrowseDir(dirPath);
+    },
+    [captureBrowsePosition, onBrowseDir]
+  );
+
+  const createFileWithMemory = useCallback(
+    (fileName: string, dirPath?: string) => {
+      captureBrowsePosition(undefined);
+      onCreateFile(fileName, dirPath);
+    },
+    [captureBrowsePosition, onCreateFile]
+  );
+
+  const reopenHostFileWithMemory = useCallback(
+    (hostFile: HostFileDescriptor) => {
+      captureBrowsePosition(undefined);
+      onReopenHostFile(hostFile);
+    },
+    [captureBrowsePosition, onReopenHostFile]
+  );
+
+  const setGlobalWorkspaceWithMemory = useCallback(
+    (opts: { workspacePath?: string; pinMode?: 'keep' | 'pin' | 'unpin' }) => {
+      if (!onSetGlobalWorkspace) return;
+      captureBrowsePosition(undefined);
+      onSetGlobalWorkspace(opts);
+    },
+    [captureBrowsePosition, onSetGlobalWorkspace]
+  );
+
+  useEffect(() => {
+    return () => {
+      cancelPendingRestoreRaf();
+    };
+  }, [cancelPendingRestoreRaf]);
+
+  useLayoutEffect(() => {
+    if (syncedDirKeyRef.current === dirKey) return;
+
+    const saved = browseMemory.get(workspace.workspaceRoot, workspace.currentDir);
+    const targetFilterText = saved?.filterText ?? '';
+    const targetSelectedPath = saved?.lastSelectedPath ?? null;
+
+    if (filterText !== targetFilterText || lastSelectedPath !== targetSelectedPath) {
+      if (filterText !== targetFilterText) setFilterText(targetFilterText);
+      if (lastSelectedPath !== targetSelectedPath) setLastSelectedPath(targetSelectedPath);
+      return;
+    }
+
+    const targetHomeTop = saved?.homeScrollTop ?? 0;
+    const targetEntryTop = saved?.entryListScrollTop ?? 0;
+    const hasSavedScroll = Boolean(saved && (targetEntryTop > 0 || targetHomeTop > 0));
+
+    pendingRestoreTargetRef.current = {
+      entryListScrollTop: targetEntryTop,
+      homeScrollTop: targetHomeTop,
+    };
+    userInteractedScrollRef.current = false;
+    isRestoringScrollRef.current = true;
+    cancelPendingRestoreRaf();
+
+    const applyRestore = () => {
+      const homeEl = homeScrollRef.current;
+      const entryListEl = entryListRef.current;
+      if (homeEl) {
+        homeEl.scrollTop = targetHomeTop;
+      }
+      if (entryListEl) {
+        entryListEl.scrollTop = targetEntryTop;
+        const rowEl = lastSelectedRowRef.current;
+        if (rowEl && entryListEl.clientHeight > 0) {
+          const listRect = entryListEl.getBoundingClientRect();
+          const rowRect = rowEl.getBoundingClientRect();
+          const isOutOfView = rowRect.top < listRect.top || rowRect.bottom > listRect.bottom;
+          if (isOutOfView) {
+            if (!hasSavedScroll) {
+              rowEl.scrollIntoView?.({ block: 'center' });
+            } else if (
+              lastClosedFilePath &&
+              effectiveHighlightPath &&
+              isSameDisplayPath(lastClosedFilePath, effectiveHighlightPath)
+            ) {
+              rowEl.scrollIntoView?.({ block: 'nearest' });
+            }
+          }
+        }
+      }
+    };
+
+    applyRestore();
+    syncedDirKeyRef.current = dirKey;
+
+    if (typeof requestAnimationFrame === 'function') {
+      restoreRafRef.current = requestAnimationFrame(() => {
+        restoreRafRef.current = null;
+        if (!userInteractedScrollRef.current && syncedDirKeyRef.current === dirKey) {
+          const homeEl = homeScrollRef.current;
+          const entryListEl = entryListRef.current;
+          const needsReapply =
+            (entryListEl &&
+              targetEntryTop > 0 &&
+              Math.abs(entryListEl.scrollTop - targetEntryTop) > 2) ||
+            (homeEl && targetHomeTop > 0 && Math.abs(homeEl.scrollTop - targetHomeTop) > 2);
+          if (needsReapply) {
+            applyRestore();
+          }
+        }
+        isRestoringScrollRef.current = false;
+      });
+    } else {
+      isRestoringScrollRef.current = false;
+    }
+  }, [
+    browseMemory,
+    cancelPendingRestoreRaf,
+    dirKey,
+    effectiveHighlightPath,
+    filterText,
+    lastClosedFilePath,
+    lastSelectedPath,
+    workspace.currentDir,
+    workspace.workspaceRoot,
+  ]);
 
   useEffect(() => {
     if (!wsMenuOpen) return;
@@ -142,7 +429,6 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
     };
   }, [wsMenuOpen]);
 
-  const dirKey = `${workspace.workspaceRoot}::${workspace.currentDir}`;
   const localParsed = useMemo(() => parseUserFileInput(newFileName), [newFileName]);
 
   useEffect(() => {
@@ -250,8 +536,8 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
     const { filePath, grantExternal, lineAnchor } = openTarget;
     setNewFileName('');
     setProbeState(null);
-    onOpenFile(filePath, { grantExternal, lineAnchor });
-  }, [openTarget, onOpenFile]);
+    openFileWithMemory(filePath, { grantExternal, lineAnchor });
+  }, [openTarget, openFileWithMemory]);
 
   useEffect(() => {
     if (!ctxMenu) return;
@@ -301,7 +587,7 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
       if (fresh.canOpen && fresh.resolvedPath) {
         setNewFileName('');
         setProbeState(null);
-        onOpenFile(fresh.resolvedPath, {
+        openFileWithMemory(fresh.resolvedPath, {
           grantExternal: fresh.scope === 'external',
           lineAnchor: fresh.lineAnchor ?? localParsed.lineAnchor,
         });
@@ -317,7 +603,7 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
     if (!canCreate) return;
     const name = newFileName.trim();
     if (!name) return;
-    onCreateFile(name, workspace.currentDir);
+    createFileWithMemory(name, workspace.currentDir);
     setNewFileName('');
     setProbeState(null);
   };
@@ -479,7 +765,7 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
     e.preventDefault();
     const trimmed = customWsInput.trim();
     if (!trimmed || !onSetGlobalWorkspace) return;
-    onSetGlobalWorkspace({ workspacePath: trimmed, pinMode: 'keep' });
+    setGlobalWorkspaceWithMemory({ workspacePath: trimmed, pinMode: 'keep' });
     setCustomWsInput('');
     setWsMenuOpen(false);
   };
@@ -535,9 +821,9 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
                 aria-label={isPinnedCurrent ? m.home.globalUnpinTip : m.home.globalPinCurrentTip}
                 onClick={() => {
                   if (isPinnedCurrent) {
-                    onSetGlobalWorkspace({ pinMode: 'unpin' });
+                    setGlobalWorkspaceWithMemory({ pinMode: 'unpin' });
                   } else {
-                    onSetGlobalWorkspace({
+                    setGlobalWorkspaceWithMemory({
                       workspacePath: workspace.workspaceRoot,
                       pinMode: 'pin',
                     });
@@ -554,7 +840,7 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
                       type="button"
                       className={`vmark-ws-mode-btn${!pinnedGlobalRoot ? ' is-active' : ''}`}
                       onClick={() => {
-                        onSetGlobalWorkspace({ pinMode: 'unpin' });
+                        setGlobalWorkspaceWithMemory({ pinMode: 'unpin' });
                         setWsMenuOpen(false);
                       }}
                     >
@@ -565,7 +851,7 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
                       type="button"
                       className={`vmark-ws-mode-btn${isPinnedCurrent ? ' is-active' : ''}`}
                       onClick={() => {
-                        onSetGlobalWorkspace({
+                        setGlobalWorkspaceWithMemory({
                           workspacePath: workspace.workspaceRoot,
                           pinMode: 'pin',
                         });
@@ -598,7 +884,7 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
                                 className={`vmark-ws-item-btn${isCurrent ? ' is-current' : ''}`}
                                 title={item.path}
                                 onClick={() => {
-                                  onSetGlobalWorkspace({
+                                  setGlobalWorkspaceWithMemory({
                                     workspacePath: item.path,
                                     pinMode: 'keep',
                                   });
@@ -629,9 +915,9 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   if (isDefaultItem) {
-                                    onSetGlobalWorkspace({ pinMode: 'unpin' });
+                                    setGlobalWorkspaceWithMemory({ pinMode: 'unpin' });
                                   } else {
-                                    onSetGlobalWorkspace({
+                                    setGlobalWorkspaceWithMemory({
                                       workspacePath: item.path,
                                       pinMode: 'pin',
                                     });
@@ -688,7 +974,14 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
         />
       </div>
 
-      <div className="vmark-home">
+      <div
+        ref={homeScrollRef}
+        className="vmark-home"
+        onScroll={handleContainerScroll}
+        onWheel={markUserScrollInteraction}
+        onPointerDown={markUserScrollInteraction}
+        onTouchStart={markUserScrollInteraction}
+      >
         <div className="vmark-home-sub" title={workspace.workspaceRoot}>
           {isGlobalSession
             ? globalSubText
@@ -775,7 +1068,7 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
                     const targetDir = probeHint.enterDirPath!;
                     setNewFileName('');
                     setProbeState(null);
-                    onBrowseDir(targetDir);
+                    browseDirWithMemory(targetDir);
                   }}
                 >
                   {m.home.probeEnterDirBtn}
@@ -790,7 +1083,7 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
                     const targetWs = probeHint.switchWorkspacePath!;
                     setNewFileName('');
                     setProbeState(null);
-                    onSetGlobalWorkspace({ workspacePath: targetWs, pinMode: 'keep' });
+                    setGlobalWorkspaceWithMemory({ workspacePath: targetWs, pinMode: 'keep' });
                   }}
                 >
                   {m.home.globalSwitchDirBtn} →
@@ -816,7 +1109,7 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
                   type="button"
                   className="vmark-recent-chip"
                   title={fmt(m.home.sessionArtifactTip, { path: art.path })}
-                  onClick={() => onOpenFile(art.path)}
+                  onClick={() => openFileWithMemory(art.path)}
                   onContextMenu={(e) => openFileContextMenu(e, art.path, art.name)}
                 >
                   ✦ {art.name}
@@ -842,7 +1135,7 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
                   type="button"
                   className="vmark-recent-chip"
                   title={m.home.reopenHostFileTitle}
-                  onClick={() => onReopenHostFile(lastHostFile)}
+                  onClick={() => reopenHostFileWithMemory(lastHostFile)}
                 >
                   🔗 {lastHostFile.name}
                 </button>
@@ -856,7 +1149,7 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
                     type="button"
                     className="vmark-recent-chip"
                     title={fmt(m.home.externalPathTitle, { path: f })}
-                    onClick={() => onOpenFile(f)}
+                    onClick={() => openFileWithMemory(f)}
                     onContextMenu={(e) => openFileContextMenu(e, f, baseName)}
                   >
                     🔗 {shortLabel}
@@ -886,7 +1179,7 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
                     type="button"
                     className="vmark-recent-chip"
                     title={f}
-                    onClick={() => onOpenFile(f)}
+                    onClick={() => openFileWithMemory(f)}
                     onContextMenu={(e) => openFileContextMenu(e, f, baseName)}
                   >
                     {rel}
@@ -906,7 +1199,7 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
                   type="button"
                   className="vmark-btn"
                   title={fmt(m.home.parentDirTitle, { dir: workspace.parentDir })}
-                  onClick={() => onBrowseDir(workspace.parentDir!)}
+                  onClick={() => browseDirWithMemory(workspace.parentDir!)}
                 >
                   <ArrowUp size={12} />
                 </button>
@@ -919,79 +1212,104 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
                 className="vmark-search-input"
                 placeholder={m.home.filterPlaceholder}
                 value={filterText}
-                onChange={(e) => setFilterText(e.target.value)}
+                onChange={(e) => handleFilterChange(e.target.value)}
               />
+              {filterText && (
+                <button
+                  type="button"
+                  className="vmark-search-clear"
+                  title={m.home.clearInputTip}
+                  aria-label={m.home.clearInputTip}
+                  onClick={() => handleFilterChange('')}
+                >
+                  <X size={11} />
+                </button>
+              )}
             </div>
           </div>
 
-          <div className="vmark-entry-list">
+          <div
+            ref={entryListRef}
+            className="vmark-entry-list"
+            onScroll={handleContainerScroll}
+            onWheel={markUserScrollInteraction}
+            onPointerDown={markUserScrollInteraction}
+            onTouchStart={markUserScrollInteraction}
+          >
             {filteredEntries.length === 0 ? (
               <div className="vmark-empty-dir">{m.home.emptyDirHint}</div>
             ) : (
-              filteredEntries.map((entry) => (
-                <div
-                  key={entry.path}
-                  role="button"
-                  tabIndex={0}
-                  className="vmark-entry-row"
-                  onClick={() => {
-                    if (entry.kind === 'directory') {
-                      onBrowseDir(entry.path);
-                    } else {
-                      onOpenFile(entry.path);
-                    }
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.target !== e.currentTarget) return;
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
+              filteredEntries.map((entry) => {
+                const isLastSelected = Boolean(
+                  effectiveHighlightPath && isSameDisplayPath(entry.path, effectiveHighlightPath)
+                );
+                return (
+                  <div
+                    key={entry.path}
+                    ref={isLastSelected ? lastSelectedRowRef : undefined}
+                    role="button"
+                    tabIndex={0}
+                    className={`vmark-entry-row${isLastSelected ? ' is-last-selected' : ''}`}
+                    data-last-selected={isLastSelected ? 'true' : undefined}
+                    onClick={() => {
                       if (entry.kind === 'directory') {
-                        onBrowseDir(entry.path);
+                        browseDirWithMemory(entry.path, entry.path);
                       } else {
-                        onOpenFile(entry.path);
+                        openFileWithMemory(entry.path, undefined, entry.path);
                       }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.target !== e.currentTarget) return;
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        if (entry.kind === 'directory') {
+                          browseDirWithMemory(entry.path, entry.path);
+                        } else {
+                          openFileWithMemory(entry.path, undefined, entry.path);
+                        }
+                      }
+                    }}
+                    onContextMenu={
+                      entry.kind === 'file'
+                        ? (e) => openFileContextMenu(e, entry.path, entry.name)
+                        : undefined
                     }
-                  }}
-                  onContextMenu={
-                    entry.kind === 'file'
-                      ? (e) => openFileContextMenu(e, entry.path, entry.name)
-                      : undefined
-                  }
-                >
-                  <span className="vmark-entry-left">
-                    {entry.kind === 'directory' ? (
-                      <Folder size={14} className="vmark-icon-folder" />
-                    ) : (
-                      <FileText size={14} className="vmark-icon-file" />
-                    )}
-                    <span className="vmark-entry-name">{entry.name}</span>
-                  </span>
-                  <span className="vmark-entry-right" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                    {entry.kind === 'file' && onRequestStartChat && (
-                      <button
-                        type="button"
-                        className="vmark-entry-chat-btn"
-                        title={fmt(m.startChat.rowQuickStartTip, { name: entry.name })}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onRequestStartChat(entry.path, entry.name);
-                        }}
-                      >
-                        <MessageSquarePlus size={12} />
-                      </button>
-                    )}
-                    {entry.kind === 'directory' ? (
-                      <ChevronRight size={13} />
-                    ) : entry.size !== undefined ? (
-                      <span>
-                        {entry.size < 1024
-                          ? `${entry.size} B`
-                          : `${Math.round(entry.size / 1024)} KB`}
-                      </span>
-                    ) : null}
-                  </span>
-                </div>
-              ))
+                  >
+                    <span className="vmark-entry-left">
+                      {entry.kind === 'directory' ? (
+                        <Folder size={14} className="vmark-icon-folder" />
+                      ) : (
+                        <FileText size={14} className="vmark-icon-file" />
+                      )}
+                      <span className="vmark-entry-name">{entry.name}</span>
+                    </span>
+                    <span className="vmark-entry-right" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                      {entry.kind === 'file' && onRequestStartChat && (
+                        <button
+                          type="button"
+                          className="vmark-entry-chat-btn"
+                          title={fmt(m.startChat.rowQuickStartTip, { name: entry.name })}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onRequestStartChat(entry.path, entry.name);
+                          }}
+                        >
+                          <MessageSquarePlus size={12} />
+                        </button>
+                      )}
+                      {entry.kind === 'directory' ? (
+                        <ChevronRight size={13} />
+                      ) : entry.size !== undefined ? (
+                        <span>
+                          {entry.size < 1024
+                            ? `${entry.size} B`
+                            : `${Math.round(entry.size / 1024)} KB`}
+                        </span>
+                      ) : null}
+                    </span>
+                  </div>
+                );
+              })
             )}
           </div>
         </div>
@@ -1030,7 +1348,7 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
             onClick={() => {
               const { filePath } = ctxMenu;
               setCtxMenu(null);
-              onOpenFile(filePath);
+              openFileWithMemory(filePath, undefined, filePath);
             }}
           >
             <FileText size={13} />

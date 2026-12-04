@@ -78,6 +78,12 @@ export const EN_MESSAGES: AmarkMessages = {
   toolbar: {
     backToDir: 'Files',
     backToDirTitle: 'Back to Workspace Browser',
+    copyPathBtn: 'Copy Path',
+    copyPathTitle: 'Copy absolute path: {path}',
+    copyPathUnavailableTitle: 'Temporary virtual view has no local absolute path',
+    copyFileNameBtn: 'Copy Name',
+    copyFileNameTitle: 'Copy filename: {name}',
+    copiedDone: 'Copied',
     savingStatus: 'Auto-saving…',
     savedStatus: 'Saved',
     artifactTag: '✦ Artifact',

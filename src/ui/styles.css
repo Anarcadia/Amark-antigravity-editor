@@ -301,6 +301,60 @@ body,
   white-space: nowrap;
 }
 
+.vmark-doc-copy-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  margin-left: 2px;
+}
+
+.vmark-doc-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border-primary);
+  background: var(--bg-primary);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.vmark-doc-copy-btn:hover:not(:disabled) {
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+
+.vmark-doc-copy-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.vmark-doc-copy-btn.is-copied {
+  border-color: var(--accent-success);
+  color: var(--accent-success);
+  background: color-mix(in srgb, var(--accent-success) 10%, var(--bg-primary));
+}
+
+@media (max-width: 560px) {
+  .vmark-doc-copy-btn {
+    width: 22px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .vmark-doc-copy-label {
+    display: none;
+  }
+}
+
 .vmark-autosave-pill {
   display: inline-flex;
   align-items: center;
@@ -1111,6 +1165,26 @@ body,
   width: 110px;
 }
 
+.vmark-search-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.vmark-search-clear:hover {
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+
 .vmark-entry-list {
   flex: 1;
   overflow-y: auto;
@@ -1134,6 +1208,15 @@ body,
 
 .vmark-entry-row:hover {
   background: var(--bg-secondary);
+}
+
+.vmark-entry-row.is-last-selected {
+  background: color-mix(in srgb, var(--accent-primary) 10%, transparent);
+  box-shadow: inset 2.5px 0 0 var(--accent-primary);
+}
+
+.vmark-entry-row.is-last-selected:hover {
+  background: color-mix(in srgb, var(--accent-primary) 16%, transparent);
 }
 
 .vmark-entry-chat-btn {

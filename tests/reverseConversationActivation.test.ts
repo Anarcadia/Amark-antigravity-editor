@@ -778,4 +778,129 @@ describe('Reverse conversation activation & workspace->projectId routing', () =>
     expect(turn1Text).toContain('Content here.');
     expect(turn1Text).not.toContain('Amark 实时框选监控');
   });
+
+  it('allows short-window fallback claim when cross-workspace theme_bridge chat lands in originating workspace and expires stale auto-submitted handoffs after 30s', async () => {
+    const dataDir = makeTempDir('amark-cross-ws-fallback-data-');
+    const wsOrigin = fs.realpathSync(makeTempDir('amark-ws-root-'));
+    const wsClippings = fs.realpathSync(makeTempDir('amark-ws-clippings-'));
+    const wsThird = fs.realpathSync(makeTempDir('amark-ws-third-'));
+    const docPath = path.join(wsClippings, 'swe-review.md');
+    fs.writeFileSync(docPath, '# SWE-2.1 Review\n\nDetailed benchmark analysis.\n', 'utf8');
+
+    fs.mkdirSync(path.join(dataDir, 'focus'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dataDir, 'projects.json'),
+      JSON.stringify(
+        {
+          entries: {
+            [wsOrigin.toLowerCase()]: {
+              workspaceRoot: wsOrigin,
+              projectId: 'proj-origin',
+              updatedAt: new Date().toISOString(),
+            },
+            [wsClippings.toLowerCase()]: {
+              workspaceRoot: wsClippings,
+              projectId: 'proj-clippings',
+              updatedAt: new Date().toISOString(),
+            },
+          },
+        },
+        null,
+        2
+      ),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(dataDir, 'focus', '_theme_bridge_caps.json'),
+      JSON.stringify({
+        bridge: 'chuanban-antigravity-theme',
+        version: 2,
+        createConversation: true,
+        openAuxPane: true,
+        pid: process.pid,
+        updatedAt: new Date().toISOString(),
+      }),
+      'utf8'
+    );
+
+    const store = new DocumentStore({
+      dataDir,
+      workspaceDir: wsOrigin,
+      env: {},
+    });
+    store.openFile(docPath, { sessionId: 'default', allowOutsideWorkspace: true });
+
+    const { result } = await store.startConversationForFile({
+      sessionId: 'default',
+      filePath: docPath,
+      prompt: '这篇文章讲了什么？',
+    });
+    expect(result.mode).toBe('theme_bridge');
+    expect(result.workspaceRoot).toBe(fs.realpathSync(wsClippings));
+
+    const handoffPath = path.join(dataDir, 'focus', '_global_handoff.json');
+    const handoff = JSON.parse(fs.readFileSync(handoffPath, 'utf8')) as {
+      workspaceRoot: string;
+      fallbackWorkspaceRoots?: string[];
+    };
+    expect(handoff.workspaceRoot).toBe(fs.realpathSync(wsClippings));
+    expect(handoff.fallbackWorkspaceRoots).toContain(fs.realpathSync(wsOrigin));
+
+    // Unrelated third workspace MUST still be rejected!
+    const thirdRes = runHookFromPayload(
+      { conversationId: 'cid_third_ws', workspacePaths: [wsThird] },
+      'session-start',
+      dataDir,
+      {}
+    );
+    expect(thirdRes).toEqual({});
+    expect(fs.existsSync(handoffPath)).toBe(true);
+
+    // Originating workspace fallback (`wsOrigin`) claims it within the 15s grace window!
+    runHookFromPayload(
+      { conversationId: 'cid_origin_fallback', workspacePaths: [wsOrigin] },
+      'session-start',
+      dataDir,
+      {}
+    );
+    expect(fs.existsSync(handoffPath)).toBe(false);
+    const turn1Out = runHookFromPayload(
+      { conversationId: 'cid_origin_fallback', workspacePaths: [wsOrigin], invocationNum: 1 },
+      'pre-invocation',
+      dataDir,
+      {}
+    );
+    expect(JSON.stringify(turn1Out)).toContain('[Amark 全屏写作接力任务]');
+    expect(JSON.stringify(turn1Out)).toContain('swe-review.md');
+
+    // Stale auto-submitted handoff (> 30s) must expire and never hijack a later unrelated chat in wsClippings
+    const staleCreatedAt = new Date(Date.now() - 45_000).toISOString();
+    fs.writeFileSync(
+      handoffPath,
+      JSON.stringify({
+        id: 'handoff_stale_auto',
+        filePath: docPath,
+        docTitle: 'swe-review.md',
+        workspaceRoot: fs.realpathSync(wsClippings),
+        revision: 'rev-1',
+        selectedText: '',
+        fromLine: 1,
+        toLine: 3,
+        promptPrefix: '这篇文章讲了什么？',
+        preferNewSession: true,
+        autoActivated: true,
+        promptAlreadySubmitted: true,
+        createdAt: staleCreatedAt,
+      }),
+      'utf8'
+    );
+    const laterRes = runHookFromPayload(
+      { conversationId: 'cid_later_unrelated', workspacePaths: [wsClippings] },
+      'session-start',
+      dataDir,
+      {}
+    );
+    expect(laterRes).toEqual({});
+    expect(fs.existsSync(handoffPath)).toBe(false);
+  });
 });

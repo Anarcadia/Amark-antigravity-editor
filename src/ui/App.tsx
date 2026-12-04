@@ -136,12 +136,17 @@ export const AppRoot: React.FC<AppRootProps> = ({
       ? Boolean(window.matchMedia?.('(prefers-color-scheme: dark)').matches)
       : false
   );
+  const [hostTheme, setHostTheme] = useState<'light' | 'dark' | null>(() => {
+    const t = mcpApp.getHostContext()?.theme;
+    return t === 'dark' || t === 'light' ? t : null;
+  });
   const [transportKind, setTransportKind] = useState<TransportKind>('connecting');
   const [selection, setSelection] = useState<SelectionInfo | null>(null);
   const selectionRef = useRef<SelectionInfo | null>(null);
   selectionRef.current = selection;
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [lastHostFile, setLastHostFile] = useState<HostFileDescriptor | null>(initialHostFile);
+  const [lastClosedFilePath, setLastClosedFilePath] = useState<string | null>(null);
   const [caps, setCaps] = useState<{ canMessage: boolean; canContext: boolean }>({
     canMessage: false,
     canContext: false,
@@ -449,7 +454,11 @@ export const AppRoot: React.FC<AppRootProps> = ({
 
   const themeMode = snapshot?.settings?.themeMode ?? DEFAULT_AMARK_SETTINGS.themeMode;
   const effectiveTheme: 'light' | 'dark' =
-    themeMode === 'dark' ? 'dark' : themeMode === 'light' ? 'light' : systemDark ? 'dark' : 'light';
+    themeMode === 'dark'
+      ? 'dark'
+      : themeMode === 'light'
+        ? 'light'
+        : hostTheme ?? (systemDark ? 'dark' : 'light');
 
   const isChuanbanThemeActive = Boolean(
     snapshot?.chuanbanThemeActive ?? bootConfig.chuanbanThemeActive ?? hostChuanbanFont
@@ -474,6 +483,9 @@ export const AppRoot: React.FC<AppRootProps> = ({
         canContext: Boolean(hostCaps?.updateModelContext),
       });
       const hostCtx = mcpApp.getHostContext();
+      if (hostCtx?.theme === 'dark' || hostCtx?.theme === 'light') {
+        setHostTheme(hostCtx.theme);
+      }
       if (hostCtx?.styles?.css?.fonts) {
         applyHostFonts(hostCtx.styles.css.fonts);
       }
@@ -1473,6 +1485,8 @@ export const AppRoot: React.FC<AppRootProps> = ({
 
   const handleBackToWorkspace = useCallback(() => {
     lastHostMountCompletedAtRef.current = 0;
+    const closingPath = snapshotRef.current?.filePath ?? null;
+    setLastClosedFilePath(closingPath);
     void flushHostResourceWrite();
     setSelection(null);
     setCjkRollback(null);
@@ -1728,21 +1742,27 @@ export const AppRoot: React.FC<AppRootProps> = ({
             externalRecentFiles={snapshot.externalRecentFiles ?? []}
             sessionArtifacts={snapshot.sessionArtifacts ?? []}
             lastHostFile={lastHostFile}
+            lastClosedFilePath={lastClosedFilePath}
             transportKind={transportKind}
             settingsOpen={settingsOpen}
             hasUpdate={Boolean(snapshot.updateStatus?.hasUpdate)}
             latestVersion={snapshot.updateStatus?.latestVersion}
             onToggleSettings={() => setSettingsOpen((v) => !v)}
-            onBrowseDir={(dirPath) => void transportRef.current?.browseDir(dirPath)}
-            onSetGlobalWorkspace={(opts) =>
-              void transportRef.current?.setGlobalWorkspace(opts)
-            }
+            onBrowseDir={(dirPath) => {
+              setLastClosedFilePath(null);
+              void transportRef.current?.browseDir(dirPath);
+            }}
+            onSetGlobalWorkspace={(opts) => {
+              setLastClosedFilePath(null);
+              void transportRef.current?.setGlobalWorkspace(opts);
+            }}
             onProbePath={(rawInput) =>
               transportRef.current
                 ? transportRef.current.probePathInput(rawInput)
                 : Promise.resolve(null)
             }
             onOpenFile={(filePath, opts) => {
+              setLastClosedFilePath(null);
               if (opts?.lineAnchor?.startLine) {
                 pendingOpenLineAnchorRef.current = {
                   filePath,

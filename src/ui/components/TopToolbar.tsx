@@ -2,9 +2,12 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   BookOpenCheck,
+  Check,
   ChevronRight,
+  Copy,
   CopyPlus,
   FileText,
+  FileType,
   FolderOpen,
   ListTree,
   MessageSquarePlus,
@@ -19,7 +22,7 @@ import type {
   TranslateTargetLang,
   TransportKind,
 } from '../../shared/protocol.js';
-import { getShortcutLabels } from '../../shared/displayPaths.js';
+import { formatShortPathTail, getShortcutLabels } from '../../shared/displayPaths.js';
 import { HeaderRightCluster } from './HeaderRightCluster.js';
 import { RefinedTranslateCascader } from './RefinedTranslateCascader.js';
 import { useI18n } from '../i18n.js';
@@ -84,7 +87,75 @@ export const TopToolbar: React.FC<TopToolbarProps> = React.memo(({
   const [menuStage, setMenuStage] = useState<'root' | 'refined'>('root');
   const [copyBarOpen, setCopyBarOpen] = useState(false);
   const [copyInput, setCopyInput] = useState('');
+  const [copiedKind, setCopiedKind] = useState<'path' | 'filename' | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    setCopiedKind(null);
+    if (copiedTimerRef.current) {
+      clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = null;
+    }
+  }, [filePath, title]);
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current) {
+        clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const copyTextToClipboard = async (text: string): Promise<boolean> => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch {
+      // Fall back to execCommand in sandboxed webview iframes where Clipboard API is restricted.
+    }
+    try {
+      const prevActive =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', 'true');
+      ta.style.position = 'fixed';
+      ta.style.top = '-9999px';
+      ta.style.left = '-9999px';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.focus({ preventScroll: true });
+      ta.select();
+      ta.setSelectionRange(0, text.length);
+      const ok = document.execCommand?.('copy') ?? false;
+      ta.remove();
+      if (prevActive && prevActive.isConnected) {
+        prevActive.focus({ preventScroll: true });
+      }
+      return ok;
+    } catch {
+      return false;
+    }
+  };
+
+  const handleCopyDocMeta = async (kind: 'path' | 'filename', text: string) => {
+    const ok = await copyTextToClipboard(text);
+    if (!ok) return;
+    setCopiedKind(kind);
+    if (copiedTimerRef.current) {
+      clearTimeout(copiedTimerRef.current);
+    }
+    copiedTimerRef.current = setTimeout(() => {
+      setCopiedKind(null);
+      copiedTimerRef.current = null;
+    }, 1600);
+  };
+
+  const copyableFileName = filePath ? formatShortPathTail(filePath, 1) || title : title;
 
   useEffect(() => {
     if (!menuOpen) {
@@ -164,6 +235,53 @@ export const TopToolbar: React.FC<TopToolbarProps> = React.memo(({
               </span>
             )}
             <span className={`vmark-dot ${dirty || saving ? 'dirty' : 'clean'}`} />
+          </div>
+
+          <div className="vmark-doc-copy-group">
+            <button
+              type="button"
+              className={`vmark-doc-copy-btn${copiedKind === 'path' ? ' is-copied' : ''}`}
+              data-copy-action="path"
+              disabled={!filePath}
+              title={
+                filePath
+                  ? fmt(m.toolbar.copyPathTitle, { path: filePath })
+                  : m.toolbar.copyPathUnavailableTitle
+              }
+              aria-label={
+                filePath
+                  ? fmt(m.toolbar.copyPathTitle, { path: filePath })
+                  : m.toolbar.copyPathUnavailableTitle
+              }
+              onClick={() => {
+                if (filePath) {
+                  void handleCopyDocMeta('path', filePath);
+                }
+              }}
+            >
+              {copiedKind === 'path' ? <Check size={11} /> : <Copy size={11} />}
+              <span className="vmark-doc-copy-label">
+                {copiedKind === 'path' ? m.toolbar.copiedDone : m.toolbar.copyPathBtn}
+              </span>
+            </button>
+            <button
+              type="button"
+              className={`vmark-doc-copy-btn${copiedKind === 'filename' ? ' is-copied' : ''}`}
+              data-copy-action="filename"
+              disabled={!copyableFileName}
+              title={fmt(m.toolbar.copyFileNameTitle, { name: copyableFileName })}
+              aria-label={fmt(m.toolbar.copyFileNameTitle, { name: copyableFileName })}
+              onClick={() => {
+                if (copyableFileName) {
+                  void handleCopyDocMeta('filename', copyableFileName);
+                }
+              }}
+            >
+              {copiedKind === 'filename' ? <Check size={11} /> : <FileType size={11} />}
+              <span className="vmark-doc-copy-label">
+                {copiedKind === 'filename' ? m.toolbar.copiedDone : m.toolbar.copyFileNameBtn}
+              </span>
+            </button>
           </div>
         </div>
 

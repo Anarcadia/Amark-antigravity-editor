@@ -30,21 +30,23 @@ async function bootstrap(): Promise<void> {
   }
 
   const bootState = bootstrapBridge.getState();
-  const resolveBootTheme = (): 'light' | 'dark' => {
-    const mode = bootState.latestToolSnapshot?.settings?.themeMode ?? 'system';
-    if (mode === 'dark') return 'dark';
-    if (mode === 'light') return 'light';
-    if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches) {
-      return 'dark';
-    }
-    return 'light';
-  };
-
   const bootCfg = window.__AMARK_BOOT__ ?? {};
   const hostCtx = mcpApp.getHostContext();
   if (hostCtx?.styles?.css?.fonts) {
     applyHostFonts(hostCtx.styles.css.fonts);
   }
+  const hostTheme =
+    hostCtx?.theme === 'dark' || hostCtx?.theme === 'light' ? hostCtx.theme : null;
+  const resolveBootTheme = (): 'light' | 'dark' => {
+    const mode = bootState.latestToolSnapshot?.settings?.themeMode ?? 'system';
+    if (mode === 'dark') return 'dark';
+    if (mode === 'light') return 'light';
+    if (hostTheme) return hostTheme;
+    if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches) {
+      return 'dark';
+    }
+    return 'light';
+  };
   const hostFontSans = String(hostCtx?.styles?.variables?.['--font-sans'] ?? '');
   const bootChuanbanTheme = Boolean(
     bootCfg.chuanbanThemeActive ??

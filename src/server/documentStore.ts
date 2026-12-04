@@ -212,8 +212,36 @@ function resolveDirentKind(
 }
 
 const HANDOFF_TTL_MS = 20 * 60 * 1000;
+const AUTO_SUBMITTED_HANDOFF_TTL_MS = 30 * 1000;
+const CROSS_WORKSPACE_FALLBACK_WINDOW_MS = 15 * 1000;
 const DIR_CACHE_TTL_MS = 1500;
 const STALE_IPC_FILE_AGE_MS = 24 * 60 * 60 * 1000;
+
+function getEffectiveHandoffTtlMs(handoff: GlobalChatHandoff): number {
+  return handoff.autoActivated && handoff.promptAlreadySubmitted
+    ? AUTO_SUBMITTED_HANDOFF_TTL_MS
+    : HANDOFF_TTL_MS;
+}
+
+function isHandoffWorkspaceCompatible(
+  handoff: GlobalChatHandoff,
+  candidateWs: string,
+  nowMs: number = Date.now()
+): boolean {
+  if (!handoff.workspaceRoot) return !candidateWs;
+  if (!candidateWs) return false;
+  if (isSameFsPath(handoff.workspaceRoot, candidateWs)) return true;
+  if (!handoff.autoActivated || !Array.isArray(handoff.fallbackWorkspaceRoots)) {
+    return false;
+  }
+  const ageMs = handoff.createdAt ? nowMs - Date.parse(handoff.createdAt) : Infinity;
+  if (ageMs < -5000 || ageMs > CROSS_WORKSPACE_FALLBACK_WINDOW_MS) {
+    return false;
+  }
+  return handoff.fallbackWorkspaceRoots.some(
+    (fb) => typeof fb === 'string' && fb.trim().length > 0 && isSameFsPath(fb, candidateWs)
+  );
+}
 
 function sha256(text: string): string {
   return crypto.createHash('sha256').update(text, 'utf8').digest('hex');
@@ -475,7 +503,7 @@ export class DocumentStore {
     if (!fs.existsSync(pending.filePath)) return;
 
     const hookWs = this.readHookWorkspaceForSession(sid);
-    if (pending.workspaceRoot && hookWs && !isSameFsPath(pending.workspaceRoot, hookWs)) {
+    if (hookWs && !isHandoffWorkspaceCompatible(pending, hookWs)) {
       return;
     }
 
@@ -513,7 +541,7 @@ export class DocumentStore {
 
     this.applyPreloadPayloadToSession(sid, {
       filePath: pending.filePath,
-      workspaceRoot: pending.workspaceRoot || undefined,
+      workspaceRoot: hookWs || pending.workspaceRoot || undefined,
       selection: sel,
     });
   }
@@ -1425,9 +1453,15 @@ export class DocumentStore {
       try {
         const fromDisk = JSON.parse(fs.readFileSync(handoffPath, 'utf8')) as GlobalChatHandoff;
         const diskAge = fromDisk?.createdAt ? Date.now() - Date.parse(fromDisk.createdAt) : Infinity;
-        if (diskAge >= 0 && diskAge <= HANDOFF_TTL_MS) {
+        const diskTtlMs = getEffectiveHandoffTtlMs(fromDisk);
+        if (diskAge >= -5000 && diskAge <= diskTtlMs) {
           this.pendingGlobalHandoff = fromDisk;
           return fromDisk;
+        }
+        try {
+          fs.unlinkSync(handoffPath);
+        } catch {
+          // ignore stale cleanup errors
         }
       } catch {
         // ignore malformed disk handoff
@@ -1439,7 +1473,8 @@ export class DocumentStore {
       return null;
     }
     const age = Date.now() - Date.parse(this.pendingGlobalHandoff.createdAt);
-    if (age < 0 || age > HANDOFF_TTL_MS) {
+    const activeTtlMs = getEffectiveHandoffTtlMs(this.pendingGlobalHandoff);
+    if (age < -5000 || age > activeTtlMs) {
       this.pendingGlobalHandoff = null;
       try {
         fs.unlinkSync(handoffPath);
@@ -2034,7 +2069,11 @@ export class DocumentStore {
       isWithinRoot(path.dirname(cur.filePath), session.workspaceRoot)
     ) {
       session.currentDir = path.dirname(cur.filePath);
-    } else {
+    } else if (
+      !session.currentDir ||
+      !fs.existsSync(session.currentDir) ||
+      !isWithinRoot(session.currentDir, session.workspaceRoot)
+    ) {
       session.currentDir = session.workspaceRoot;
     }
     session.activeDocId = null;
@@ -4751,11 +4790,18 @@ export class DocumentStore {
     const originSid = session.sessionId !== DEFAULT_SESSION_ID ? session.sessionId : null;
     const excludedSessionIds = this.collectExistingConversationIds(originSid);
 
+    const fallbackWorkspaceRoots =
+      session.workspaceRoot &&
+      (!resolved.workspaceRoot || !isSameFsPath(session.workspaceRoot, resolved.workspaceRoot))
+        ? [session.workspaceRoot]
+        : undefined;
+
     const handoff: GlobalChatHandoff = {
       id: `handoff_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
       filePath: canonPath,
       docTitle,
       workspaceRoot: resolved.workspaceRoot,
+      ...(fallbackWorkspaceRoots ? { fallbackWorkspaceRoots } : {}),
       revision: finalRevision,
       selectedText: sel?.text?.trim() ?? '',
       fromLine: sel?.fromLine ?? 1,
@@ -5043,11 +5089,18 @@ export class DocumentStore {
     const excludedSessionIds = this.collectExistingConversationIds(originSid);
     const handoffId = `native_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
 
+    const nativeFallbackWorkspaceRoots =
+      session.workspaceRoot &&
+      (!workspaceRoot || !isSameFsPath(session.workspaceRoot, workspaceRoot))
+        ? [session.workspaceRoot]
+        : undefined;
+
     const handoff: GlobalChatHandoff = {
       id: handoffId,
       filePath: canonPath,
       docTitle,
       workspaceRoot,
+      ...(nativeFallbackWorkspaceRoots ? { fallbackWorkspaceRoots: nativeFallbackWorkspaceRoots } : {}),
       revision: finalRevision,
       selectedText: sel?.text?.trim() ?? '',
       fromLine: sel?.fromLine ?? 1,

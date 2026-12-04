@@ -78,6 +78,12 @@ export const JA_MESSAGES: AmarkMessages = {
   toolbar: {
     backToDir: '一覧',
     backToDirTitle: 'ワークスペースのファイル一覧へ戻る',
+    copyPathBtn: 'パスをコピー',
+    copyPathTitle: '絶対パスをコピー：{path}',
+    copyPathUnavailableTitle: '仮想ビューのためローカル絶対パスがありません',
+    copyFileNameBtn: 'ファイル名',
+    copyFileNameTitle: 'ファイル名をコピー：{name}',
+    copiedDone: 'コピー済み',
     savingStatus: '自動保存中…',
     savedStatus: '保存済み',
     artifactTag: '✦ Artifact',

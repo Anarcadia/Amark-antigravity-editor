@@ -23,6 +23,15 @@ function foldForComparison(posixPath: string): string {
 }
 
 /**
+ * Produce a canonical, cross-platform comparison key for a file or directory path
+ * (POSIX slashes, NFC normalization, stripped trailing slash, case-folded Windows drive/UNC paths).
+ */
+export function normalizeDisplayPathKey(rawPath: string | null | undefined): string {
+  if (!rawPath) return '';
+  return foldForComparison(stripTrailingSlash(toPosixSlashes(rawPath)));
+}
+
+/**
  * Format the trailing `segments` of any POSIX or Windows path using clean `/` separators.
  * Example: `C:\Users\bao\Documents\Notes\ch1.md` -> `Notes/ch1.md`
  */
