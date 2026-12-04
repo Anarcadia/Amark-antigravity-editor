@@ -188,6 +188,9 @@ export const EN_MESSAGES: AmarkMessages = {
   },
   app: {
     connectingWorkspace: 'Connecting to Amark workspace...',
+    connectingSlowHint: 'Cold start or local bridge is taking longer than usual. Retrying in the background…',
+    connectingRetryBtn: 'Reconnect',
+    connectingRetryingBtn: 'Reconnecting...',
     readHostFileError: 'Failed to read host file resource: {error}',
     currentDocFallback: 'Current Document',
     quickAiMessage: '{prompt} {suffix} (Document: {doc}, Lines {from}-{to}, Rev: {rev})',

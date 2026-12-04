@@ -5,6 +5,7 @@ import type { BootConfig } from '../shared/protocol.js';
 import { detectWindowsClient } from '../shared/displayPaths.js';
 import { AMARK_VERSION } from '../shared/version.js';
 import { createBootstrapBridge, type HostAppEventTarget } from './bootstrapBridge.js';
+import { createHostConnector } from './hostConnector.js';
 import { AppRoot } from './App.js';
 import { CursorTooltipHost } from './components/CursorTooltipHost.js';
 import './styles.css';
@@ -23,11 +24,11 @@ async function bootstrap(): Promise<void> {
   // notifications are captured regardless of whether they arrive before or after React mounts `useEffect`.
   bootstrapBridge.attach(mcpApp as unknown as HostAppEventTarget);
 
-  try {
-    await mcpApp.connect();
-  } catch {
-    // Allow standalone preview outside MCP host during local browser debugging
-  }
+  // Use bounded cold-start handshake timeout (2.2s) instead of the SDK's 60s default.
+  // If the host iframe bridge misses the initial `ui/initialize` on cold renderer launch,
+  // mount React immediately via local WS (`window.__AMARK_BOOT__`) and recover host bridge in background.
+  const hostConnector = createHostConnector(mcpApp);
+  await hostConnector.connectInitial();
 
   const bootState = bootstrapBridge.getState();
   const bootCfg = window.__AMARK_BOOT__ ?? {};
@@ -70,6 +71,7 @@ async function bootstrap(): Promise<void> {
         mcpApp={mcpApp}
         bootConfig={bootCfg}
         bootstrapBridge={bootstrapBridge}
+        hostConnector={hostConnector}
         initialSnapshot={bootState.latestToolSnapshot}
         initialHostFile={bootState.pendingHostFile?.file ?? null}
       />

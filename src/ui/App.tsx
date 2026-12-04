@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { MessageSquarePlus, Pin, X } from 'lucide-react';
+import { MessageSquarePlus, Pin, RefreshCw, X } from 'lucide-react';
 import { z } from 'zod';
 import { applyDocumentTheme, applyHostFonts, type App } from '@modelcontextprotocol/ext-apps';
 import { joinFrontmatter, splitFrontmatter } from '../shared/frontmatter.js';
@@ -39,6 +39,7 @@ import {
   type SyncAckInfo,
 } from './transport.js';
 import type { BootstrapBridge, BootstrapBridgeState } from './bootstrapBridge.js';
+import type { HostConnector } from './hostConnector.js';
 import { TopToolbar } from './components/TopToolbar.js';
 import { WorkspaceHome } from './components/WorkspaceHome.js';
 import { SettingsPanel } from './components/SettingsPanel.js';
@@ -78,6 +79,7 @@ interface AppRootProps {
   mcpApp: App;
   bootConfig: BootConfig;
   bootstrapBridge?: BootstrapBridge;
+  hostConnector?: HostConnector;
   initialSnapshot?: DocumentSnapshot | null;
   initialHostFile?: HostFileDescriptor | null;
 }
@@ -86,6 +88,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
   mcpApp,
   bootConfig,
   bootstrapBridge,
+  hostConnector,
   initialSnapshot = null,
   initialHostFile = null,
 }) => {
@@ -141,6 +144,8 @@ export const AppRoot: React.FC<AppRootProps> = ({
     return t === 'dark' || t === 'light' ? t : null;
   });
   const [transportKind, setTransportKind] = useState<TransportKind>('connecting');
+  const [loadingSlow, setLoadingSlow] = useState(false);
+  const [retryingConnect, setRetryingConnect] = useState(false);
   const [selection, setSelection] = useState<SelectionInfo | null>(null);
   const selectionRef = useRef<SelectionInfo | null>(null);
   selectionRef.current = selection;
@@ -162,6 +167,9 @@ export const AppRoot: React.FC<AppRootProps> = ({
       docId?: string;
       selection?: SelectionInfo;
       forceNewConversation?: boolean;
+      targetFilePath?: string | null;
+      targetFileName?: string;
+      targetIsCrossWorkspace?: boolean;
     }) | null
   >(null);
   const [startChatTarget, setStartChatTarget] = useState<StartConversationTarget | null>(null);
@@ -202,6 +210,10 @@ export const AppRoot: React.FC<AppRootProps> = ({
   const cjkRollbackRef = useRef(cjkRollback);
   cjkRollbackRef.current = cjkRollback;
   const lastDocIdForModeRef = useRef<string>(initialSnapshot?.docId ?? '');
+  const startupDiagReportedRef = useRef<boolean>(false);
+  const mountStartMsRef = useRef<number>(Date.now());
+  const transportKindRef = useRef<TransportKind>('connecting');
+  transportKindRef.current = transportKind;
   const lastSyncedPinKeyRef = useRef<string>('');
   const pendingHostWriteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingHostWritePayloadRef = useRef<{ uri: string; text: string } | null>(null);
@@ -386,6 +398,32 @@ export const AppRoot: React.FC<AppRootProps> = ({
       }
 
       setSnapshot(next);
+      if (!startupDiagReportedRef.current) {
+        startupDiagReportedRef.current = true;
+        const hostDiag = hostConnector?.getDiagnostics();
+        const wsMeta = transportRef.current?.getStartupTransportMeta();
+        const bootStart = hostDiag?.bootStartMs ?? mountStartMsRef.current;
+        const firstSnapshotMs = Math.max(0, Date.now() - bootStart);
+        const shouldReport =
+          firstSnapshotMs >= 2500 ||
+          Boolean(hostDiag && (!hostDiag.hostConnectOk || hostDiag.hostConnectRecoveredLater)) ||
+          Boolean(wsMeta?.initialWsFailed);
+        if (shouldReport) {
+          transportRef.current?.reportStartupDiagnostic({
+            clientOs: detectWindowsClient() ? 'win32' : 'darwin',
+            hostConnectMs: hostDiag?.hostConnectMs ?? 0,
+            hostConnectOk: hostDiag?.hostConnectOk ?? true,
+            hostConnectAttempts: hostDiag?.hostConnectAttempts ?? 1,
+            hostConnectRecoveredLater: hostDiag?.hostConnectRecoveredLater ?? false,
+            ...(hostDiag?.hostConnectError ? { hostConnectError: hostDiag.hostConnectError } : {}),
+            wsConnectMs: wsMeta?.wsConnectMs ?? 0,
+            initialWsFailed: wsMeta?.initialWsFailed ?? false,
+            firstSnapshotMs,
+            transportKind: transportKindRef.current,
+            recordedAt: new Date().toISOString(),
+          });
+        }
+      }
       if (!suppressContentOverwrite) {
         localContentRef.current = next.content;
         setLocalContent(next.content);
@@ -395,7 +433,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
         setErrorBanner(null);
       }
     },
-    [bootstrapBridge]
+    [bootstrapBridge, hostConnector]
   );
 
   const handleSyncAck = useCallback((ack: SyncAckInfo) => {
@@ -476,6 +514,33 @@ export const AppRoot: React.FC<AppRootProps> = ({
   }, [isChuanbanThemeActive]);
 
   useEffect(() => {
+    if (snapshot) {
+      setLoadingSlow(false);
+      return;
+    }
+    const timer = setTimeout(() => {
+      setLoadingSlow(true);
+    }, 3500);
+    return () => clearTimeout(timer);
+  }, [snapshot]);
+
+  const handleRetryConnect = useCallback(() => {
+    if (retryingConnect) return;
+    setRetryingConnect(true);
+    setErrorBanner(null);
+    void (async () => {
+      try {
+        await Promise.allSettled([
+          hostConnector?.retryNow() ?? Promise.resolve(true),
+          transportRef.current?.retryConnect() ?? Promise.resolve(),
+        ]);
+      } finally {
+        setRetryingConnect(false);
+      }
+    })();
+  }, [hostConnector, retryingConnect]);
+
+  useEffect(() => {
     const syncHostContext = () => {
       const hostCaps = mcpApp.getHostCapabilities();
       setCaps({
@@ -503,13 +568,30 @@ export const AppRoot: React.FC<AppRootProps> = ({
       initialBridgeState?.latestSessionId ?? initialSnapshot?.sessionId ?? undefined;
     const hasBootHostFile = Boolean(initialBridgeState?.pendingHostFile || initialHostFile);
 
-    const transport = new AdaptiveEditorTransport(mcpApp, bootConfig, startSessionId, {
-      onSnapshot: applyServerSnapshot,
-      onSyncAck: handleSyncAck,
-      onTransportKind: setTransportKind,
-      onError: setErrorBanner,
-    });
+    const transport = new AdaptiveEditorTransport(
+      mcpApp,
+      bootConfig,
+      startSessionId,
+      {
+        onSnapshot: applyServerSnapshot,
+        onSyncAck: handleSyncAck,
+        onTransportKind: setTransportKind,
+        onError: setErrorBanner,
+      },
+      {
+        isHostConnected: hostConnector ? () => hostConnector.isConnected() : undefined,
+      }
+    );
     transportRef.current = transport;
+
+    const unsubHostConnected = hostConnector
+      ? hostConnector.subscribeConnected(() => {
+          syncHostContext();
+          if (!snapshotRef.current) {
+            void transport.retryConnect();
+          }
+        })
+      : null;
 
     let deferredHostMountTimer: ReturnType<typeof setTimeout> | null = null;
     const clearDeferredTimer = () => {
@@ -600,6 +682,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
     return () => {
       clearDeferredTimer();
       unsubBridge?.();
+      unsubHostConnected?.();
       void flushHostResourceWrite();
       mcpApp.removeEventListener('hostcontextchanged', onCtxChanged);
       transport.destroy();
@@ -609,6 +692,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
     mcpApp,
     bootConfig,
     bootstrapBridge,
+    hostConnector,
     initialSnapshot?.sessionId,
     initialHostFile,
     applyServerSnapshot,
@@ -1322,6 +1406,47 @@ export const AppRoot: React.FC<AppRootProps> = ({
     []
   );
 
+  const handleRequestRefinedFromStartChatModal = useCallback(
+    (
+      target: StartConversationTarget,
+      targetLang: TranslateTargetLang,
+      styleId: RefinedStyleId,
+      modalSelection?: SelectionInfo | null
+    ) => {
+      const cur = snapshotRef.current;
+      const isTargetCurrentDoc = Boolean(
+        cur?.hasActiveDocument && (!target.filePath || cur.filePath === target.filePath)
+      );
+      if (isTargetCurrentDoc && (cur?.diskConflict || cur?.pendingProposal)) {
+        setErrorBanner(
+          cur.diskConflict
+            ? cur.diskConflict.message
+            : getMessages(cur.settings?.locale).review.bannerTitle.replace(/\{[^}]+\}/g, '').trim()
+        );
+        return;
+      }
+      const cleanSel =
+        modalSelection && !modalSelection.isEmpty && modalSelection.text.trim()
+          ? modalSelection
+          : null;
+      setStartChatTarget(null);
+      setPendingRefinedModal({
+        scope: cleanSel ? 'selection' : 'document',
+        targetLang,
+        styleId,
+        ...(isTargetCurrentDoc && cur?.docId ? { docId: cur.docId } : {}),
+        ...(cleanSel ? { selection: cleanSel } : {}),
+        forceNewConversation: true,
+        targetFilePath: target.filePath,
+        targetFileName: target.fileName,
+        ...(typeof target.preview?.isCrossWorkspace === 'boolean'
+          ? { targetIsCrossWorkspace: target.preview.isCrossWorkspace }
+          : {}),
+      });
+    },
+    []
+  );
+
   const handleConfirmRefinedTranslate = useCallback(
     (choice: RefinedDeliveryChoice) => {
       const req = pendingRefinedModal;
@@ -1329,26 +1454,38 @@ export const AppRoot: React.FC<AppRootProps> = ({
       if (!req) return;
 
       const cur = snapshotRef.current;
-      if (!cur || !cur.hasActiveDocument) return;
-      if (req.docId && cur.docId !== req.docId) return;
-      if (cur.diskConflict || cur.pendingProposal) return;
+      const isTargetCurrentDoc = Boolean(
+        cur?.hasActiveDocument && (!req.targetFilePath || cur.filePath === req.targetFilePath)
+      );
+      if (isTargetCurrentDoc) {
+        if (!cur) return;
+        if (req.docId && cur.docId !== req.docId) return;
+        if (cur.diskConflict || cur.pendingProposal) return;
+      } else if (!req.targetFilePath) {
+        return;
+      }
 
-      const curLocale = cur.settings?.locale ?? 'zh-CN';
+      const curLocale = cur?.settings?.locale ?? 'zh-CN';
       const msgDict = getMessages(curLocale);
-      const docLabel = cur.filePath ?? cur.title ?? msgDict.app.currentDocFallback;
+      const effectiveFilePath = isTargetCurrentDoc
+        ? (cur?.filePath ?? req.targetFilePath ?? null)
+        : (req.targetFilePath ?? null);
+      const docLabel = isTargetCurrentDoc
+        ? (cur?.filePath ?? cur?.title ?? req.targetFileName ?? msgDict.app.currentDocFallback)
+        : (req.targetFilePath ?? req.targetFileName ?? msgDict.app.currentDocFallback);
       const sel = req.selection;
-      const currentRev = cur.revision ?? 'rev-1';
+      const currentRev = isTargetCurrentDoc ? (cur?.revision ?? 'rev-1') : 'rev-1';
 
       const directive: PendingHookDirective = {
         id: `dir_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
         kind: req.scope === 'selection' ? 'refined_selection' : 'refined_document',
-        targetSessionId: cur.sessionId,
+        targetSessionId: cur?.sessionId ?? 'default',
         baseRevision: currentRev,
         uiLocale: curLocale,
         targetLang: req.targetLang,
         styleId: req.styleId,
         deliveryChoice: choice,
-        ...(cur.settings?.translateGlossary?.trim()
+        ...(cur?.settings?.translateGlossary?.trim()
           ? { customGlossary: cur.settings.translateGlossary.trim() }
           : {}),
         createdAt: new Date().toISOString(),
@@ -1362,19 +1499,22 @@ export const AppRoot: React.FC<AppRootProps> = ({
         doc: docLabel,
         fromLine: sel?.fromLine,
         toLine: sel?.toLine,
-        revision: cur?.revision ?? 'rev-1',
+        revision: currentRev,
         uiLocale: curLocale,
       });
 
-      const reverseActivate = Boolean(
-        req.forceNewConversation ||
-          !caps.canMessage ||
-          (cur.activeDocWorkspace?.isCrossWorkspace && !cur.isArtifactFile)
+      const isCrossWs = Boolean(
+        req.targetIsCrossWorkspace ??
+          (isTargetCurrentDoc && cur?.activeDocWorkspace?.isCrossWorkspace && !cur?.isArtifactFile)
       );
 
-      if (!reverseActivate && caps.canMessage) {
+      const reverseActivate = Boolean(
+        req.forceNewConversation || !isTargetCurrentDoc || !caps.canMessage || isCrossWs
+      );
+
+      if (!reverseActivate && caps.canMessage && isTargetCurrentDoc && cur) {
         void (async () => {
-          if (cur && cur.hasActiveDocument && cur.docId) {
+          if (cur.hasActiveDocument && cur.docId) {
             transportRef.current?.scheduleSync({
               docId: cur.docId,
               content: localContentRef.current,
@@ -1396,18 +1536,18 @@ export const AppRoot: React.FC<AppRootProps> = ({
         text: '',
         isEmpty: true,
         fromLine: 1,
-        toLine: Math.max(1, localContentRef.current.split('\n').length),
+        toLine: isTargetCurrentDoc
+          ? Math.max(1, localContentRef.current.split('\n').length)
+          : 1,
         mode,
       };
 
-      const isCrossWs = Boolean(cur.activeDocWorkspace?.isCrossWorkspace && !cur.isArtifactFile);
-
-      if (cur.filePath || caps.canMessage) {
+      if (effectiveFilePath || caps.canMessage) {
         if (startingChatInFlightRef.current) return;
         startingChatInFlightRef.current = true;
         void (async () => {
           try {
-            if (cur.hasActiveDocument && cur.docId) {
+            if (isTargetCurrentDoc && cur?.hasActiveDocument && cur.docId) {
               transportRef.current?.scheduleSync({
                 docId: cur.docId,
                 content: localContentRef.current,
@@ -1418,7 +1558,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
               await transportRef.current?.flushPendingSync();
             }
             const res = await transportRef.current?.startConversation({
-              ...(cur.filePath ? { filePath: cur.filePath } : {}),
+              ...(effectiveFilePath ? { filePath: effectiveFilePath } : {}),
               prompt: msg,
               selection: fallbackSel,
               pendingDirective: directive,
@@ -1450,7 +1590,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
               }
               return;
             }
-            if (!cur.filePath) {
+            if (!effectiveFilePath) {
               try {
                 void navigator.clipboard?.writeText(msg);
               } catch {
@@ -1655,7 +1795,26 @@ export const AppRoot: React.FC<AppRootProps> = ({
         reformatPresetId={activeSettings.reformatPresetId}
       >
         <div className="vmark-shell">
-          <div className="vmark-loading">{m.app.connectingWorkspace}</div>
+          <div className="vmark-loading">
+            <div>{m.app.connectingWorkspace}</div>
+            {loadingSlow && (
+              <>
+                <div className="vmark-loading-hint">{m.app.connectingSlowHint}</div>
+                {errorBanner && <div className="vmark-loading-error">{errorBanner}</div>}
+                <button
+                  type="button"
+                  className="vmark-btn"
+                  disabled={retryingConnect}
+                  onClick={handleRetryConnect}
+                >
+                  <RefreshCw size={12} />
+                  <span>
+                    {retryingConnect ? m.app.connectingRetryingBtn : m.app.connectingRetryBtn}
+                  </span>
+                </button>
+              </>
+            )}
+          </div>
         </div>
       </I18nProvider>
     );
@@ -1781,13 +1940,20 @@ export const AppRoot: React.FC<AppRootProps> = ({
             }
             onRequestStartChat={handleOpenStartChatModal}
           />
+          <TranslateConfirmModal
+            request={pendingRefinedModal}
+            onConfirm={handleConfirmRefinedTranslate}
+            onCancel={() => setPendingRefinedModal(null)}
+          />
           <StartConversationModal
             target={startChatTarget}
             submitting={startingChat}
             canHostMessage={caps.canMessage}
             canBridgeCreate={Boolean(snapshot.canCreateConversation)}
             canThemeBridgeCreate={Boolean(snapshot.themeBridgeCreateReady)}
+            canRefinedTranslate={Boolean(startChatTarget?.filePath)}
             onSubmit={handleSubmitStartChatModal}
+            onRequestRefinedTranslate={handleRequestRefinedFromStartChatModal}
             onCancel={() => setStartChatTarget(null)}
           />
           {renderPinnedBar()}
@@ -2125,7 +2291,13 @@ export const AppRoot: React.FC<AppRootProps> = ({
           canHostMessage={caps.canMessage}
           canBridgeCreate={Boolean(snapshot.canCreateConversation)}
           canThemeBridgeCreate={Boolean(snapshot.themeBridgeCreateReady)}
+          canRefinedTranslate={
+            startChatTarget?.filePath && startChatTarget.filePath !== snapshot.filePath
+              ? true
+              : !snapshot.diskConflict && !snapshot.pendingProposal
+          }
           onSubmit={handleSubmitStartChatModal}
+          onRequestRefinedTranslate={handleRequestRefinedFromStartChatModal}
           onCancel={() => setStartChatTarget(null)}
         />
 

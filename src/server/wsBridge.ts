@@ -681,6 +681,10 @@ export class WsBridgeServer {
           this.store.abortNativeNewConversation(msg.handoffId);
           break;
         }
+        case 'startup_diag': {
+          this.store.recordStartupDiagnostic(msg.diagnostic);
+          break;
+        }
       }
     } catch (err) {
       this.send(ws, {

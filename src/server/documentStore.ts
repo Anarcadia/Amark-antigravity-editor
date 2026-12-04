@@ -45,6 +45,7 @@ import {
   type ReviewProposal,
   type SelectionInfo,
   type StartConversationResult,
+  type StartupDiagnosticPayload,
   type WorkspaceProjectPreview,
   type WorkspaceState,
 } from '../shared/protocol.js';
@@ -5241,6 +5242,49 @@ export class DocumentStore {
       }
     } catch {
       // ignore
+    }
+  }
+
+  recordStartupDiagnostic(diag: StartupDiagnosticPayload): void {
+    if (!diag || typeof diag !== 'object') return;
+    try {
+      const sanitized: StartupDiagnosticPayload = {
+        clientOs: diag.clientOs === 'win32' ? 'win32' : 'darwin',
+        hostConnectMs: Math.max(0, Math.min(300_000, Number(diag.hostConnectMs) || 0)),
+        hostConnectOk: Boolean(diag.hostConnectOk),
+        hostConnectAttempts: Math.max(0, Math.min(50, Math.round(Number(diag.hostConnectAttempts) || 0))),
+        hostConnectRecoveredLater: Boolean(diag.hostConnectRecoveredLater),
+        ...(typeof diag.hostConnectError === 'string' && diag.hostConnectError.trim()
+          ? { hostConnectError: diag.hostConnectError.trim().slice(0, 240) }
+          : {}),
+        wsConnectMs: Math.max(0, Math.min(300_000, Number(diag.wsConnectMs) || 0)),
+        initialWsFailed: Boolean(diag.initialWsFailed),
+        firstSnapshotMs: Math.max(0, Math.min(300_000, Number(diag.firstSnapshotMs) || 0)),
+        transportKind:
+          diag.transportKind === 'ws' || diag.transportKind === 'rpc'
+            ? diag.transportKind
+            : 'connecting',
+        recordedAt:
+          typeof diag.recordedAt === 'string' && diag.recordedAt.length <= 64
+            ? diag.recordedAt
+            : new Date().toISOString(),
+      };
+      const logPath = path.join(this.dataDir, 'startup-diag.jsonl');
+      let lines: string[] = [];
+      if (fs.existsSync(logPath)) {
+        lines = fs
+          .readFileSync(logPath, 'utf8')
+          .split(/\r?\n/)
+          .filter((l) => l.trim().length > 0);
+      }
+      lines.push(JSON.stringify(sanitized));
+      if (lines.length > 50) {
+        lines = lines.slice(lines.length - 50);
+      }
+      fs.mkdirSync(this.dataDir, { recursive: true });
+      atomicWriteFileSyncCrossPlatform(logPath, `${lines.join('\n')}\n`);
+    } catch {
+      // Diagnostic logging must never disrupt editor operation
     }
   }
 

@@ -320,6 +320,20 @@ export interface PathProbeResult {
   reasonCode: PathProbeReasonCode;
 }
 
+export interface StartupDiagnosticPayload {
+  clientOs: 'win32' | 'darwin';
+  hostConnectMs: number;
+  hostConnectOk: boolean;
+  hostConnectAttempts: number;
+  hostConnectRecoveredLater: boolean;
+  hostConnectError?: string | null;
+  wsConnectMs: number;
+  initialWsFailed: boolean;
+  firstSnapshotMs: number;
+  transportKind: TransportKind;
+  recordedAt: string;
+}
+
 export type WsClientMessage =
   | { type: 'auth'; token: string; sessionId?: string; clientId?: string }
   | { type: 'bind_session'; sessionId: string }
@@ -478,6 +492,10 @@ export type WsClientMessage =
       requestId?: string;
       sessionId?: string;
       handoffId: string;
+    }
+  | {
+      type: 'startup_diag';
+      diagnostic: StartupDiagnosticPayload;
     }
   | { type: 'ping' };
 

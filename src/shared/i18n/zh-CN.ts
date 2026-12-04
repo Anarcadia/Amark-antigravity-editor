@@ -182,6 +182,9 @@ export const ZH_CN_MESSAGES = {
   },
   app: {
     connectingWorkspace: '正在连接 Amark 工作区...',
+    connectingSlowHint: '首次加载或本地服务响应较慢，后台正在自动重连…',
+    connectingRetryBtn: '重新连接',
+    connectingRetryingBtn: '重连中...',
     readHostFileError: '读取文件资源失败：{error}',
     currentDocFallback: '当前文档',
     quickAiMessage: '{prompt} {suffix}（文档：{doc}，第 {from}-{to} 行，版本：{rev}）',

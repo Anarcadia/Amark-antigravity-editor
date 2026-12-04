@@ -6,6 +6,56 @@ import { searchKeymap, highlightSelectionMatches } from '@codemirror/search';
 import { markdown } from '@codemirror/lang-markdown';
 import { languages } from '@codemirror/language-data';
 import { syntaxHighlighting, defaultHighlightStyle } from '@codemirror/language';
+
+// Match the mainstream language set retained in `vite.ui.config.ts` so pruned legacy modes
+// never get invoked on exotic fenced code blocks (gracefully falling back to plain monospace).
+const SUPPORTED_CODE_LANGUAGE_NAMES = new Set([
+  'C',
+  'C++',
+  'C#',
+  'CQL',
+  'CSS',
+  'Dart',
+  'diff',
+  'Dockerfile',
+  'Go',
+  'HTML',
+  'Java',
+  'JavaScript',
+  'JSON',
+  'JSX',
+  'Kotlin',
+  'Lua',
+  'MariaDB SQL',
+  'Markdown',
+  'MS SQL',
+  'MySQL',
+  'Nginx',
+  'Objective-C',
+  'Objective-C++',
+  'PLSQL',
+  'PostgreSQL',
+  'PowerShell',
+  'Properties files',
+  'ProtoBuf',
+  'Python',
+  'Ruby',
+  'Rust',
+  'Scala',
+  'Shell',
+  'SQL',
+  'SQLite',
+  'Squirrel',
+  'Swift',
+  'TOML',
+  'TSX',
+  'TypeScript',
+  'XML',
+  'YAML',
+]);
+const ACTIVE_CODE_LANGUAGES = languages.filter((lang) =>
+  SUPPORTED_CODE_LANGUAGE_NAMES.has(lang.name)
+);
 import type {
   QuickAiActionKind,
   RefinedStyleId,
@@ -118,7 +168,7 @@ export const SourceCanvas: React.FC<SourceCanvasProps> = ({
     history(),
     highlightSelectionMatches({ minSelectionLength: 2, maxMatches: 60 }),
     syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
-    markdown({ codeLanguages: languages }),
+    markdown({ codeLanguages: ACTIVE_CODE_LANGUAGES }),
     EditorView.lineWrapping,
     keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap]),
     EditorView.domEventHandlers({

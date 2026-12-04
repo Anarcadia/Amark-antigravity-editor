@@ -184,6 +184,9 @@ export const JA_MESSAGES: AmarkMessages = {
   },
   app: {
     connectingWorkspace: 'Amark ワークスペースに接続中...',
+    connectingSlowHint: '初回起動またはローカル接続に応答時間がかかっています。バックグラウンドで自動再接続中…',
+    connectingRetryBtn: '再接続',
+    connectingRetryingBtn: '再接続中...',
     readHostFileError: 'ファイルリソースの読み込みに失敗しました：{error}',
     currentDocFallback: '現在のドキュメント',
     quickAiMessage: '{prompt} {suffix}（対象：{doc}、{from}〜{to} 行目、版：{rev}）',

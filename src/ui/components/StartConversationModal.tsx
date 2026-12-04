@@ -1,9 +1,23 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { CheckCircle2, FileText, FolderGit2, MessageSquarePlus, Sparkles, X } from 'lucide-react';
-import type { SelectionInfo, WorkspaceProjectPreview } from '../../shared/protocol.js';
+import {
+  CheckCircle2,
+  FileText,
+  FolderGit2,
+  Languages,
+  MessageSquarePlus,
+  Sparkles,
+  X,
+} from 'lucide-react';
+import type {
+  RefinedStyleId,
+  SelectionInfo,
+  TranslateTargetLang,
+  WorkspaceProjectPreview,
+} from '../../shared/protocol.js';
 import { countTextUnits } from '../../shared/documentStatsAndToc.js';
 import { summarizeSelectionHeadTail } from '../../shared/i18n/index.js';
 import { useI18n } from '../i18n.js';
+import { RefinedTranslateCascader } from './RefinedTranslateCascader.js';
 
 export interface StartConversationTarget {
   filePath: string | null;
@@ -18,7 +32,14 @@ interface StartConversationModalProps {
   canHostMessage?: boolean;
   canBridgeCreate?: boolean;
   canThemeBridgeCreate?: boolean;
+  canRefinedTranslate?: boolean;
   onSubmit: (filePath: string | null, prompt: string, selection?: SelectionInfo | null) => void;
+  onRequestRefinedTranslate?: (
+    target: StartConversationTarget,
+    targetLang: TranslateTargetLang,
+    styleId: RefinedStyleId,
+    selection?: SelectionInfo | null
+  ) => void;
   onCancel: () => void;
 }
 
@@ -28,14 +49,18 @@ export const StartConversationModal: React.FC<StartConversationModalProps> = ({
   canHostMessage = false,
   canBridgeCreate = false,
   canThemeBridgeCreate = false,
+  canRefinedTranslate = true,
   onSubmit,
+  onRequestRefinedTranslate,
   onCancel,
 }) => {
   const { m, fmt } = useI18n();
   const [prompt, setPrompt] = useState('');
+  const [showRefinedPicker, setShowRefinedPicker] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
+    setShowRefinedPicker(false);
     if (!target) {
       setPrompt('');
       return;
@@ -51,12 +76,17 @@ export const StartConversationModal: React.FC<StartConversationModalProps> = ({
       if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Escape' && !submitting) {
         e.preventDefault();
-        onCancel();
+        if (showRefinedPicker) {
+          setShowRefinedPicker(false);
+          setTimeout(() => textareaRef.current?.focus(), 20);
+        } else {
+          onCancel();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [target, submitting, onCancel]);
+  }, [target, submitting, showRefinedPicker, onCancel]);
 
   if (!target) return null;
 
@@ -171,83 +201,120 @@ export const StartConversationModal: React.FC<StartConversationModalProps> = ({
           </div>
         )}
 
-        {!activeSel && (
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginBottom: 8 }}>
-            {starters.map((st) => (
-              <button
-                key={st.label}
-                type="button"
-                className="vmark-recent-chip"
-                style={{ fontSize: 11, padding: '2px 7px' }}
-                onClick={() => {
-                  setPrompt(st.value);
-                  textareaRef.current?.focus();
-                }}
-              >
-                <Sparkles size={10} style={{ marginRight: 3, verticalAlign: -1 }} />
-                {st.label}
-              </button>
-            ))}
+        {showRefinedPicker ? (
+          <div className="vmark-modal-cascader">
+            <RefinedTranslateCascader
+              onBack={() => {
+                setShowRefinedPicker(false);
+                setTimeout(() => textareaRef.current?.focus(), 20);
+              }}
+              onSelectPreset={(targetLang, styleId) => {
+                setShowRefinedPicker(false);
+                onRequestRefinedTranslate?.(target, targetLang, styleId, activeSel);
+              }}
+            />
           </div>
+        ) : (
+          <>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginBottom: 8 }}>
+              {!activeSel &&
+                starters.map((st) => (
+                  <button
+                    key={st.label}
+                    type="button"
+                    className="vmark-recent-chip"
+                    style={{ fontSize: 11, padding: '2px 7px' }}
+                    disabled={submitting}
+                    onClick={() => {
+                      setPrompt(st.value);
+                      textareaRef.current?.focus();
+                    }}
+                  >
+                    <Sparkles size={10} style={{ marginRight: 3, verticalAlign: -1 }} />
+                    {st.label}
+                  </button>
+                ))}
+              {onRequestRefinedTranslate && (
+                <button
+                  type="button"
+                  className="vmark-recent-chip vmark-recent-chip-translate"
+                  style={{ fontSize: 11, padding: '2px 7px' }}
+                  disabled={submitting || !canRefinedTranslate}
+                  title={
+                    activeSel
+                      ? m.floatingAi.refinedTranslateTitle
+                      : m.toolbar.refinedTranslateTitle
+                  }
+                  onClick={() => {
+                    if (submitting || !canRefinedTranslate) return;
+                    setShowRefinedPicker(true);
+                  }}
+                >
+                  <Languages size={10} style={{ marginRight: 3, verticalAlign: -1 }} />
+                  {activeSel ? m.floatingAi.refinedTranslateBtn : m.toolbar.refinedTranslateMenu}
+                </button>
+              )}
+            </div>
+
+            <textarea
+              ref={textareaRef}
+              className="vmark-input vmark-modal-textarea"
+              rows={4}
+              placeholder={
+                activeSel
+                  ? m.startChat.modalSelectionPromptPlaceholder
+                  : m.startChat.modalPromptPlaceholder
+              }
+              maxLength={32000}
+              value={prompt}
+              disabled={submitting}
+              onChange={(e) => setPrompt(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                  e.preventDefault();
+                  handleConfirm();
+                }
+              }}
+            />
+
+            <p
+              className={`vmark-modal-sub${canAutoCreate ? '' : ' vmark-modal-fallback-note'}`}
+              style={{ marginBottom: 10 }}
+            >
+              {canAutoCreate
+                ? m.startChat.modalHint
+                : canNativeMessageCreate && !hasPrompt
+                  ? m.startChat.modalBlankFallbackHint
+                  : m.startChat.modalQueueFallbackHint}
+            </p>
+
+            <div className="vmark-modal-actions">
+              <button
+                type="button"
+                className="vmark-btn vmark-btn-primary"
+                disabled={submitting}
+                onClick={handleConfirm}
+              >
+                <MessageSquarePlus size={12} />
+                <span>
+                  {submitting
+                    ? m.startChat.submittingBtn
+                    : hasPrompt
+                      ? canAutoCreate
+                        ? m.startChat.submitWithPromptBtn
+                        : m.startChat.submitQueueWithPromptBtn
+                      : canAutoCreate
+                        ? m.startChat.submitBlankBtn
+                        : m.startChat.submitQueueBlankBtn}
+                </span>
+              </button>
+              <button type="button" className="vmark-btn" disabled={submitting} onClick={onCancel}>
+                <span>{m.startChat.cancelBtn}</span>
+              </button>
+            </div>
+          </>
         )}
-
-        <textarea
-          ref={textareaRef}
-          className="vmark-input vmark-modal-textarea"
-          rows={4}
-          placeholder={
-            activeSel
-              ? m.startChat.modalSelectionPromptPlaceholder
-              : m.startChat.modalPromptPlaceholder
-          }
-          maxLength={32000}
-          value={prompt}
-          disabled={submitting}
-          onChange={(e) => setPrompt(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-            if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-              e.preventDefault();
-              handleConfirm();
-            }
-          }}
-        />
-
-        <p
-          className={`vmark-modal-sub${canAutoCreate ? '' : ' vmark-modal-fallback-note'}`}
-          style={{ marginBottom: 10 }}
-        >
-          {canAutoCreate
-            ? m.startChat.modalHint
-            : canNativeMessageCreate && !hasPrompt
-              ? m.startChat.modalBlankFallbackHint
-              : m.startChat.modalQueueFallbackHint}
-        </p>
-
-        <div className="vmark-modal-actions">
-          <button
-            type="button"
-            className="vmark-btn vmark-btn-primary"
-            disabled={submitting}
-            onClick={handleConfirm}
-          >
-            <MessageSquarePlus size={12} />
-            <span>
-              {submitting
-                ? m.startChat.submittingBtn
-                : hasPrompt
-                  ? canAutoCreate
-                    ? m.startChat.submitWithPromptBtn
-                    : m.startChat.submitQueueWithPromptBtn
-                  : canAutoCreate
-                    ? m.startChat.submitBlankBtn
-                    : m.startChat.submitQueueBlankBtn}
-            </span>
-          </button>
-          <button type="button" className="vmark-btn" disabled={submitting} onClick={onCancel}>
-            <span>{m.startChat.cancelBtn}</span>
-          </button>
-        </div>
       </div>
     </div>
   );

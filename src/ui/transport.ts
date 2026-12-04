@@ -9,6 +9,7 @@ import type {
   PendingHookDirective,
   SelectionInfo,
   StartConversationResult,
+  StartupDiagnosticPayload,
   TransportKind,
   WorkspaceProjectPreview,
   WsClientMessage,
@@ -50,6 +51,11 @@ export class AdaptiveEditorTransport {
   private wsReady = false;
   private destroyed = false;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private reconnectAttempts = 0;
+  private wsConnectMs = 0;
+  private initialWsFailed = false;
+  private readonly isHostConnected?: () => boolean;
+  private pendingStartupDiag: StartupDiagnosticPayload | null = null;
 
   private readonly lastKnownRevisions = new Map<string, string>();
   private readonly pendingWsAckResolvers = new Map<string, () => void>();
@@ -77,13 +83,31 @@ export class AdaptiveEditorTransport {
     app: App,
     boot: BootConfig,
     initialSessionId: string | undefined,
-    cb: TransportCallbacks
+    cb: TransportCallbacks,
+    opts?: { isHostConnected?: () => boolean }
   ) {
     this.app = app;
     this.boot = boot;
     this.explicitSessionBound = Boolean(initialSessionId);
     this.sessionId = initialSessionId || boot.defaultSessionId;
     this.cb = cb;
+    this.isHostConnected = opts?.isHostConnected;
+  }
+
+  getStartupTransportMeta(): { wsConnectMs: number; initialWsFailed: boolean } {
+    return {
+      wsConnectMs: this.wsConnectMs,
+      initialWsFailed: this.initialWsFailed,
+    };
+  }
+
+  reportStartupDiagnostic(diagnostic: StartupDiagnosticPayload): void {
+    if (this.destroyed) return;
+    if (this.sendWs({ type: 'startup_diag', diagnostic })) {
+      this.pendingStartupDiag = null;
+      return;
+    }
+    this.pendingStartupDiag = diagnostic;
   }
 
   getClientId(): string {
@@ -159,10 +183,15 @@ export class AdaptiveEditorTransport {
 
   private async runStart(skipInitialFetch: boolean): Promise<void> {
     if (this.boot.wsPort && this.boot.wsToken) {
-      const wsConnected = await this.tryConnectWs(this.boot.wsPort, this.boot.wsToken);
+      const wsStart = Date.now();
+      const wsConnected = await this.tryConnectWs(this.boot.wsPort, this.boot.wsToken, 3500);
+      this.wsConnectMs = Math.max(0, Date.now() - wsStart);
       if (wsConnected) {
         return;
       }
+      this.initialWsFailed = true;
+      // Critical: schedule background WS reconnect even when the initial cold-start connect fails!
+      this.scheduleWsReconnect();
     }
 
     this.cb.onTransportKind('rpc');
@@ -171,19 +200,52 @@ export class AdaptiveEditorTransport {
     }
   }
 
+  async retryConnect(): Promise<void> {
+    if (this.destroyed) return;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.reconnectAttempts = 0;
+
+    if (this.wsReady) {
+      this.sendWs({ type: 'get_state', sessionId: this.sessionId });
+      return;
+    }
+
+    if (this.boot.wsPort && this.boot.wsToken && !this.connectingWs) {
+      const wsConnected = await this.tryConnectWs(this.boot.wsPort, this.boot.wsToken, 3500);
+      if (wsConnected) {
+        return;
+      }
+      this.scheduleWsReconnect();
+    }
+
+    if (!this.isHostConnected || this.isHostConnected()) {
+      await this.fetchStateViaRpc();
+    }
+  }
+
   private scheduleWsReconnect(): void {
     if (this.destroyed || this.reconnectTimer || !this.boot.wsPort || !this.boot.wsToken) {
       return;
     }
+    const delays = [1500, 2500, 4000, 5000];
+    const delay = delays[Math.min(this.reconnectAttempts, delays.length - 1)];
+    this.reconnectAttempts += 1;
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       if (!this.destroyed && !this.wsReady && this.boot.wsPort && this.boot.wsToken) {
-        void this.tryConnectWs(this.boot.wsPort, this.boot.wsToken);
+        void this.tryConnectWs(this.boot.wsPort, this.boot.wsToken, 3500).then((ok) => {
+          if (!ok && !this.destroyed && !this.wsReady) {
+            this.scheduleWsReconnect();
+          }
+        });
       }
-    }, 2500);
+    }, delay);
   }
 
-  private tryConnectWs(port: number, token: string): Promise<boolean> {
+  private tryConnectWs(port: number, token: string, timeoutMs = 3500): Promise<boolean> {
     return new Promise((resolve) => {
       if (this.destroyed) {
         resolve(false);
@@ -219,7 +281,7 @@ export class AdaptiveEditorTransport {
           // ignore
         }
         finish(false);
-      }, 1600);
+      }, timeoutMs);
 
       socket.onopen = () => {
         this.ws = socket;
@@ -230,12 +292,18 @@ export class AdaptiveEditorTransport {
           const msg = JSON.parse(String(evt.data)) as WsServerMessage;
           if (msg.type === 'auth_ok') {
             clearTimeout(timeout);
+            this.reconnectAttempts = 0;
             if (!this.sessionId && msg.sessionId) {
               this.sessionId = msg.sessionId;
             }
             this.wsReady = true;
             if (this.explicitSessionBound && this.sessionId && msg.sessionId !== this.sessionId) {
               this.sendWs({ type: 'bind_session', sessionId: this.sessionId });
+            }
+            if (this.pendingStartupDiag) {
+              const diag = this.pendingStartupDiag;
+              this.pendingStartupDiag = null;
+              this.sendWs({ type: 'startup_diag', diagnostic: diag });
             }
             this.cb.onTransportKind('ws');
             finish(true);
@@ -381,12 +449,19 @@ export class AdaptiveEditorTransport {
 
   private async callAppTool<T extends Record<string, unknown>>(
     name: string,
-    args: Record<string, unknown>
+    args: Record<string, unknown>,
+    opts?: { timeoutMs?: number; silentIfUnconnected?: boolean }
   ): Promise<T | null> {
     if (this.destroyed) return null;
+    if (opts?.silentIfUnconnected && this.isHostConnected && !this.isHostConnected()) {
+      return null;
+    }
     try {
       const fullArgs = this.sessionId ? { sessionId: this.sessionId, ...args } : args;
-      const result = await this.app.callServerTool({ name, arguments: fullArgs });
+      const result = await this.app.callServerTool(
+        { name, arguments: fullArgs },
+        opts?.timeoutMs ? { timeout: opts.timeoutMs } : undefined
+      );
       if (result.isError) {
         const errText = result.content
           ?.map((c) => ('text' in c ? c.text : ''))
@@ -408,7 +483,8 @@ export class AdaptiveEditorTransport {
     if (!filePath && this.sendWs({ type: 'get_state', sessionId: this.sessionId })) return;
     const snap = await this.callAppTool<DocumentSnapshot & Record<string, unknown>>(
       'amark_app_state',
-      filePath ? { filePath } : {}
+      filePath ? { filePath } : {},
+      { timeoutMs: 8000, silentIfUnconnected: true }
     );
     if (snap && snap.workspace) {
       this.deliverSnapshot(snap as unknown as DocumentSnapshot, { isSelfEcho: false });
