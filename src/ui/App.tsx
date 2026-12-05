@@ -8,6 +8,7 @@ import { detectWindowsClient, isSameDisplayPath } from '../shared/displayPaths.j
 import { assessWysiwygCompatibility } from '../shared/markdownCodec.js';
 import {
   DEFAULT_AMARK_SETTINGS,
+  resolveActiveAppearance,
   type AmarkSettings,
   type BootConfig,
   type DocumentSnapshot,
@@ -491,12 +492,13 @@ export const AppRoot: React.FC<AppRootProps> = ({
   }, []);
 
   const themeMode = snapshot?.settings?.themeMode ?? DEFAULT_AMARK_SETTINGS.themeMode;
-  const effectiveTheme: 'light' | 'dark' =
-    themeMode === 'dark'
-      ? 'dark'
-      : themeMode === 'light'
-        ? 'light'
-        : hostTheme ?? (systemDark ? 'dark' : 'light');
+  const skinPreset = snapshot?.settings?.skinPreset ?? DEFAULT_AMARK_SETTINGS.skinPreset;
+  const systemOrHostPolarity: 'light' | 'dark' = hostTheme ?? (systemDark ? 'dark' : 'light');
+  const { effectiveTheme, effectiveSkin } = resolveActiveAppearance(
+    themeMode,
+    skinPreset,
+    systemOrHostPolarity
+  );
 
   const isChuanbanThemeActive = Boolean(
     snapshot?.chuanbanThemeActive ?? bootConfig.chuanbanThemeActive ?? hostChuanbanFont
@@ -505,8 +507,9 @@ export const AppRoot: React.FC<AppRootProps> = ({
   useEffect(() => {
     applyDocumentTheme(effectiveTheme);
     document.documentElement.dataset.theme = effectiveTheme;
+    document.documentElement.dataset.skin = effectiveSkin;
     document.documentElement.classList.toggle('dark', effectiveTheme === 'dark');
-  }, [effectiveTheme]);
+  }, [effectiveTheme, effectiveSkin]);
 
   useEffect(() => {
     document.documentElement.dataset.clientOs = detectWindowsClient() ? 'win32' : 'darwin';
@@ -1833,6 +1836,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
           <SettingsPanel
             settings={activeSettings}
             effectiveTheme={effectiveTheme}
+            effectiveSkin={effectiveSkin}
             workspaceRoot={snapshot.workspace.workspaceRoot}
             transportKind={transportKind}
             updateStatus={snapshot.updateStatus ?? null}

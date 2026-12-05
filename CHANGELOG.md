@@ -2,6 +2,14 @@
 
 All notable changes to **Amark** (`Amark-antigravity-editor`) are documented in this file.
 
+## [0.5.6] - 2026-12-05
+
+### Official Release — 5 Built-in Chuanban Antigravity Skins (`Morandi` / `Warm Parchment` / `Book Warm Night`), Paired OS Auto-Follow & Diagram Theme Sync
+- **3 New Chuanban Antigravity Skin Recipes (`styles.css` + `skinPresets.ts`)**: Shipped the reserved built-in skins using exact color tokens from `chuanban-antigravity-themes` alongside Meadow Inkstone and Forest Night (5 built-in skins total): **`MO Morandi Mineral`** (`morandi` · Light: `#F4F1EA` Xuan-paper canvas, `#E8E3D9` linen chrome, `#C86D51` terracotta accent, `#3F6E7A` mineral-slate links & `#A3B5BA → #3D6470` composer seal), **`✳️ Warm Parchment / Absolutely!`** (`absolutely` · Light: `#FCFCFB` warm-ivory paper, `#F7F5F0` oat chrome & `#DFAC98 → #A64229` terracotta wax-seal), and **`📖 Warm Parchment Night`** (`warm-parchment` · Dark editorial book skin: `#242320` warm charcoal paper, `#1B1A18` spine chrome, `#F3F0E4` ivory ink & `#D97757` terracotta accents).
+- **Fixed Group Pairing for OS Auto-Follow & Dual-Dot Swatch Cards (`SettingsPanel.tsx` + `protocol.ts` + `main.tsx` + `App.tsx`)**: Replaced disabled placeholder skin slots with 5 interactive skin cards featuring dual-dot `[canvas + accent]` swatches (`zh-CN` / `en` / `ja`). When **Follow System** (`themeMode: 'system'`) is active, skins automatically transition within their paired family (**Inkstone pair**: `🌱 Meadow Inkstone ⇄ 🌲 Forest Night`; **Parchment pair**: `MO Morandi` / `✳️ Warm Parchment ⇄ 📖 Warm Parchment Night`), displaying a dashed `配对待命` (`Paired`) badge on the opposite-polarity partner and preserving the active skin family when toggling top-level Light / Dark buttons.
+- **Semantic Skin Token Refactor & Live Mermaid / Canvas Recoloring (`styles.css` + `mermaidRuntime.ts` + `markdownCodeBlock.ts`)**: Extracted hardcoded forest-green highlights across sync pills, live selection capsules, floating AI drawers, modal composers, status indicators, JSON Canvas dot-grids, and CodeMirror 6 syntax tokens into semantic CSS variables (`--accent-rgb`, `--tone-soft-*`, `--composer-*`, `--cm-syn-*`), and added per-skin `MERMAID_SKIN_THEMES` + `data-skin` mutation observation so rendered Mermaid diagrams recolor seamlessly when switching skins (`29/29` test suites, `149/149` tests passing).
+- **Sibling Workspace Lookup Priority in `mountVirtualHostFile` (`documentStore.ts`)**: Prioritized sibling workspace resolution ahead of global skill directory scans within the `95ms` synchronous host-file mount budget and honored `options.env` home overrides for deterministic cross-platform isolation.
+
 ## [0.5.5] - 2026-12-05
 
 ### Official Release — Start-Chat Refined Translate Shortcut, Zero 60s Cold-Start Hang (Windows/macOS), 613 KB Bundle Slimming & Flat Raised Selection Bevel

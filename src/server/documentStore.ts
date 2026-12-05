@@ -30,6 +30,7 @@ import {
 import { parseUserFileInput } from '../shared/pathInputParser.js';
 import {
   DEFAULT_AMARK_SETTINGS,
+  isValidSkinPreset,
   type AmarkSettings,
   type DirectoryEntry,
   type DiskConflictInfo,
@@ -340,11 +341,13 @@ export class DocumentStore {
   private readonly updater: PluginUpdater;
   private readonly conversationBridge: ConversationBridge;
   private readonly explicitThemePatchDir: string | null | undefined;
+  private readonly homeDir: string;
   private cachedChuanbanThemeProbe: { checkedAt: number; active: boolean } | null = null;
 
   constructor(options: DocumentStoreOptions) {
     this.dataDir = normalizeCanonicalPath(options.dataDir);
     this.explicitThemePatchDir = options.themePatchDir;
+    this.homeDir = options.env?.HOME || options.env?.USERPROFILE || os.homedir();
     this.draftsDir = path.join(this.dataDir, 'drafts');
     this.sessionsDir = path.join(this.dataDir, 'sessions');
     this.focusDir = path.join(this.dataDir, 'focus');
@@ -3285,9 +3288,9 @@ export class DocumentStore {
     const workspaceNameMatches: string[] = [];
     const knownRoots = this.conversationBridge.getKnownWorkspaceRoots();
     const globalSkillDirs = [
-      path.join(os.homedir(), '.agents', 'skills'),
-      path.join(os.homedir(), '.gemini', 'config', 'skills'),
-      path.join(os.homedir(), '.gemini', 'config', 'plugins'),
+      path.join(this.homeDir, '.agents', 'skills'),
+      path.join(this.homeDir, '.gemini', 'config', 'skills'),
+      path.join(this.homeDir, '.gemini', 'config', 'plugins'),
     ];
     const searchedRootKeys = new Set<string>();
     const markSearched = (dir: string | null | undefined) => {
@@ -3376,6 +3379,18 @@ export class DocumentStore {
       }
     }
 
+    if (!matchedLocal && Date.now() <= syncDeadlineMs) {
+      matchedLocal = this.findMatchingFileInSiblingAndStandardDirs(
+        [session.workspaceRoot, ...(latestHookRoot ? [latestHookRoot] : []), ...knownRoots],
+        searchedRootKeys,
+        params.name,
+        contentHash,
+        contentHashLf,
+        syncDeadlineMs,
+        contentHashNormalized
+      );
+    }
+
     if (!matchedLocal) {
       for (const gd of globalSkillDirs) {
         if (Date.now() > syncDeadlineMs) break;
@@ -3394,18 +3409,6 @@ export class DocumentStore {
         );
         if (matchedLocal) break;
       }
-    }
-
-    if (!matchedLocal && Date.now() <= syncDeadlineMs) {
-      matchedLocal = this.findMatchingFileInSiblingAndStandardDirs(
-        [session.workspaceRoot, ...(latestHookRoot ? [latestHookRoot] : []), ...knownRoots],
-        searchedRootKeys,
-        params.name,
-        contentHash,
-        contentHashLf,
-        syncDeadlineMs,
-        contentHashNormalized
-      );
     }
 
     // Phase 2: Unique non-generic filename fallback when the local file was modified/flushed milliseconds ago
@@ -4125,7 +4128,7 @@ export class DocumentStore {
     if (raw.themeMode === 'system' || raw.themeMode === 'light' || raw.themeMode === 'dark') {
       clean.themeMode = raw.themeMode;
     }
-    if (raw.skinPreset === 'meadow-inkstone' || raw.skinPreset === 'forest-night') {
+    if (isValidSkinPreset(raw.skinPreset)) {
       clean.skinPreset = raw.skinPreset;
     }
     if (

@@ -1,3 +1,4 @@
+import { isValidSkinPreset, type SkinPresetId } from '../../shared/protocol.js';
 import { rekeySvgInternalIds } from './diagramSelectionAndSvg.js';
 
 export interface MermaidGlobalApi {
@@ -47,7 +48,7 @@ const SVG_CACHE_MAX = 64;
 let loadPromise: Promise<MermaidGlobalApi> | null = null;
 let renderQueue: Promise<void> = Promise.resolve();
 let renderSeq = 0;
-let lastConfiguredMode: 'light' | 'dark' | 'user-custom' | null = null;
+let lastConfiguredMode: SkinPresetId | 'user-custom' | null = null;
 
 const renderedSvgCache = new Map<string, string>();
 
@@ -72,6 +73,19 @@ function withTimeout<T>(promise: Promise<T>, ms: number, timeoutMessage: string)
 export function getActiveDocumentTheme(): 'light' | 'dark' {
   if (typeof document === 'undefined') return 'light';
   return document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+}
+
+export function getActiveDocumentSkin(): SkinPresetId {
+  if (typeof document !== 'undefined') {
+    const rawSkin = document.documentElement.getAttribute('data-skin');
+    if (isValidSkinPreset(rawSkin)) {
+      return rawSkin;
+    }
+    if (document.documentElement.getAttribute('data-theme') === 'dark') {
+      return 'forest-night';
+    }
+  }
+  return 'meadow-inkstone';
 }
 
 /**
@@ -220,9 +234,147 @@ export async function ensureMermaidLoaded(ctx?: MermaidVendorContext): Promise<M
   return loadPromise;
 }
 
+const MERMAID_SKIN_THEMES: Record<SkinPresetId, Record<string, unknown>> = {
+  'meadow-inkstone': {
+    darkMode: false,
+    background: 'transparent',
+    primaryColor: '#edf5ee',
+    primaryTextColor: '#18241b',
+    primaryBorderColor: '#4a805c',
+    lineColor: '#4c6e57',
+    secondaryColor: '#f4f7f4',
+    secondaryTextColor: '#223026',
+    secondaryBorderColor: '#789e85',
+    tertiaryColor: '#e5efe7',
+    tertiaryTextColor: '#18241b',
+    tertiaryBorderColor: '#6d967b',
+    mainBkg: '#edf5ee',
+    nodeBorder: '#4a805c',
+    clusterBkg: '#f5f8f5',
+    clusterBorder: '#9cb8a4',
+    titleColor: '#162219',
+    edgeLabelBackground: '#f7faf7',
+    actorBkg: '#edf5ee',
+    actorBorder: '#4a805c',
+    actorTextColor: '#18241b',
+    signalColor: '#3a5944',
+    noteBkgColor: '#f6f9f1',
+    noteTextColor: '#243328',
+    noteBorderColor: '#94b39c',
+  },
+  'forest-night': {
+    darkMode: true,
+    background: 'transparent',
+    primaryColor: '#233126',
+    primaryTextColor: '#e7efe8',
+    primaryBorderColor: '#63ad7c',
+    lineColor: '#7ea88b',
+    secondaryColor: '#1d261f',
+    secondaryTextColor: '#d9e5da',
+    secondaryBorderColor: '#4c7c5b',
+    tertiaryColor: '#28362a',
+    tertiaryTextColor: '#e7efe8',
+    tertiaryBorderColor: '#548263',
+    mainBkg: '#233126',
+    nodeBorder: '#63ad7c',
+    clusterBkg: '#1c241d',
+    clusterBorder: '#476b52',
+    titleColor: '#eaf2eb',
+    edgeLabelBackground: '#1d241e',
+    actorBkg: '#233126',
+    actorBorder: '#63ad7c',
+    actorTextColor: '#e7efe8',
+    signalColor: '#9bc4a7',
+    noteBkgColor: '#2a382c',
+    noteTextColor: '#e2ede4',
+    noteBorderColor: '#588a68',
+  },
+  morandi: {
+    darkMode: false,
+    background: 'transparent',
+    primaryColor: '#efe7dc',
+    primaryTextColor: '#24221f',
+    primaryBorderColor: '#3f6e7a',
+    lineColor: '#6e685e',
+    secondaryColor: '#f6f2ea',
+    secondaryTextColor: '#36322d',
+    secondaryBorderColor: '#96a8ad',
+    tertiaryColor: '#eae1d4',
+    tertiaryTextColor: '#24221f',
+    tertiaryBorderColor: '#b8765f',
+    mainBkg: '#efe7dc',
+    nodeBorder: '#3f6e7a',
+    clusterBkg: '#f8f5ef',
+    clusterBorder: '#b8b0a2',
+    titleColor: '#24221f',
+    edgeLabelBackground: '#faf8f3',
+    actorBkg: '#efe7dc',
+    actorBorder: '#3f6e7a',
+    actorTextColor: '#24221f',
+    signalColor: '#5c564e',
+    noteBkgColor: '#f6ede4',
+    noteTextColor: '#362d26',
+    noteBorderColor: '#c86d51',
+  },
+  absolutely: {
+    darkMode: false,
+    background: 'transparent',
+    primaryColor: '#f9f1ec',
+    primaryTextColor: '#1f1e1d',
+    primaryBorderColor: '#c86646',
+    lineColor: '#756c63',
+    secondaryColor: '#f7f5f0',
+    secondaryTextColor: '#33302c',
+    secondaryBorderColor: '#ccb8ac',
+    tertiaryColor: '#f3ebe3',
+    tertiaryTextColor: '#1f1e1d',
+    tertiaryBorderColor: '#b87b64',
+    mainBkg: '#f9f1ec',
+    nodeBorder: '#c86646',
+    clusterBkg: '#faf8f4',
+    clusterBorder: '#d6cfc4',
+    titleColor: '#1f1e1d',
+    edgeLabelBackground: '#ffffff',
+    actorBkg: '#f9f1ec',
+    actorBorder: '#c86646',
+    actorTextColor: '#1f1e1d',
+    signalColor: '#5d5852',
+    noteBkgColor: '#fcf5ee',
+    noteTextColor: '#382c24',
+    noteBorderColor: '#d97757',
+  },
+  'warm-parchment': {
+    darkMode: true,
+    background: 'transparent',
+    primaryColor: '#312c26',
+    primaryTextColor: '#f3f0e4',
+    primaryBorderColor: '#d97757',
+    lineColor: '#a89f8e',
+    secondaryColor: '#282521',
+    secondaryTextColor: '#e4dfd0',
+    secondaryBorderColor: '#8c5a47',
+    tertiaryColor: '#36312a',
+    tertiaryTextColor: '#f3f0e4',
+    tertiaryBorderColor: '#9e6852',
+    mainBkg: '#312c26',
+    nodeBorder: '#d97757',
+    clusterBkg: '#201f1c',
+    clusterBorder: '#6e5246',
+    titleColor: '#f3f0e4',
+    edgeLabelBackground: '#262420',
+    actorBkg: '#312c26',
+    actorBorder: '#d97757',
+    actorTextColor: '#f3f0e4',
+    signalColor: '#cbb697',
+    noteBkgColor: '#383129',
+    noteTextColor: '#f0ebdc',
+    noteBorderColor: '#c27458',
+  },
+};
+
 function configureMermaidMode(
   api: MermaidGlobalApi,
-  mode: 'light' | 'dark' | 'user-custom'
+  mode: SkinPresetId | 'user-custom'
 ): void {
   if (lastConfiguredMode === mode) return;
   lastConfiguredMode = mode;
@@ -240,68 +392,13 @@ function configureMermaidMode(
     return;
   }
 
-  const isDark = mode === 'dark';
   api.initialize({
     startOnLoad: false,
     securityLevel: 'strict',
     suppressErrorRendering: true,
     theme: 'base',
     fontFamily,
-    themeVariables: isDark
-      ? {
-          darkMode: true,
-          background: 'transparent',
-          primaryColor: '#233126',
-          primaryTextColor: '#e7efe8',
-          primaryBorderColor: '#63ad7c',
-          lineColor: '#7ea88b',
-          secondaryColor: '#1d261f',
-          secondaryTextColor: '#d9e5da',
-          secondaryBorderColor: '#4c7c5b',
-          tertiaryColor: '#28362a',
-          tertiaryTextColor: '#e7efe8',
-          tertiaryBorderColor: '#548263',
-          mainBkg: '#233126',
-          nodeBorder: '#63ad7c',
-          clusterBkg: '#1c241d',
-          clusterBorder: '#476b52',
-          titleColor: '#eaf2eb',
-          edgeLabelBackground: '#1d241e',
-          actorBkg: '#233126',
-          actorBorder: '#63ad7c',
-          actorTextColor: '#e7efe8',
-          signalColor: '#9bc4a7',
-          noteBkgColor: '#2a382c',
-          noteTextColor: '#e2ede4',
-          noteBorderColor: '#588a68',
-        }
-      : {
-          darkMode: false,
-          background: 'transparent',
-          primaryColor: '#edf5ee',
-          primaryTextColor: '#18241b',
-          primaryBorderColor: '#4a805c',
-          lineColor: '#4c6e57',
-          secondaryColor: '#f4f7f4',
-          secondaryTextColor: '#223026',
-          secondaryBorderColor: '#789e85',
-          tertiaryColor: '#e5efe7',
-          tertiaryTextColor: '#18241b',
-          tertiaryBorderColor: '#6d967b',
-          mainBkg: '#edf5ee',
-          nodeBorder: '#4a805c',
-          clusterBkg: '#f5f8f5',
-          clusterBorder: '#9cb8a4',
-          titleColor: '#162219',
-          edgeLabelBackground: '#f7faf7',
-          actorBkg: '#edf5ee',
-          actorBorder: '#4a805c',
-          actorTextColor: '#18241b',
-          signalColor: '#3a5944',
-          noteBkgColor: '#f6f9f1',
-          noteTextColor: '#243328',
-          noteBorderColor: '#94b39c',
-        },
+    themeVariables: MERMAID_SKIN_THEMES[mode],
   });
 }
 
@@ -329,7 +426,7 @@ export function formatCleanMermaidError(err: unknown): string {
 
 export async function renderMermaidDiagram(
   rawCode: string,
-  theme: 'light' | 'dark',
+  theme: 'light' | 'dark' | SkinPresetId,
   ctx?: MermaidVendorContext,
   isStale?: () => boolean
 ): Promise<MermaidRenderResult> {
@@ -338,9 +435,14 @@ export async function renderMermaidDiagram(
     return { ok: false, kind: 'syntax', error: 'Empty Mermaid diagram' };
   }
 
-  const effectiveMode: 'light' | 'dark' | 'user-custom' = hasExplicitUserMermaidTheme(trimmed)
+  const resolvedSkin: SkinPresetId = isValidSkinPreset(theme)
+    ? theme
+    : theme === 'dark'
+      ? 'forest-night'
+      : 'meadow-inkstone';
+  const effectiveMode: SkinPresetId | 'user-custom' = hasExplicitUserMermaidTheme(trimmed)
     ? 'user-custom'
-    : theme;
+    : resolvedSkin;
   const cacheKey = `${effectiveMode}|${trimmed}`;
   const cached = renderedSvgCache.get(cacheKey);
   if (cached) {

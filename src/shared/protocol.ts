@@ -1,3 +1,25 @@
+import {
+  type SkinPolarity,
+  type SkinPresetId,
+  SKIN_PRESET_IDS,
+  SKIN_PRESETS,
+  isValidSkinPreset,
+  resolveActiveAppearance,
+  resolvePairedCounterpart,
+  resolvePresetForPolaritySwitch,
+} from './skinPresets.js';
+
+export {
+  type SkinPolarity,
+  type SkinPresetId,
+  SKIN_PRESET_IDS,
+  SKIN_PRESETS,
+  isValidSkinPreset,
+  resolveActiveAppearance,
+  resolvePairedCounterpart,
+  resolvePresetForPolaritySwitch,
+};
+
 export type EditorMode = 'wysiwyg' | 'source';
 
 export type VisualSelectionSource = 'mermaid' | 'canvas' | 'diagram';
@@ -74,7 +96,7 @@ export interface PendingHookDirective {
 export interface AmarkSettings {
   locale: LocaleId;
   themeMode: ThemeMode;
-  skinPreset: 'meadow-inkstone' | 'forest-night';
+  skinPreset: SkinPresetId;
   cjkTemplateId: TypographyTemplateId;
   cjkVisualSpacing: boolean;
   editorFontSize: 'sm' | 'md' | 'lg';

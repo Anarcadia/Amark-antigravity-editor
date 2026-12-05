@@ -5,6 +5,7 @@ import type { LocaleId, VisualSelectionSource } from '../../shared/protocol.js';
 import { getMessages } from '../../shared/i18n/index.js';
 import { isInteractiveDiagramTextTarget } from '../utils/diagramSelectionAndSvg.js';
 import {
+  getActiveDocumentSkin,
   getActiveDocumentTheme,
   renderMermaidDiagram,
   type MermaidVendorContext,
@@ -467,8 +468,9 @@ export const MarkdownCodeBlock = BaseCodeBlock.extend<
         if (destroyed) return;
         const codeText = currentNode.textContent;
         const theme = getActiveDocumentTheme();
+        const skin = getActiveDocumentSkin();
         const ctx = this.options.getRuntimeContext?.();
-        const sig = `${theme}|${ctx?.wsPort ?? 0}|${codeText}`;
+        const sig = `${theme}|${skin}|${ctx?.wsPort ?? 0}|${codeText}`;
         if (sig === lastRenderSig) return;
         lastRenderSig = sig;
         const reqId = ++renderReqSeq;
@@ -488,7 +490,7 @@ export const MarkdownCodeBlock = BaseCodeBlock.extend<
 
         const res = await renderMermaidDiagram(
           codeText,
-          theme,
+          skin,
           ctx,
           () => destroyed || reqId !== renderReqSeq
         );
@@ -563,7 +565,7 @@ export const MarkdownCodeBlock = BaseCodeBlock.extend<
         });
         themeObserver.observe(document.documentElement, {
           attributes: true,
-          attributeFilter: ['data-theme'],
+          attributeFilter: ['data-theme', 'data-skin'],
         });
       }
 

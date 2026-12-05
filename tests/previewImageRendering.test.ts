@@ -561,7 +561,11 @@ describe('WYSIWYG Preview Local & External Image Rendering + Lossless Roundtrip'
     fs.writeFileSync(articlePath, articleContent, 'utf8');
 
     // Active session workspace is `Root`, and `Writing` is NOT registered in `projects.json` or `recentFiles`!
-    const store = new DocumentStore({ dataDir, workspaceDir: wsRoot });
+    const store = new DocumentStore({
+      dataDir,
+      workspaceDir: wsRoot,
+      env: { HOME: tmpDir, USERPROFILE: tmpDir },
+    });
     const sid = 'sess_sibling_viewer';
     try {
       const mountedSnap = store.mountVirtualHostFile({

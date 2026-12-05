@@ -20,11 +20,16 @@ import {
   Sun,
   Wand2,
 } from 'lucide-react';
-import type {
-  AmarkSettings,
-  PluginUpdateStatus,
-  TransportKind,
-  TypographyTemplateId,
+import {
+  SKIN_PRESETS,
+  resolveActiveAppearance,
+  resolvePairedCounterpart,
+  resolvePresetForPolaritySwitch,
+  type AmarkSettings,
+  type PluginUpdateStatus,
+  type SkinPresetId,
+  type TransportKind,
+  type TypographyTemplateId,
 } from '../../shared/protocol.js';
 import {
   getReformatPresetList,
@@ -45,6 +50,7 @@ type SettingsSectionId =
 interface SettingsPanelProps {
   settings: AmarkSettings;
   effectiveTheme: 'light' | 'dark';
+  effectiveSkin?: SkinPresetId;
   workspaceRoot: string;
   transportKind: TransportKind;
   updateStatus?: PluginUpdateStatus | null;
@@ -56,6 +62,7 @@ interface SettingsPanelProps {
 export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   settings,
   effectiveTheme,
+  effectiveSkin: effectiveSkinProp,
   workspaceRoot,
   transportKind,
   updateStatus = null,
@@ -66,6 +73,14 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   const { locale, m, fmt } = useI18n();
   const s = m.settings;
   const isSystemFollow = (settings.themeMode ?? 'system') === 'system';
+  const activeSkin: SkinPresetId =
+    effectiveSkinProp ??
+    resolveActiveAppearance(
+      settings.themeMode ?? 'system',
+      settings.skinPreset,
+      effectiveTheme
+    ).effectiveSkin;
+  const pairedSkinId = resolvePairedCounterpart(settings.skinPreset, activeSkin);
 
   const cleanSavedDeAi = stripLegacyAmarkEditTail(settings.deAiPrompt ?? '');
   const cleanSavedExpand = stripLegacyAmarkEditTail(settings.expandPrompt ?? '');
@@ -121,10 +136,51 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   const activeReformatItem =
     reformatPresets.find((p) => p.id === activeReformatId) ?? reformatPresets[0];
 
-  const futureSkins = [
-    { id: 'morandi', label: s.futureSkinMorandi, badge: s.futureSkinBadge },
-    { id: 'absolutely', label: s.futureSkinParchment, badge: s.futureSkinBadge },
-  ] as const;
+  const builtinSkins: ReadonlyArray<{
+    id: SkinPresetId;
+    label: string;
+    tip: string;
+    polarity: 'light' | 'dark';
+    swatch: readonly [string, string];
+  }> = [
+    {
+      id: 'meadow-inkstone',
+      label: s.skinLightName,
+      tip: s.skinLightTip,
+      polarity: 'light',
+      swatch: SKIN_PRESETS['meadow-inkstone'].swatch,
+    },
+    {
+      id: 'forest-night',
+      label: s.skinDarkName,
+      tip: s.skinDarkTip,
+      polarity: 'dark',
+      swatch: SKIN_PRESETS['forest-night'].swatch,
+    },
+    {
+      id: 'morandi',
+      label: s.skinMorandiName,
+      tip: s.skinMorandiTip,
+      polarity: 'light',
+      swatch: SKIN_PRESETS.morandi.swatch,
+    },
+    {
+      id: 'warm-parchment',
+      label: s.skinWarmDarkName,
+      tip: s.skinWarmDarkTip,
+      polarity: 'dark',
+      swatch: SKIN_PRESETS['warm-parchment'].swatch,
+    },
+    {
+      id: 'absolutely',
+      label: s.skinAbsolutelyName,
+      tip: s.skinAbsolutelyTip,
+      polarity: 'light',
+      swatch: SKIN_PRESETS.absolutely.swatch,
+    },
+  ];
+  const activeSkinItem =
+    builtinSkins.find((item) => item.id === activeSkin) ?? builtinSkins[0];
 
   const typographyTemplates: ReadonlyArray<{
     id: TypographyTemplateId;
@@ -870,7 +926,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
             </span>
             <span className="vmark-settings-accordion-meta">
               <span className="vmark-settings-tag is-green">
-                {effectiveTheme === 'dark' ? s.skinDarkName : s.skinLightName}
+                {activeSkinItem.label}
               </span>
               <ChevronDown
                 size={14}
@@ -891,9 +947,11 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                     type="button"
                     className={`vmark-follow-sys-btn ${isSystemFollow ? 'is-on' : ''}`}
                     onClick={() =>
-                      onUpdateSettings({
-                        themeMode: isSystemFollow ? effectiveTheme : 'system',
-                      })
+                      onUpdateSettings(
+                        isSystemFollow
+                          ? { themeMode: effectiveTheme, skinPreset: activeSkin }
+                          : { themeMode: 'system' }
+                      )
                     }
                     title={s.followSystemTip}
                   >
@@ -912,7 +970,10 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                       type="button"
                       className={settings.themeMode === 'light' ? 'active' : ''}
                       onClick={() =>
-                        onUpdateSettings({ themeMode: 'light', skinPreset: 'meadow-inkstone' })
+                        onUpdateSettings({
+                          themeMode: 'light',
+                          skinPreset: resolvePresetForPolaritySwitch(settings.skinPreset, 'light'),
+                        })
                       }
                     >
                       <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
@@ -923,7 +984,10 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                       type="button"
                       className={settings.themeMode === 'dark' ? 'active' : ''}
                       onClick={() =>
-                        onUpdateSettings({ themeMode: 'dark', skinPreset: 'forest-night' })
+                        onUpdateSettings({
+                          themeMode: 'dark',
+                          skinPreset: resolvePresetForPolaritySwitch(settings.skinPreset, 'dark'),
+                        })
                       }
                     >
                       <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
@@ -935,54 +999,51 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               </div>
 
               <div className="vmark-skin-grid">
-                <button
-                  type="button"
-                  className={`vmark-skin-option ${effectiveTheme === 'light' ? 'is-selected' : ''}`}
-                  onClick={() =>
-                    onUpdateSettings({ themeMode: 'light', skinPreset: 'meadow-inkstone' })
-                  }
-                  title={s.skinLightTip}
-                >
-                  <span>{s.skinLightName}</span>
-                  <span className="vmark-skin-badge">
-                    {effectiveTheme === 'light'
-                      ? isSystemFollow
-                        ? s.skinAutoActive
-                        : s.skinLockedActive
-                      : s.skinClickSwitch}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  className={`vmark-skin-option ${effectiveTheme === 'dark' ? 'is-selected' : ''}`}
-                  onClick={() =>
-                    onUpdateSettings({ themeMode: 'dark', skinPreset: 'forest-night' })
-                  }
-                  title={s.skinDarkTip}
-                >
-                  <span>{s.skinDarkName}</span>
-                  <span className="vmark-skin-badge">
-                    {effectiveTheme === 'dark'
-                      ? isSystemFollow
-                        ? s.skinAutoActive
-                        : s.skinLockedActive
-                      : s.skinClickSwitch}
-                  </span>
-                </button>
-
-                {futureSkins.map((skin) => (
-                  <button
-                    key={skin.id}
-                    type="button"
-                    className="vmark-skin-option is-reserved"
-                    disabled
-                    title={s.futureSkinTip}
-                  >
-                    <span>{skin.label}</span>
-                    <span className="vmark-skin-badge">{skin.badge}</span>
-                  </button>
-                ))}
+                {builtinSkins.map((skin) => {
+                  const isSelected = activeSkin === skin.id;
+                  const isPaired = isSystemFollow && !isSelected && pairedSkinId === skin.id;
+                  const badgeText = isSelected
+                    ? isSystemFollow
+                      ? s.skinAutoActive
+                      : s.skinLockedActive
+                    : isPaired
+                      ? s.skinPairedBadge
+                      : s.skinClickSwitch;
+                  return (
+                    <button
+                      key={skin.id}
+                      type="button"
+                      data-skin-option={skin.id}
+                      className={`vmark-skin-option ${isSelected ? 'is-selected' : ''} ${
+                        isPaired ? 'is-paired' : ''
+                      }`}
+                      onClick={() =>
+                        onUpdateSettings({
+                          themeMode: isSystemFollow && skin.polarity === effectiveTheme
+                            ? 'system'
+                            : skin.polarity,
+                          skinPreset: skin.id,
+                        })
+                      }
+                      title={skin.tip}
+                    >
+                      <span className="vmark-skin-label-wrap">
+                        <span className="vmark-skin-swatch" aria-hidden="true">
+                          <span
+                            className="vmark-skin-swatch-dot"
+                            style={{ backgroundColor: skin.swatch[0] }}
+                          />
+                          <span
+                            className="vmark-skin-swatch-dot is-accent"
+                            style={{ backgroundColor: skin.swatch[1] }}
+                          />
+                        </span>
+                        <span>{skin.label}</span>
+                      </span>
+                      <span className="vmark-skin-badge">{badgeText}</span>
+                    </button>
+                  );
+                })}
               </div>
 
               <div className="vmark-setting-sub" style={{ paddingTop: 2 }}>

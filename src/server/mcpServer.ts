@@ -758,7 +758,9 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
         sessionId: z.string().optional(),
         locale: z.enum(['zh-CN', 'en', 'ja', 'ko']).optional(),
         themeMode: z.enum(['system', 'light', 'dark']).optional(),
-        skinPreset: z.enum(['meadow-inkstone', 'forest-night']).optional(),
+        skinPreset: z
+          .enum(['meadow-inkstone', 'forest-night', 'morandi', 'warm-parchment', 'absolutely'])
+          .optional(),
         cjkTemplateId: z
           .enum([
             'vmark-default',

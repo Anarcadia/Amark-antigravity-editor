@@ -1,7 +1,7 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { App, applyDocumentTheme, applyHostFonts } from '@modelcontextprotocol/ext-apps';
-import type { BootConfig } from '../shared/protocol.js';
+import { resolveActiveAppearance, type BootConfig } from '../shared/protocol.js';
 import { detectWindowsClient } from '../shared/displayPaths.js';
 import { AMARK_VERSION } from '../shared/version.js';
 import { createBootstrapBridge, type HostAppEventTarget } from './bootstrapBridge.js';
@@ -38,16 +38,16 @@ async function bootstrap(): Promise<void> {
   }
   const hostTheme =
     hostCtx?.theme === 'dark' || hostCtx?.theme === 'light' ? hostCtx.theme : null;
-  const resolveBootTheme = (): 'light' | 'dark' => {
-    const mode = bootState.latestToolSnapshot?.settings?.themeMode ?? 'system';
-    if (mode === 'dark') return 'dark';
-    if (mode === 'light') return 'light';
-    if (hostTheme) return hostTheme;
-    if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches) {
-      return 'dark';
-    }
-    return 'light';
-  };
+  const fallbackPolarity: 'light' | 'dark' =
+    hostTheme ??
+    (typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches
+      ? 'dark'
+      : 'light');
+  const { effectiveTheme: bootTheme, effectiveSkin: bootSkin } = resolveActiveAppearance(
+    bootState.latestToolSnapshot?.settings?.themeMode ?? 'system',
+    bootState.latestToolSnapshot?.settings?.skinPreset,
+    fallbackPolarity
+  );
   const hostFontSans = String(hostCtx?.styles?.variables?.['--font-sans'] ?? '');
   const bootChuanbanTheme = Boolean(
     bootCfg.chuanbanThemeActive ??
@@ -55,9 +55,9 @@ async function bootstrap(): Promise<void> {
       /Sarasa|AgSarasaUI|Anthropic/i.test(hostFontSans)
   );
 
-  const bootTheme = resolveBootTheme();
   applyDocumentTheme(bootTheme);
   document.documentElement.dataset.theme = bootTheme;
+  document.documentElement.dataset.skin = bootSkin;
   document.documentElement.dataset.clientOs = detectWindowsClient() ? 'win32' : 'darwin';
   document.documentElement.dataset.chuanbanTheme = bootChuanbanTheme ? 'on' : 'off';
   document.documentElement.classList.toggle('dark', bootTheme === 'dark');
