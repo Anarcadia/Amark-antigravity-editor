@@ -43,10 +43,16 @@ async function bootstrap(): Promise<void> {
     (typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches
       ? 'dark'
       : 'light');
+  const bootHostThemeState =
+    bootState.latestToolSnapshot?.hostThemeState ?? bootCfg.hostThemeState ?? null;
   const { effectiveTheme: bootTheme, effectiveSkin: bootSkin } = resolveActiveAppearance(
     bootState.latestToolSnapshot?.settings?.themeMode ?? 'system',
     bootState.latestToolSnapshot?.settings?.skinPreset,
-    fallbackPolarity
+    fallbackPolarity,
+    {
+      hostThemeState: bootHostThemeState,
+      syncHostSkin: bootState.latestToolSnapshot?.settings?.syncHostSkin,
+    }
   );
   const hostFontSans = String(hostCtx?.styles?.variables?.['--font-sans'] ?? '');
   const bootChuanbanTheme = Boolean(

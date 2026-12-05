@@ -245,6 +245,10 @@ export const ZH_CN_MESSAGES = {
     skinCardTitle: '外观模式与内置皮肤',
     followSystemBtnOn: '跟随系统夜间模式：已开启',
     followSystemBtnOff: '跟随系统夜间模式：手动锁定',
+    syncHostSkinBtnOn: '联动 Antigravity 皮肤：已开启',
+    syncHostSkinBtnOff: '联动 Antigravity 皮肤：手动',
+    syncHostSkinTip:
+      '开启后，当你在 Antigravity 外观菜单切换莫兰迪 / 草墨石砚 / 暖纸深色 / 幽林深色等预设时，Amark 自动同步对应皮肤',
     followSystemTip:
       '开启后按当前所属主题组（草墨石砚 ⇄ 幽森模式、莫兰迪 / 暖白羊皮纸 ⇄ 暖纸深色）跟随系统日夜自动切换',
     themeStrategyLabel: '日夜切换策略',

@@ -247,6 +247,10 @@ export const JA_MESSAGES: AmarkMessages = {
     skinCardTitle: '外観モードと内蔵テーマ',
     followSystemBtnOn: 'OS のダークモード連動：オン',
     followSystemBtnOff: 'OS のダークモード連動：手動固定',
+    syncHostSkinBtnOn: 'Antigravity テーマ連動：オン',
+    syncHostSkinBtnOff: 'Antigravity テーマ連動：手動',
+    syncHostSkinTip:
+      'Antigravity 外観メニューでテーマ（モランディ／草墨石硯／暖色ダーク／幽森モード等）を切り替えるとリアルタイム連動します',
     followSystemTip:
       'OS の外観モードに合わせて現在のテーマペア（草墨石硯 ⇄ 幽森モード、モランディ／羊皮紙ウォーム ⇄ 暖色ダーク）を自動で切り替えます',
     themeStrategyLabel: 'ライト／ダーク切替方式',

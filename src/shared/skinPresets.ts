@@ -75,6 +75,68 @@ export function isValidSkinPreset(value: unknown): value is SkinPresetId {
   );
 }
 
+export interface HostThemeState {
+  schema?: number;
+  enabled: boolean;
+  mode: SkinPolarity | null;
+  lightPreset: string;
+  darkPreset: string;
+  activePreset: string;
+  updatedAt?: string;
+}
+
+export function mapHostPresetToAmarkSkin(
+  rawPreset: string | null | undefined,
+  polarity: SkinPolarity
+): SkinPresetId | null {
+  const key = String(rawPreset || '').trim().toLowerCase();
+  if (!key || key === 'native' || key === 'default light' || key === 'default dark') {
+    return null;
+  }
+  let mapped: SkinPresetId | null = null;
+  if (
+    key === 'meadow' ||
+    key === 'meadow-inkstone' ||
+    key === 'chuanban-meadow-light' ||
+    key === 'qoder' ||
+    key === 'qoder-light'
+  ) {
+    mapped = 'meadow-inkstone';
+  } else if (
+    key === 'morandi' ||
+    key === 'chuanban-morandi-light' ||
+    key === 'vintage-deep' ||
+    key === 'chuanban-vintage-deep-light'
+  ) {
+    mapped = 'morandi';
+  } else if (
+    key === 'absolutely' ||
+    key === 'chuanban-absolutely-light' ||
+    key === 'claude-desktop-purewhite' ||
+    key === 'chuanban-claude-purewhite-light'
+  ) {
+    mapped = 'absolutely';
+  } else if (
+    key === 'forest-night' ||
+    key === 'chuanban-forest-night-dark' ||
+    key === 'qoder-dark' ||
+    key === 'onyx' ||
+    key === 'chuanban-onyx-slate-dark' ||
+    key === 'deep-slate'
+  ) {
+    mapped = 'forest-night';
+  } else if (
+    key === 'claude-warm' ||
+    key === 'chuanban-claude-warm-dark' ||
+    key === 'warm-night' ||
+    key === 'warm-parchment'
+  ) {
+    mapped = 'warm-parchment';
+  }
+  if (!mapped) return null;
+  return SKIN_PRESETS[mapped].polarity === polarity ? mapped : SKIN_PRESETS[mapped].pairedId;
+}
+
 /**
  * Resolve both the active polarity (`light` | `dark`) and the active skin preset.
  *
@@ -82,18 +144,68 @@ export function isValidSkinPreset(value: unknown): value is SkinPresetId {
  * - Inkstone group: `meadow-inkstone` (Light) ⇄ `forest-night` (Dark)
  * - Parchment group: `morandi` (Light) ⇄ `warm-parchment` (Dark),
  *   and `absolutely` (Light) ⇄ `warm-parchment` (Dark)
+ *
+ * When paired with `chuanban-antigravity-theme(-patch)` v6.3.4+ (`hostThemeState` present)
+ * and `themeMode === 'system'`, polarity tracks `hostThemeState.mode` in real time, and
+ * when `syncHostSkin !== false`, custom host presets map directly to matching Amark skins
+ * without overwriting the user's stored `skinPreset`.
  */
 export function resolveActiveAppearance(
   themeMode: 'system' | 'light' | 'dark',
   skinPreset: SkinPresetId | undefined,
-  systemOrHostPolarity: SkinPolarity
+  systemOrHostPolarity: SkinPolarity,
+  hostSync?: {
+    hostThemeState?: HostThemeState | null;
+    syncHostSkin?: boolean;
+  }
 ): { effectiveTheme: SkinPolarity; effectiveSkin: SkinPresetId } {
   const preset: SkinPresetId = isValidSkinPreset(skinPreset) ? skinPreset : 'meadow-inkstone';
+  const hostState =
+    hostSync?.hostThemeState && hostSync.hostThemeState.enabled !== false
+      ? hostSync.hostThemeState
+      : null;
   const effectiveTheme: SkinPolarity =
-    themeMode === 'dark' ? 'dark' : themeMode === 'light' ? 'light' : systemOrHostPolarity;
+    themeMode === 'dark'
+      ? 'dark'
+      : themeMode === 'light'
+        ? 'light'
+        : hostState?.mode === 'dark' || hostState?.mode === 'light'
+          ? hostState.mode
+          : systemOrHostPolarity;
+
+  if (themeMode === 'system' && hostState && hostSync?.syncHostSkin !== false) {
+    const rawHostPreset =
+      String(hostState.lightPreset || '').trim().toLowerCase() === 'native'
+        ? 'native'
+        : effectiveTheme === 'dark'
+          ? hostState.darkPreset || hostState.activePreset
+          : hostState.lightPreset || hostState.activePreset;
+    const mappedSkin = mapHostPresetToAmarkSkin(rawHostPreset, effectiveTheme);
+    if (mappedSkin) {
+      return { effectiveTheme, effectiveSkin: mappedSkin };
+    }
+  }
+
   const meta = SKIN_PRESETS[preset];
   const effectiveSkin = meta.polarity === effectiveTheme ? preset : meta.pairedId;
   return { effectiveTheme, effectiveSkin };
+}
+
+export function isHostSkinCurrentlySynced(
+  themeMode: 'system' | 'light' | 'dark',
+  effectiveTheme: SkinPolarity,
+  hostThemeState: HostThemeState | null | undefined,
+  syncHostSkin: boolean | undefined
+): boolean {
+  if (themeMode !== 'system' || syncHostSkin === false) return false;
+  if (!hostThemeState || hostThemeState.enabled === false) return false;
+  const rawHostPreset =
+    String(hostThemeState.lightPreset || '').trim().toLowerCase() === 'native'
+      ? 'native'
+      : effectiveTheme === 'dark'
+        ? hostThemeState.darkPreset || hostThemeState.activePreset
+        : hostThemeState.lightPreset || hostThemeState.activePreset;
+  return mapHostPresetToAmarkSkin(rawHostPreset, effectiveTheme) !== null;
 }
 
 /**

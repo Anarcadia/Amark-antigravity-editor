@@ -255,6 +255,10 @@ export const EN_MESSAGES: AmarkMessages = {
     skinCardTitle: 'Appearance & Built-in Skins',
     followSystemBtnOn: 'OS Dark Follow: On',
     followSystemBtnOff: 'OS Dark Follow: Manual',
+    syncHostSkinBtnOn: 'Sync Antigravity Skin: On',
+    syncHostSkinBtnOff: 'Sync Antigravity Skin: Manual',
+    syncHostSkinTip:
+      'Automatically mirror matching Antigravity Theme presets (Morandi, Meadow Inkstone, Warm Parchment, Forest Night, etc.) in real time',
     followSystemTip:
       'Automatically switch within your active skin pair (Meadow Inkstone ⇄ Forest Night, or Morandi / Warm Parchment ⇄ Warm Parchment Night) with OS appearance',
     themeStrategyLabel: 'Theme Mode',

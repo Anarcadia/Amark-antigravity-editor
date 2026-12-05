@@ -51,6 +51,8 @@ interface SettingsPanelProps {
   settings: AmarkSettings;
   effectiveTheme: 'light' | 'dark';
   effectiveSkin?: SkinPresetId;
+  chuanbanThemeActive?: boolean;
+  hostSkinSynced?: boolean;
   workspaceRoot: string;
   transportKind: TransportKind;
   updateStatus?: PluginUpdateStatus | null;
@@ -63,6 +65,8 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   settings,
   effectiveTheme,
   effectiveSkin: effectiveSkinProp,
+  chuanbanThemeActive = false,
+  hostSkinSynced = false,
   workspaceRoot,
   transportKind,
   updateStatus = null,
@@ -73,6 +77,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   const { locale, m, fmt } = useI18n();
   const s = m.settings;
   const isSystemFollow = (settings.themeMode ?? 'system') === 'system';
+  const isHostSkinSyncOn = isSystemFollow && (settings.syncHostSkin ?? true);
   const activeSkin: SkinPresetId =
     effectiveSkinProp ??
     resolveActiveAppearance(
@@ -958,6 +963,23 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                     <Monitor size={12} />
                     <span>{isSystemFollow ? s.followSystemBtnOn : s.followSystemBtnOff}</span>
                   </button>
+                  {chuanbanThemeActive && (
+                    <button
+                      type="button"
+                      className={`vmark-follow-sys-btn ${isHostSkinSyncOn ? 'is-on' : ''}`}
+                      onClick={() =>
+                        onUpdateSettings(
+                          isHostSkinSyncOn
+                            ? { syncHostSkin: false, skinPreset: activeSkin }
+                            : { themeMode: 'system', syncHostSkin: true }
+                        )
+                      }
+                      title={s.syncHostSkinTip}
+                    >
+                      <Sparkles size={12} />
+                      <span>{isHostSkinSyncOn ? s.syncHostSkinBtnOn : s.syncHostSkinBtnOff}</span>
+                    </button>
+                  )}
                   <div className="vmark-segmented">
                     <button
                       type="button"
@@ -1023,6 +1045,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                             ? 'system'
                             : skin.polarity,
                           skinPreset: skin.id,
+                          ...(hostSkinSynced && skin.id !== activeSkin ? { syncHostSkin: false } : {}),
                         })
                       }
                       title={skin.tip}

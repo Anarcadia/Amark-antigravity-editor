@@ -37,6 +37,7 @@ import {
   type DocumentSnapshot,
   type GlobalChatHandoff,
   type KnownWorkspaceItem,
+  type HostThemeState,
   type LastAiEditInfo,
   type NativeNewConversationPrepared,
   type PathProbeResult,
@@ -338,6 +339,9 @@ export class DocumentStore {
     }
   >();
   private sessionsWatcher?: fs.FSWatcher;
+  private focusWatcher?: fs.FSWatcher;
+  private focusThemeDebounce?: ReturnType<typeof setTimeout>;
+  private lastHostThemeSig = '';
   private readonly updater: PluginUpdater;
   private readonly conversationBridge: ConversationBridge;
   private readonly explicitThemePatchDir: string | null | undefined;
@@ -701,6 +705,39 @@ export class DocumentStore {
     } catch {
       // fs.watch optional
     }
+
+    // Watch `focus/` for zero-coupling `_host_theme_state.json` / `_theme_bridge_caps.json` updates
+    // written by `chuanban-antigravity-theme(-patch)` v6.3.4+. Only triggers broadcasts when the live
+    // theme signature changes so standalone Amark users incur zero extra broadcasts.
+    try {
+      this.focusWatcher = fs.watch(this.focusDir, (_event, filename) => {
+        if (
+          filename &&
+          filename !== '_host_theme_state.json' &&
+          filename !== '_theme_bridge_caps.json'
+        ) {
+          return;
+        }
+        if (this.focusThemeDebounce) clearTimeout(this.focusThemeDebounce);
+        this.focusThemeDebounce = setTimeout(() => {
+          this.focusThemeDebounce = undefined;
+          if (this.watchersClosed) return;
+          const nextState = this.readHostThemeState();
+          const nextSig = nextState
+            ? `${nextState.enabled ? 1 : 0}|${nextState.mode ?? ''}|${nextState.lightPreset}|${nextState.darkPreset}|${nextState.activePreset}`
+            : 'none';
+          if (nextSig === this.lastHostThemeSig) return;
+          this.lastHostThemeSig = nextSig;
+          for (const sid of this.sessions.keys()) {
+            this.emitSessionChange(sid);
+          }
+        }, 30);
+        this.focusThemeDebounce.unref?.();
+      });
+      this.focusWatcher.unref?.();
+    } catch {
+      // fs.watch optional
+    }
   }
 
   private watchDocumentFile(doc: InternalDoc): void {
@@ -741,6 +778,15 @@ export class DocumentStore {
     this.updater.stop();
     try {
       this.sessionsWatcher?.close();
+    } catch {
+      // ignore
+    }
+    if (this.focusThemeDebounce) {
+      clearTimeout(this.focusThemeDebounce);
+      this.focusThemeDebounce = undefined;
+    }
+    try {
+      this.focusWatcher?.close();
     } catch {
       // ignore
     }
@@ -1649,6 +1695,61 @@ export class DocumentStore {
   }
 
   /**
+   * Read live host day/night & preset state published by `chuanban-antigravity-theme(-patch)` v6.3.4+
+   * (`focus/_host_theme_state.json` with live PID verification). Returns null when the theme patch
+   * is not installed, disabled, or its daemon process is no longer alive.
+   */
+  readHostThemeState(): HostThemeState | null {
+    if (!this.isChuanbanThemeActive()) return null;
+    const statePath = path.join(this.focusDir, '_host_theme_state.json');
+    try {
+      if (!fs.existsSync(statePath)) return null;
+      const raw = fs.readFileSync(statePath, 'utf8').replace(/^\uFEFF/, '');
+      const parsed = JSON.parse(raw) as {
+        schema?: unknown;
+        pid?: unknown;
+        enabled?: unknown;
+        mode?: unknown;
+        lightPreset?: unknown;
+        darkPreset?: unknown;
+        activePreset?: unknown;
+        updatedAt?: unknown;
+      };
+      if (!parsed || typeof parsed !== 'object') return null;
+      if (parsed.schema !== undefined && parsed.schema !== 1) return null;
+      let alive = false;
+      if (typeof parsed.pid === 'number' && Number.isInteger(parsed.pid) && parsed.pid > 0) {
+        try {
+          process.kill(parsed.pid, 0);
+          alive = true;
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException)?.code;
+          alive = code === 'EPERM';
+        }
+      } else if (typeof parsed.updatedAt === 'string') {
+        const ageMs = Date.now() - Date.parse(parsed.updatedAt);
+        alive = Number.isFinite(ageMs) && ageMs >= -5000 && ageMs <= 24 * 60 * 60 * 1000;
+      }
+      if (!alive) return null;
+      const mode = parsed.mode === 'dark' || parsed.mode === 'light' ? parsed.mode : null;
+      const lightPreset = typeof parsed.lightPreset === 'string' ? parsed.lightPreset.trim() : '';
+      const darkPreset = typeof parsed.darkPreset === 'string' ? parsed.darkPreset.trim() : '';
+      const activePreset = typeof parsed.activePreset === 'string' ? parsed.activePreset.trim() : '';
+      return {
+        schema: 1,
+        enabled: parsed.enabled !== false,
+        mode,
+        lightPreset,
+        darkPreset,
+        activePreset,
+        updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : undefined,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
    * Detect whether the running `chuanban-antigravity-theme(-patch)` daemon currently advertises
    * front-half automated New Conversation creation (`focus/_theme_bridge_caps.json` with live PID).
    */
@@ -1671,6 +1772,7 @@ export class DocumentStore {
     const bridgeDiag = this.conversationBridge.getBridgeDiagnostics();
     const chuanbanThemeActive = this.isChuanbanThemeActive();
     const themeBridgeCreateReady = chuanbanThemeActive ? this.isThemeBridgeCreateReady() : false;
+    const hostThemeState = chuanbanThemeActive ? this.readHostThemeState() : null;
 
     if (!doc) {
       return {
@@ -1701,6 +1803,7 @@ export class DocumentStore {
         knownProjectsCount: bridgeDiag.knownProjectsCount,
         chuanbanThemeActive,
         themeBridgeCreateReady,
+        hostThemeState,
         recentFiles,
         externalRecentFiles,
         sessionArtifacts,
@@ -1757,6 +1860,7 @@ export class DocumentStore {
       knownProjectsCount: bridgeDiag.knownProjectsCount,
       chuanbanThemeActive,
       themeBridgeCreateReady,
+      hostThemeState,
       recentFiles,
       externalRecentFiles,
       sessionArtifacts,
@@ -4130,6 +4234,9 @@ export class DocumentStore {
     }
     if (isValidSkinPreset(raw.skinPreset)) {
       clean.skinPreset = raw.skinPreset;
+    }
+    if (typeof raw.syncHostSkin === 'boolean') {
+      clean.syncHostSkin = raw.syncHostSkin;
     }
     if (
       raw.cjkTemplateId === 'vmark-default' ||

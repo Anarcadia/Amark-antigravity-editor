@@ -9,6 +9,7 @@ import { assessWysiwygCompatibility } from '../shared/markdownCodec.js';
 import {
   DEFAULT_AMARK_SETTINGS,
   resolveActiveAppearance,
+  isHostSkinCurrentlySynced,
   type AmarkSettings,
   type BootConfig,
   type DocumentSnapshot,
@@ -493,11 +494,23 @@ export const AppRoot: React.FC<AppRootProps> = ({
 
   const themeMode = snapshot?.settings?.themeMode ?? DEFAULT_AMARK_SETTINGS.themeMode;
   const skinPreset = snapshot?.settings?.skinPreset ?? DEFAULT_AMARK_SETTINGS.skinPreset;
+  const syncHostSkin = snapshot?.settings?.syncHostSkin ?? DEFAULT_AMARK_SETTINGS.syncHostSkin;
+  const liveHostThemeState = snapshot?.hostThemeState ?? bootConfig.hostThemeState ?? null;
   const systemOrHostPolarity: 'light' | 'dark' = hostTheme ?? (systemDark ? 'dark' : 'light');
   const { effectiveTheme, effectiveSkin } = resolveActiveAppearance(
     themeMode,
     skinPreset,
-    systemOrHostPolarity
+    systemOrHostPolarity,
+    {
+      hostThemeState: liveHostThemeState,
+      syncHostSkin,
+    }
+  );
+  const hostSynced = isHostSkinCurrentlySynced(
+    themeMode,
+    effectiveTheme,
+    liveHostThemeState,
+    syncHostSkin
   );
 
   const isChuanbanThemeActive = Boolean(
@@ -1837,6 +1850,8 @@ export const AppRoot: React.FC<AppRootProps> = ({
             settings={activeSettings}
             effectiveTheme={effectiveTheme}
             effectiveSkin={effectiveSkin}
+            chuanbanThemeActive={isChuanbanThemeActive}
+            hostSkinSynced={hostSynced}
             workspaceRoot={snapshot.workspace.workspaceRoot}
             transportKind={transportKind}
             updateStatus={snapshot.updateStatus ?? null}

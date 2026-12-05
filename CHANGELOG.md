@@ -2,6 +2,12 @@
 
 All notable changes to **Amark** (`Amark-antigravity-editor`) are documented in this file.
 
+## [0.5.7] - 2026-12-05
+
+### Official Release — Real-Time Multi-Skin Sync with `chuanban-antigravity-theme(-patch) v6.3.4+`
+- **Zero-Coupling Live Host Theme & Multi-Skin Sync (`skinPresets.ts` + `documentStore.ts` + `mcpServer.ts` + `main.tsx` + `App.tsx`)**: Watches `focus/_host_theme_state.json` (PID-verified, zero I/O for standalone Amark users) published by `chuanban-antigravity-theme(-patch)` v6.3.4+ and broadcasts live host day/night & preset changes over Amark's existing WebSocket to every side pane, full-page `/global` view, and standalone browser tab—plus boot-time `hostThemeState` injection in `window.__AMARK_BOOT__` for zero first-frame flash.
+- **1:1 Core Skin Mapping & Clean Opt-Out (`SettingsPanel.tsx` + `protocol.ts` + `i18n` `zh-CN`/`en`/`ja`)**: When `themeMode === 'system'` and `syncHostSkin` is enabled (default `true`), maps `meadow → meadow-inkstone`, `morandi / vintage-deep → morandi`, `absolutely / claude-desktop-purewhite → absolutely`, `forest-night / onyx → forest-night`, and `claude-warm → warm-parchment` without overwriting the user's persisted `skinPreset` (falling back to the user's own paired skin family when the host switches to `native` or the theme daemon stops). Adds a dedicated `联动 Antigravity 皮肤` (`Sync Antigravity Skin`) toggle when the theme bridge is active and automatically opts out (`syncHostSkin: false`) if the user manually selects a different skin card (`29/29` test suites, `151/151` tests passing).
+
 ## [0.5.6] - 2026-12-05
 
 ### Official Release — 5 Built-in Chuanban Antigravity Skins (`Morandi` / `Warm Parchment` / `Book Warm Night`), Paired OS Auto-Follow & Diagram Theme Sync

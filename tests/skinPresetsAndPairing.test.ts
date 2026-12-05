@@ -12,6 +12,8 @@ import {
   SKIN_PRESET_IDS,
   SKIN_PRESETS,
   isValidSkinPreset,
+  isHostSkinCurrentlySynced,
+  mapHostPresetToAmarkSkin,
   resolveActiveAppearance,
   resolvePairedCounterpart,
   resolvePresetForPolaritySwitch,
@@ -246,5 +248,140 @@ describe('Built-in 5 Chuanban Antigravity Skins & Paired System Follow', () => {
     expect(
       (initCalls[initCalls.length - 1]?.themeVariables as Record<string, unknown>)?.primaryBorderColor
     ).toBe('#d97757');
+  });
+
+  it('aligns live Antigravity theme hostThemeState presets (including onyx -> forest-night) without mutating stored skinPreset', () => {
+    expect(mapHostPresetToAmarkSkin('meadow', 'light')).toBe('meadow-inkstone');
+    expect(mapHostPresetToAmarkSkin('morandi', 'light')).toBe('morandi');
+    expect(mapHostPresetToAmarkSkin('absolutely', 'light')).toBe('absolutely');
+    expect(mapHostPresetToAmarkSkin('claude-desktop-purewhite', 'light')).toBe('absolutely');
+    expect(mapHostPresetToAmarkSkin('vintage-deep', 'light')).toBe('morandi');
+    expect(mapHostPresetToAmarkSkin('forest-night', 'dark')).toBe('forest-night');
+    expect(mapHostPresetToAmarkSkin('onyx', 'dark')).toBe('forest-night');
+    expect(mapHostPresetToAmarkSkin('claude-warm', 'dark')).toBe('warm-parchment');
+    expect(mapHostPresetToAmarkSkin('native', 'light')).toBeNull();
+
+    // Live host state overrides OS polarity & maps Morandi Light / Onyx Dark / Claude Warm Dark
+    expect(
+      resolveActiveAppearance('system', 'meadow-inkstone', 'light', {
+        hostThemeState: {
+          schema: 1,
+          enabled: true,
+          mode: 'dark',
+          lightPreset: 'morandi',
+          darkPreset: 'onyx',
+          activePreset: 'onyx',
+        },
+        syncHostSkin: true,
+      })
+    ).toEqual({ effectiveTheme: 'dark', effectiveSkin: 'forest-night' });
+
+    expect(
+      resolveActiveAppearance('system', 'meadow-inkstone', 'light', {
+        hostThemeState: {
+          schema: 1,
+          enabled: true,
+          mode: 'dark',
+          lightPreset: 'morandi',
+          darkPreset: 'claude-warm',
+          activePreset: 'claude-warm',
+        },
+        syncHostSkin: true,
+      })
+    ).toEqual({ effectiveTheme: 'dark', effectiveSkin: 'warm-parchment' });
+
+    // Host `native` preserves polarity tracking but falls back to user's own skin family
+    expect(
+      resolveActiveAppearance('system', 'morandi', 'light', {
+        hostThemeState: {
+          schema: 1,
+          enabled: true,
+          mode: 'dark',
+          lightPreset: 'native',
+          darkPreset: 'onyx',
+          activePreset: 'native',
+        },
+        syncHostSkin: true,
+      })
+    ).toEqual({ effectiveTheme: 'dark', effectiveSkin: 'warm-parchment' });
+
+    // Opt-out (`syncHostSkin: false`) tracks polarity but preserves user's manual skin
+    const hostMorandi = {
+      schema: 1,
+      enabled: true,
+      mode: 'light' as const,
+      lightPreset: 'morandi',
+      darkPreset: 'claude-warm',
+      activePreset: 'morandi',
+    };
+    expect(isHostSkinCurrentlySynced('system', 'light', hostMorandi, true)).toBe(true);
+    expect(isHostSkinCurrentlySynced('system', 'light', hostMorandi, false)).toBe(false);
+    expect(
+      resolveActiveAppearance('system', 'meadow-inkstone', 'dark', {
+        hostThemeState: hostMorandi,
+        syncHostSkin: false,
+      })
+    ).toEqual({ effectiveTheme: 'light', effectiveSkin: 'meadow-inkstone' });
+  });
+
+  it('reads live PID-verified _host_theme_state.json in DocumentStore and rejects dead PIDs', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'amark-host-theme-'));
+    const wsDir = path.join(tmpDir, 'ws');
+    const dataDir = path.join(tmpDir, 'data');
+    const themePatchDir = path.join(tmpDir, 'theme-patch');
+    fs.mkdirSync(wsDir, { recursive: true });
+    fs.mkdirSync(path.join(dataDir, 'focus'), { recursive: true });
+    fs.mkdirSync(path.join(themePatchDir, 'core'), { recursive: true });
+    fs.writeFileSync(path.join(themePatchDir, 'core', 'daemon.mjs'), '// mock', 'utf8');
+
+    try {
+      const store = new DocumentStore({ dataDir, workspaceDir: wsDir, themePatchDir });
+      try {
+        expect(store.readHostThemeState()).toBeNull();
+
+        const stateFile = path.join(dataDir, 'focus', '_host_theme_state.json');
+        fs.writeFileSync(
+          stateFile,
+          JSON.stringify({
+            schema: 1,
+            pid: process.pid,
+            enabled: true,
+            mode: 'dark',
+            lightPreset: 'morandi',
+            darkPreset: 'claude-warm',
+            activePreset: 'claude-warm',
+            updatedAt: new Date().toISOString(),
+          }),
+          'utf8'
+        );
+        const liveSnap = store.getSnapshot();
+        expect(liveSnap.hostThemeState?.mode).toBe('dark');
+        expect(liveSnap.hostThemeState?.activePreset).toBe('claude-warm');
+
+        // Persist syncHostSkin toggle
+        const toggled = store.updateSettings({ syncHostSkin: false });
+        expect(toggled.settings.syncHostSkin).toBe(false);
+
+        // Dead PID must be ignored cleanly
+        fs.writeFileSync(
+          stateFile,
+          JSON.stringify({
+            schema: 1,
+            pid: 99999999,
+            enabled: true,
+            mode: 'dark',
+            lightPreset: 'morandi',
+            darkPreset: 'onyx',
+            activePreset: 'onyx',
+          }),
+          'utf8'
+        );
+        expect(store.readHostThemeState()).toBeNull();
+      } finally {
+        store.closeWatchers();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

@@ -172,6 +172,7 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
       const mediaToken = wsBridge?.getMediaToken() ?? '';
       const defaultSessionId = store.getLastSessionId();
       const chuanbanThemeActive = store.isChuanbanThemeActive();
+      const hostThemeState = chuanbanThemeActive ? store.readHostThemeState() : null;
       const injected = injectBootConfig(
         rawHtml,
         port > 0
@@ -182,8 +183,14 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
               defaultSessionId,
               supportsSelectionOnlySync: true,
               chuanbanThemeActive,
+              hostThemeState,
             }
-          : { defaultSessionId, supportsSelectionOnlySync: true, chuanbanThemeActive }
+          : {
+              defaultSessionId,
+              supportsSelectionOnlySync: true,
+              chuanbanThemeActive,
+              hostThemeState,
+            }
       );
       return {
         contents: [
@@ -761,6 +768,7 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
         skinPreset: z
           .enum(['meadow-inkstone', 'forest-night', 'morandi', 'warm-parchment', 'absolutely'])
           .optional(),
+        syncHostSkin: z.boolean().optional(),
         cjkTemplateId: z
           .enum([
             'vmark-default',
@@ -789,6 +797,7 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
       if (args.locale !== undefined) patch.locale = args.locale;
       if (args.themeMode !== undefined) patch.themeMode = args.themeMode;
       if (args.skinPreset !== undefined) patch.skinPreset = args.skinPreset;
+      if (args.syncHostSkin !== undefined) patch.syncHostSkin = args.syncHostSkin;
       if (args.cjkTemplateId !== undefined) patch.cjkTemplateId = args.cjkTemplateId;
       if (args.cjkVisualSpacing !== undefined) patch.cjkVisualSpacing = args.cjkVisualSpacing;
       if (args.editorFontSize !== undefined) patch.editorFontSize = args.editorFontSize;

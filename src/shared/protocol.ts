@@ -1,20 +1,26 @@
 import {
+  type HostThemeState,
   type SkinPolarity,
   type SkinPresetId,
   SKIN_PRESET_IDS,
   SKIN_PRESETS,
   isValidSkinPreset,
+  isHostSkinCurrentlySynced,
+  mapHostPresetToAmarkSkin,
   resolveActiveAppearance,
   resolvePairedCounterpart,
   resolvePresetForPolaritySwitch,
 } from './skinPresets.js';
 
 export {
+  type HostThemeState,
   type SkinPolarity,
   type SkinPresetId,
   SKIN_PRESET_IDS,
   SKIN_PRESETS,
   isValidSkinPreset,
+  isHostSkinCurrentlySynced,
+  mapHostPresetToAmarkSkin,
   resolveActiveAppearance,
   resolvePairedCounterpart,
   resolvePresetForPolaritySwitch,
@@ -97,6 +103,8 @@ export interface AmarkSettings {
   locale: LocaleId;
   themeMode: ThemeMode;
   skinPreset: SkinPresetId;
+  /** When `themeMode === 'system'` and `chuanban-antigravity-theme` is active, mirror matching host skin presets automatically */
+  syncHostSkin?: boolean;
   cjkTemplateId: TypographyTemplateId;
   cjkVisualSpacing: boolean;
   editorFontSize: 'sm' | 'md' | 'lg';
@@ -119,6 +127,7 @@ export const DEFAULT_AMARK_SETTINGS: AmarkSettings = {
   locale: 'zh-CN',
   themeMode: 'system',
   skinPreset: 'meadow-inkstone',
+  syncHostSkin: true,
   cjkTemplateId: 'vmark-default',
   cjkVisualSpacing: true,
   editorFontSize: 'md',
@@ -299,6 +308,8 @@ export interface DocumentSnapshot {
   chuanbanThemeActive?: boolean;
   /** True when the live `chuanban-antigravity-theme` daemon advertises automated New Conversation creation */
   themeBridgeCreateReady?: boolean;
+  /** Live host day/night & preset state published by `chuanban-antigravity-theme(-patch)` v6.3.4+ */
+  hostThemeState?: HostThemeState | null;
   recentFiles: string[];
   externalRecentFiles: string[];
   sessionArtifacts?: DirectoryEntry[];
@@ -314,6 +325,7 @@ export interface BootConfig {
   defaultSessionId?: string;
   supportsSelectionOnlySync?: boolean;
   chuanbanThemeActive?: boolean;
+  hostThemeState?: HostThemeState | null;
 }
 
 export type TransportKind = 'ws' | 'rpc' | 'connecting';
