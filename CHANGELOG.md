@@ -2,6 +2,13 @@
 
 All notable changes to **Amark** (`Amark-antigravity-editor`) are documented in this file.
 
+## [0.5.9] - 2026-12-14
+
+### Official Release — Stale Live-Selection Auto-Clear, 15m TTL Ghost-Injection Guard & WYSIWYG Anti-Echo Stabilization
+- **Automatic Live-Selection Reset & 15m TTL Gate (`documentStore.ts` + `WysiwygCanvas.tsx` + `SourceCanvas.tsx` + `App.tsx`)**: Fixed a zombie-selection lockout where external document updates (`amark_edit` / disk reload / doc switch) muted `lastEmittedEmptyRef` without notifying parent selection state or clearing backend `liveSelection` / `doc.selection`. Applied Agent edits, proposal resolutions, disk reloads, and server restarts now clear `doc.selection`, `session.liveSelection`, `selectionUpdatedAt`, and `<cid>.injected.json` atomically, while `getEffectiveSelection()` and `toSnapshot()` (`amark_read`) strictly enforce the 15-minute `SELECTION_TTL_MS` freshness gate and never forge `now` timestamps for null selections.
+- **Silent TTL Expiration vs. Explicit Deselection in `PreInvocation` Hook (`hook/index.ts`)**: Distinguished active user deselection within TTL from silent 15-minute TTL expiration (`hasRawNonEmptySel && !isFreshSelection`) or Agent-reset null timestamps (`'selectionUpdatedAt' in focus`), eliminating delayed ghost `[Amark 实时框选监控] 用户已取消右侧编辑器中的实时文字框选` injections on unrelated turns long after stopping Amark references.
+- **WYSIWYG External Baseline Anti-Echo Guard & Lightweight `amark_edit` Guidance (`WysiwygCanvas.tsx` + `mcpServer.ts` + `opusAuditRegressions.test.ts`)**: Guarded `WysiwygCanvas` `onUpdate` against ProseMirror AST equality and lazy canonical Turndown baseline comparison so browser `contenteditable` observer pings after external `amark_edit` mounts no longer trigger spurious `rev` bumps or `STALE_REVISION` retries, and refined `amark_read` / `amark_edit` tool descriptions to prefer targeted `replace_match` over full-buffer `write` (`29/29` test suites, `154/154` tests passing).
+
 ## [0.5.8] - 2026-12-14
 
 ### Official Release — Global `~/.gemini/config` Rule Resolution & Cross-Workspace Same-Name Hijack Guard

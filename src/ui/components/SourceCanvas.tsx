@@ -188,12 +188,28 @@ export const SourceCanvas: React.FC<SourceCanvasProps> = ({
               lastEmittedText.current = normLatest;
               isApplyingExternal.current = true;
               try {
+                const clampedAnchor = Math.min(view.state.selection.main.head, normLatest.length);
                 view.dispatch({
                   changes: { from: 0, to: cur.length, insert: normLatest },
+                  selection: { anchor: clampedAnchor },
                   annotations: Transaction.addToHistory.of(false),
                 });
               } finally {
                 isApplyingExternal.current = false;
+              }
+              clearKeyboardBubbleTimer();
+              pendingSelRef.current = null;
+              setBubblePos(null);
+              if (!lastEmittedEmptyRef.current) {
+                lastEmittedEmptyRef.current = true;
+                const headLine = view.state.doc.lineAt(view.state.selection.main.head).number;
+                onSelectionChangeRef.current({
+                  text: '',
+                  isEmpty: true,
+                  fromLine: headLine,
+                  toLine: headLine,
+                  mode: 'source',
+                });
               }
             }
           }, 0);
@@ -208,6 +224,9 @@ export const SourceCanvas: React.FC<SourceCanvasProps> = ({
         onFullChangeRef.current(text);
       }
       if (update.selectionSet) {
+        if (isApplyingExternal.current) {
+          return;
+        }
         // While pointer button is held down, record zero selection state; commit once on `pointerup`.
         if (isPointerSelectingRef.current) {
           clearKeyboardBubbleTimer();
@@ -463,11 +482,10 @@ export const SourceCanvas: React.FC<SourceCanvasProps> = ({
     lastEmittedText.current = normalizedIncoming;
     isApplyingExternal.current = true;
     try {
+      clearKeyboardBubbleTimer();
+      pendingSelRef.current = null;
+      setBubblePos(null);
       if (docSwitched) {
-        clearKeyboardBubbleTimer();
-        pendingSelRef.current = null;
-        lastEmittedEmptyRef.current = true;
-        setBubblePos(null);
         // Fresh history stack when switching to a different file
         view.setState(
           EditorState.create({
@@ -475,12 +493,35 @@ export const SourceCanvas: React.FC<SourceCanvasProps> = ({
             extensions: createEditorExtensions(),
           })
         );
+        if (!lastEmittedEmptyRef.current) {
+          lastEmittedEmptyRef.current = true;
+          onSelectionChangeRef.current({
+            text: '',
+            isEmpty: true,
+            fromLine: 1,
+            toLine: 1,
+            mode: 'source',
+          });
+        }
       } else {
         // External sync update on same file: do NOT pollute Cmd/Ctrl+Z undo stack
+        const clampedAnchor = Math.min(view.state.selection.main.head, normalizedIncoming.length);
         view.dispatch({
           changes: { from: 0, to: current.length, insert: normalizedIncoming },
+          selection: { anchor: clampedAnchor },
           annotations: Transaction.addToHistory.of(false),
         });
+        if (!lastEmittedEmptyRef.current) {
+          lastEmittedEmptyRef.current = true;
+          const headLine = view.state.doc.lineAt(view.state.selection.main.head).number;
+          onSelectionChangeRef.current({
+            text: '',
+            isEmpty: true,
+            fromLine: headLine,
+            toLine: headLine,
+            mode: 'source',
+          });
+        }
       }
     } finally {
       isApplyingExternal.current = false;

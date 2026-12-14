@@ -53,6 +53,7 @@ import {
 } from '../shared/protocol.js';
 
 export const DEFAULT_SESSION_ID = 'default';
+const SELECTION_TTL_MS = 15 * 60 * 1000;
 
 export interface DocumentStoreOptions {
   dataDir: string;
@@ -85,6 +86,7 @@ interface InternalDoc {
   revHistory?: Array<{ rev: string; content: string }>;
   updatedAt: string;
   selection: SelectionInfo | null;
+  selectionUpdatedAt?: string | null;
   pendingProposal: ReviewProposal | null;
   lastAiEdit?: LastAiEditInfo | null;
 }
@@ -1343,10 +1345,38 @@ export class DocumentStore {
     return out;
   }
 
+  private isSelectionTimestampFresh(iso?: string | null): boolean {
+    if (!iso) return false;
+    const ts = Date.parse(iso);
+    if (Number.isNaN(ts)) return false;
+    const ageMs = Date.now() - ts;
+    return ageMs >= -5000 && ageMs <= SELECTION_TTL_MS;
+  }
+
   private getEffectiveSelection(session: SessionView, doc: InternalDoc | null): SelectionInfo | null {
-    const sel = session.liveSelection ?? doc?.selection ?? null;
-    if (!sel || sel.isEmpty || !sel.text.trim()) return null;
-    return sel;
+    if (session.liveSelection !== undefined) {
+      const sel = session.liveSelection;
+      if (!sel || sel.isEmpty || !sel.text.trim()) return null;
+      if (!this.isSelectionTimestampFresh(session.selectionUpdatedAt)) return null;
+      return sel;
+    }
+    const docSel = doc?.selection ?? null;
+    if (!docSel || docSel.isEmpty || !docSel.text.trim()) return null;
+    if (!this.isSelectionTimestampFresh(doc?.selectionUpdatedAt)) return null;
+    return docSel;
+  }
+
+  private clearDocSelectionsAcrossSessions(doc: InternalDoc): void {
+    doc.selection = null;
+    doc.selectionUpdatedAt = null;
+    for (const [sid, sess] of this.sessions.entries()) {
+      if (sess.activeDocId === doc.docId) {
+        sess.liveSelection = null;
+        sess.selectionUpdatedAt = null;
+        this.writeSessionFocusFile(sess, doc);
+        this.resetInjectedSelectionTrack(sid);
+      }
+    }
   }
 
   private sanitizePendingDirective(
@@ -1439,6 +1469,10 @@ export class DocumentStore {
     try {
       const now = new Date().toISOString();
       const liveSel = this.getEffectiveSelection(session, doc);
+      const effSelTs =
+        session.liveSelection !== undefined
+          ? (session.selectionUpdatedAt ?? null)
+          : (doc?.selectionUpdatedAt ?? null);
       const payload = {
         sessionId: session.sessionId,
         locale: this.settings.locale ?? 'zh-CN',
@@ -1449,7 +1483,7 @@ export class DocumentStore {
         title: doc?.title ?? path.basename(session.workspaceRoot),
         revision: doc ? `rev-${doc.revisionNum}` : 'rev-0',
         liveSelection: liveSel,
-        selectionUpdatedAt: session.selectionUpdatedAt ?? now,
+        selectionUpdatedAt: effSelTs,
         pinnedQuotes: session.pinnedQuotes ?? [],
         nativeContextActive: Boolean(session.nativeContextActive),
         updatedAt: now,
@@ -1849,7 +1883,7 @@ export class DocumentStore {
       externalModified: doc.externalModified,
       diskConflict: doc.diskConflict ?? null,
       updatedAt: doc.updatedAt,
-      selection: session.liveSelection ?? doc.selection ?? null,
+      selection: this.getEffectiveSelection(session, doc),
       pinnedQuotes: session.pinnedQuotes ?? [],
       pendingProposal: doc.pendingProposal,
       lastAiEdit: doc.lastAiEdit ?? null,
@@ -1968,8 +2002,10 @@ export class DocumentStore {
             } else if (doc.lastSavedContent === undefined) {
               doc.lastSavedContent = diskRaw;
             }
-            // Do not carry transient in-memory AI undo banner across server process restarts
+            // Do not carry transient in-memory AI undo banner or stale live selections across server process restarts
             doc.lastAiEdit = null;
+            doc.selection = null;
+            doc.selectionUpdatedAt = null;
             this.docs.set(doc.docId, doc);
             this.watchDocumentFile(doc);
           }
@@ -2056,6 +2092,7 @@ export class DocumentStore {
           doc.diskConflict = null;
           doc.diskConflictContent = null;
           doc.updatedAt = new Date().toISOString();
+          this.clearDocSelectionsAcrossSessions(doc);
           this.schedulePersistDoc(doc);
         } else {
           doc.externalModified = true;
@@ -2186,6 +2223,7 @@ export class DocumentStore {
     }
     session.activeDocId = null;
     session.liveSelection = null;
+    session.selectionUpdatedAt = null;
     this.writeSessionFocusFile(session, null);
     this.schedulePersistMeta();
     this.emitSessionChange(session.sessionId);
@@ -2235,6 +2273,7 @@ export class DocumentStore {
       this.refreshExternalStatus(existing);
       if (session.activeDocId !== docId) {
         session.liveSelection = null;
+        session.selectionUpdatedAt = null;
       }
       session.activeDocId = docId;
       if (isWithinRoot(path.dirname(resolved), session.workspaceRoot)) {
@@ -2285,6 +2324,7 @@ export class DocumentStore {
     this.docs.set(docId, doc);
     session.activeDocId = docId;
     session.liveSelection = null;
+    session.selectionUpdatedAt = null;
     if (isWithinRoot(path.dirname(resolved), session.workspaceRoot)) {
       session.currentDir = path.dirname(resolved);
     }
@@ -3705,6 +3745,7 @@ export class DocumentStore {
     this.docs.set(docId, doc);
     session.activeDocId = docId;
     session.liveSelection = null;
+    session.selectionUpdatedAt = null;
     this.writeSessionFocusFile(session, doc);
     this.schedulePersistDoc(doc);
     this.emitSessionChange(session.sessionId);
@@ -4044,6 +4085,7 @@ export class DocumentStore {
       doc.diskConflict = null;
       doc.diskConflictContent = null;
       doc.updatedAt = new Date().toISOString();
+      this.clearDocSelectionsAcrossSessions(doc);
       this.persistDocNow(doc);
       this.emitDocChange(doc.docId);
     }
@@ -4153,9 +4195,11 @@ export class DocumentStore {
     // Fast path: selection-only / directive-only sync (no full-document content string sent over wire)
     if (params.content === undefined) {
       if (params.selection !== undefined) {
+        const selNow = new Date().toISOString();
         session.liveSelection = params.selection;
-        session.selectionUpdatedAt = new Date().toISOString();
+        session.selectionUpdatedAt = selNow;
         doc.selection = params.selection;
+        doc.selectionUpdatedAt = selNow;
       }
       this.writeSessionFocusFile(session, doc);
       emitDirectiveIfPresent(currentRev);
@@ -4186,6 +4230,7 @@ export class DocumentStore {
               session.liveSelection = params.selection;
               session.selectionUpdatedAt = doc.updatedAt;
               doc.selection = params.selection;
+              doc.selectionUpdatedAt = doc.updatedAt;
             }
             this.writeSessionFocusFile(session, doc);
             emitDirectiveIfPresent(`rev-${doc.revisionNum}`);
@@ -4206,9 +4251,11 @@ export class DocumentStore {
         }
         // Even when content sync is rejected due to revision conflict, ALWAYS persist the user's fresh live selection (`P1-3`)!
         if (params.selection !== undefined) {
+          const selNow = new Date().toISOString();
           session.liveSelection = params.selection;
-          session.selectionUpdatedAt = new Date().toISOString();
+          session.selectionUpdatedAt = selNow;
           doc.selection = params.selection;
+          doc.selectionUpdatedAt = selNow;
           this.writeSessionFocusFile(session, doc);
         }
         emitDirectiveIfPresent(currentRev);
@@ -4237,9 +4284,11 @@ export class DocumentStore {
     }
 
     if (params.selection !== undefined) {
+      const selNow = new Date().toISOString();
       session.liveSelection = params.selection;
-      session.selectionUpdatedAt = new Date().toISOString();
+      session.selectionUpdatedAt = selNow;
       doc.selection = params.selection;
+      doc.selectionUpdatedAt = selNow;
     }
 
     this.writeSessionFocusFile(session, doc);
@@ -4267,7 +4316,7 @@ export class DocumentStore {
       session.nativeContextActive = params.nativeContextActive;
     }
     const doc = session.activeDocId ? (this.docs.get(session.activeDocId) ?? null) : null;
-    const sel = params.selection ?? session.liveSelection ?? doc?.selection ?? null;
+    const sel = params.selection ?? this.getEffectiveSelection(session, doc);
     if (!doc || !sel || sel.isEmpty || !sel.text.trim()) {
       return this.toSnapshot(session, doc);
     }
@@ -4576,7 +4625,7 @@ export class DocumentStore {
         break;
       }
       case 'replace_selection': {
-        const activeSel = session.liveSelection ?? doc.selection;
+        const activeSel = this.getEffectiveSelection(session, doc);
         if (!activeSel || activeSel.isEmpty || !activeSel.text) {
           return {
             ok: false,
@@ -4705,6 +4754,7 @@ export class DocumentStore {
     doc.content = nextContent;
     doc.revisionNum += 1;
     this.recordRevisionBase(doc);
+    this.clearDocSelectionsAcrossSessions(doc);
     if (nextContent !== prevContent) {
       const nowIso = new Date().toISOString();
       const existingUndo = this.aiUndoBuffers.get(doc.docId);
@@ -4772,6 +4822,7 @@ export class DocumentStore {
       doc.lastAiEdit = null;
       this.aiUndoBuffers.delete(doc.docId);
       this.recordRevisionBase(doc);
+      this.clearDocSelectionsAcrossSessions(doc);
       doc.dirty = true;
       this.flushDocToDisk(doc.docId);
       return this.toSnapshot(session, doc);
@@ -4814,6 +4865,7 @@ export class DocumentStore {
       doc.pendingProposal = null;
       doc.lastAiEdit = null;
       this.aiUndoBuffers.delete(doc.docId);
+      this.clearDocSelectionsAcrossSessions(doc);
       doc.dirty = true;
       this.flushDocToDisk(doc.docId);
       return this.toSnapshot(session, doc);

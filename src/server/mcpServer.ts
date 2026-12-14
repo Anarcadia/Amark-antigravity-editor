@@ -350,7 +350,7 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
     {
       title: 'Read Amark Document & Selection',
       description:
-        'Read the current active document buffer, revision token, active selection, locked workspace root, and pending AI review status from Amark.',
+        'Read the current active document buffer, revision token, fresh active selection, locked workspace root, and pending AI review status from Amark. Call only when you actually need to inspect the active Amark buffer or obtain a fresh revision token.',
       inputSchema: {
         filePath: z.string().optional().describe('Optional filePath if reading a cached file'),
       },
@@ -397,7 +397,7 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
     {
       title: 'Edit Amark Document',
       description:
-        'Directly edit the active Amark document in the right side pane with optimistic revision locking and automatic 1-click undo safety. Defaults to delivery="apply" so edits appear immediately in the right editor.',
+        'Directly edit the active Amark document in the right side pane with optimistic revision locking and automatic 1-click undo safety. Prefer action="replace_match" over full-document action="write" for localized edits to avoid resending the entire document buffer. Defaults to delivery="apply" so edits appear immediately in the right editor.',
       inputSchema: {
         action: z
           .enum([

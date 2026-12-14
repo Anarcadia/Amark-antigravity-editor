@@ -2,13 +2,19 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import React, { act } from 'react';
+import { createRoot } from 'react-dom/client';
 import { Editor } from '@tiptap/core';
+import { TextSelection } from '@tiptap/pm/state';
 import StarterKit from '@tiptap/starter-kit';
 import { Table, TableCell, TableHeader, TableRow } from '@tiptap/extension-table';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { htmlToMarkdownBody, markdownBodyToHtml } from '../src/shared/markdownCodec.js';
 import { MarkdownImage, buildLoopbackMediaUrl } from '../src/ui/extensions/markdownImage.js';
 import { RawMarkdownBlock, RawMarkdownInline } from '../src/ui/extensions/markdownPassthrough.js';
+import { WysiwygCanvas } from '../src/ui/components/WysiwygCanvas.js';
+import { I18nProvider } from '../src/ui/i18n.js';
+import type { SelectionInfo } from '../src/shared/protocol.js';
 import {
   isDangerousUncOrDevicePath,
   isPrivateOrBlockedIp,
@@ -296,6 +302,273 @@ describe('Opus 5.5 Adversarial Audit Regressions (P0 / P1 / P2)', () => {
       }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('clears zombie liveSelection on Agent edits, enforces 15m TTL on amark_read, and suppresses expired ghost deselection hooks', () => {
+    (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'amark-zombie-sel-'));
+    const wsDir = path.join(tmpDir, 'ws');
+    const dataDir = path.join(tmpDir, 'data');
+    fs.mkdirSync(wsDir, { recursive: true });
+    const docPath = path.join(wsDir, 'setting.md');
+    fs.writeFileSync(docPath, '# 核心设定\n\n小师妹慕千珑在止水剑院修行。\n\n后续门派伏笔。\n', 'utf8');
+
+    vi.useFakeTimers();
+    const t0 = new Date('2026-12-14T08:00:00.000Z');
+    vi.setSystemTime(t0);
+
+    const store = new DocumentStore({ dataDir, workspaceDir: wsDir });
+    try {
+      const cid = 'conv_story_main';
+      store.recordConversationWorkspace(cid, wsDir);
+      const opened = store.openFile(docPath, { sessionId: cid });
+
+      // 1. User selects text -> Turn 1 hook injects liveSelection, amark_read sees it
+      store.syncFromUi({
+        sessionId: cid,
+        docId: opened.docId,
+        selection: {
+          text: '小师妹慕千珑在止水剑院修行。',
+          isEmpty: false,
+          fromLine: 3,
+          toLine: 3,
+          mode: 'wysiwyg',
+        },
+      });
+      expect(store.getSnapshot(cid).selection?.text).toBe('小师妹慕千珑在止水剑院修行。');
+
+      const turn1 = runHookFromPayload(
+        { conversationId: cid, invocationNum: 1, workspacePaths: [wsDir] },
+        'pre-invocation',
+        dataDir
+      ) as { injectSteps?: Array<{ systemMessage?: { systemMessage?: string } }> };
+      expect(turn1.injectSteps?.[0]?.systemMessage?.systemMessage).toContain('小师妹慕千珑在止水剑院修行。');
+
+      // 2. Agent applies edit via amark_edit -> liveSelection & injected track are cleared immediately
+      const editRes = store.applyAgentEdit({
+        sessionId: cid,
+        action: 'replace_match',
+        expectedRevision: opened.revision,
+        search: '小师妹慕千珑在止水剑院修行。',
+        replace: '小师妹慕千珑在观澜山止水剑院修行。',
+        delivery: 'apply',
+      });
+      expect(editRes.ok).toBe(true);
+      if (editRes.ok) {
+        expect(editRes.snapshot.selection).toBeNull();
+      }
+      expect(store.getSnapshot(cid).selection).toBeNull();
+
+      const focusAfterEdit = JSON.parse(
+        fs.readFileSync(path.join(dataDir, 'focus', `${cid}.json`), 'utf8')
+      );
+      expect(focusAfterEdit.liveSelection).toBeNull();
+      expect(focusAfterEdit.selectionUpdatedAt).toBeNull();
+
+      // Next unrelated user turn must NOT get a ghost "用户已取消右侧编辑器中的实时文字框选" injection
+      const turnAfterEdit = runHookFromPayload(
+        { conversationId: cid, invocationNum: 1, workspacePaths: [wsDir] },
+        'pre-invocation',
+        dataDir
+      ) as { injectSteps?: Array<{ systemMessage?: { systemMessage?: string } }> };
+      expect(turnAfterEdit.injectSteps).toBeUndefined();
+
+      // 3. Silent TTL expiration (> 15 min without touching Amark): amark_read returns null & hook stays 100% silent
+      store.syncFromUi({
+        sessionId: cid,
+        docId: opened.docId,
+        selection: {
+          text: '后续门派伏笔。',
+          isEmpty: false,
+          fromLine: 5,
+          toLine: 5,
+          mode: 'wysiwyg',
+        },
+      });
+      const turnWithSel = runHookFromPayload(
+        { conversationId: cid, invocationNum: 1, workspacePaths: [wsDir] },
+        'pre-invocation',
+        dataDir
+      ) as { injectSteps?: Array<{ systemMessage?: { systemMessage?: string } }> };
+      expect(turnWithSel.injectSteps?.[0]?.systemMessage?.systemMessage).toContain('后续门派伏笔。');
+
+      // Advance clock 20 minutes past selection without user touching Amark
+      vi.setSystemTime(new Date(t0.getTime() + 20 * 60 * 1000));
+      expect(store.getSnapshot(cid).selection).toBeNull();
+
+      const turnExpired = runHookFromPayload(
+        { conversationId: cid, invocationNum: 1, workspacePaths: [wsDir] },
+        'pre-invocation',
+        dataDir
+      ) as { injectSteps?: Array<{ systemMessage?: { systemMessage?: string } }> };
+      expect(turnExpired.injectSteps).toBeUndefined();
+
+      const injectedAfterExpire = JSON.parse(
+        fs.readFileSync(path.join(dataDir, 'focus', `${cid}.injected.json`), 'utf8')
+      );
+      expect(injectedAfterExpire.lastHash).toBeNull();
+
+      // 4. Active user deselection within TTL (< 15 min) still notifies once cleanly
+      store.syncFromUi({
+        sessionId: cid,
+        docId: opened.docId,
+        selection: {
+          text: '后续门派伏笔。',
+          isEmpty: false,
+          fromLine: 5,
+          toLine: 5,
+          mode: 'wysiwyg',
+        },
+      });
+      runHookFromPayload(
+        { conversationId: cid, invocationNum: 1, workspacePaths: [wsDir] },
+        'pre-invocation',
+        dataDir
+      );
+      vi.setSystemTime(new Date(Date.now() + 10 * 1000));
+      store.syncFromUi({
+        sessionId: cid,
+        docId: opened.docId,
+        selection: {
+          text: '',
+          isEmpty: true,
+          fromLine: 1,
+          toLine: 1,
+          mode: 'wysiwyg',
+        },
+      });
+      const turnActiveClear = runHookFromPayload(
+        { conversationId: cid, invocationNum: 1, workspacePaths: [wsDir] },
+        'pre-invocation',
+        dataDir
+      ) as { injectSteps?: Array<{ systemMessage?: { systemMessage?: string } }> };
+      expect(turnActiveClear.injectSteps?.[0]?.systemMessage?.systemMessage).toContain(
+        '用户已取消右侧编辑器中的实时文字框选'
+      );
+
+      // Subsequent turn is completely quiet
+      const turnAfterClear = runHookFromPayload(
+        { conversationId: cid, invocationNum: 1, workspacePaths: [wsDir] },
+        'pre-invocation',
+        dataDir
+      ) as { injectSteps?: Array<{ systemMessage?: { systemMessage?: string } }> };
+      expect(turnAfterClear.injectSteps).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+      store.closeWatchers();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('notifies empty selection on external WysiwygCanvas update and suppresses spurious Turndown echo revisions', async () => {
+    (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+    if (!Range.prototype.getClientRects) {
+      Range.prototype.getClientRects = () =>
+        ({
+          length: 1,
+          item: () => new DOMRect(0, 0, 10, 16),
+          0: new DOMRect(0, 0, 10, 16),
+          [Symbol.iterator]: function* () {
+            yield new DOMRect(0, 0, 10, 16);
+          },
+        }) as unknown as DOMRectList;
+    }
+    if (!Range.prototype.getBoundingClientRect) {
+      Range.prototype.getBoundingClientRect = () => new DOMRect(0, 0, 10, 16);
+    }
+    window.scrollBy = () => undefined;
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    const emittedSelections: SelectionInfo[] = [];
+    const emittedBodies: string[] = [];
+
+    const initialMd = '# 标题\n\n1. 第一条设定\n- 子项说明\n\n唤**「玉壶氤氲谱」**\n';
+    const updatedMd = '# 标题\n\n1. 第一条设定（已扩充）\n- 子项说明\n\n唤**「玉壶氤氲谱」**\n';
+
+    const renderCanvas = (md: string) =>
+      act(() => {
+        root.render(
+          React.createElement(I18nProvider, {
+            locale: 'zh-CN',
+            children: React.createElement(WysiwygCanvas, {
+              docId: 'doc_test_echo',
+              fullMarkdown: md,
+              bodyMarkdown: md,
+              cjkVisualSpacing: false,
+              onBodyChange: (next) => emittedBodies.push(next),
+              onSelectionChange: (sel) => emittedSelections.push(sel),
+              onPinSelection: () => undefined,
+              onQuickAiAction: () => undefined,
+              onRequestRefinedSelection: () => undefined,
+            }),
+          })
+        );
+      });
+
+    try {
+      renderCanvas(initialMd);
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 30));
+      });
+      expect(emittedBodies).toHaveLength(0);
+
+      const pmEl = container.querySelector('.ProseMirror') as HTMLElement | null;
+      expect(pmEl).toBeTruthy();
+
+      // 1. Focus `.ProseMirror`, select real DOM text, and trigger browser `selectionchange` -> ProseMirror syncs TextSelection
+      const h1El = pmEl!.querySelector('h1');
+      expect(h1El?.firstChild).toBeTruthy();
+      act(() => {
+        pmEl!.focus();
+        const range = document.createRange();
+        range.setStart(h1El!.firstChild!, 0);
+        range.setEnd(h1El!.firstChild!, 2);
+        const domSel = window.getSelection()!;
+        domSel.removeAllRanges();
+        domSel.addRange(range);
+        document.dispatchEvent(new Event('selectionchange'));
+      });
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 180));
+      });
+      expect(emittedSelections.some((s) => !s.isEmpty && s.text.includes('标题'))).toBe(true);
+
+      const selCountBeforeExternal = emittedSelections.length;
+
+      // 2. External update (`amark_edit`) arrives -> MUST emit `{ isEmpty: true }` and clear lingering DOM selection!
+      renderCanvas(updatedMd);
+      const newSelections = emittedSelections.slice(selCountBeforeExternal);
+      expect(newSelections.length).toBeGreaterThanOrEqual(1);
+      expect(newSelections[newSelections.length - 1].isEmpty).toBe(true);
+      expect(window.getSelection()?.isCollapsed ?? true).toBe(true);
+      expect(emittedBodies).toHaveLength(0);
+
+      // 3. Spurious DOM attribute/mutation noise inside `.ProseMirror` that does NOT change semantic Markdown
+      //    must NOT trigger a Turndown re-serialization echo (`1\. ` / `唤\*\*「`)!
+      await act(async () => {
+        const liP = pmEl!.querySelector('ol li p, ol li');
+        expect(liP).toBeTruthy();
+        liP!.setAttribute('data-spurious-observer-ping', '1');
+        await new Promise((r) => setTimeout(r, 40));
+      });
+      expect(emittedBodies).toHaveLength(0);
+
+      // 4. Real user typing in WYSIWYG DOM immediately flows through ProseMirror DOMObserver -> onUpdate -> onBodyChange!
+      await act(async () => {
+        const lastP = Array.from(pmEl!.querySelectorAll('p')).pop()!;
+        lastP.appendChild(document.createTextNode('新文字'));
+        await new Promise((r) => setTimeout(r, 50));
+      });
+      expect(emittedBodies.length).toBeGreaterThanOrEqual(1);
+      expect(emittedBodies[emittedBodies.length - 1]).toContain('新文字');
+    } finally {
+      act(() => {
+        root.unmount();
+      });
+      container.remove();
     }
   });
 });

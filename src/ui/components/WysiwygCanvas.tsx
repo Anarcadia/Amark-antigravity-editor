@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { EditorContent, useEditor } from '@tiptap/react';
+import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
 import StarterKit from '@tiptap/starter-kit';
 import { Table, TableCell, TableHeader, TableRow } from '@tiptap/extension-table';
 import TaskList from '@tiptap/extension-task-list';
@@ -138,6 +139,9 @@ export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
   latestBodyPropsRef.current = { docId, bodyMarkdown };
   const lastEmittedBody = useRef(bodyMarkdown);
   const lastDocId = useRef(docId);
+  const lastExternalPmDocRef = useRef<ProseMirrorNode | null>(null);
+  const externalBaselineBodyRef = useRef<string | null>(bodyMarkdown);
+  const externalBaselineCanonicalRef = useRef<string | null>(null);
   const fullMarkdownRef = useRef(fullMarkdown);
   fullMarkdownRef.current = fullMarkdown;
   const cjkSpacingRef = useRef(cjkVisualSpacing);
@@ -264,6 +268,23 @@ export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
     };
   };
 
+  const clearScopedDomSelection = () => {
+    if (typeof window === 'undefined' || !wrapRef.current) return;
+    const domSel = window.getSelection?.();
+    if (
+      domSel &&
+      !domSel.isCollapsed &&
+      domSel.anchorNode &&
+      wrapRef.current.contains(domSel.anchorNode)
+    ) {
+      try {
+        domSel.removeAllRanges();
+      } catch {
+        // ignore DOM range errors in synthetic environments
+      }
+    }
+  };
+
   const emitEmptyWysiwygSelectionIfNeeded = () => {
     if (!lastEmittedEmptyRef.current) {
       lastEmittedEmptyRef.current = true;
@@ -339,9 +360,17 @@ export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
                   editor.commands.setContent(markdownBodyToHtml(latest.bodyMarkdown), {
                     emitUpdate: false,
                   });
+                  lastExternalPmDocRef.current = editor.state.doc;
+                  externalBaselineBodyRef.current = latest.bodyMarkdown;
+                  externalBaselineCanonicalRef.current = null;
                 } finally {
                   isApplyingExternal.current = false;
                 }
+                clearKeyboardBubbleTimer();
+                pendingSelRef.current = null;
+                setBubblePos(null);
+                clearScopedDomSelection();
+                emitEmptyWysiwygSelectionIfNeeded();
               }
             }, 0);
           }
@@ -349,13 +378,38 @@ export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
         },
       },
     },
+    onCreate: ({ editor: ed }) => {
+      lastExternalPmDocRef.current = ed.state.doc;
+      externalBaselineBodyRef.current = latestBodyPropsRef.current.bodyMarkdown;
+      externalBaselineCanonicalRef.current = null;
+    },
     onUpdate: ({ editor: ed }) => {
       if (isApplyingExternal.current) return;
+      if (lastExternalPmDocRef.current && ed.state.doc.eq(lastExternalPmDocRef.current)) {
+        return;
+      }
       const md = htmlToMarkdownBody(ed.getHTML());
+      if (externalBaselineBodyRef.current !== null) {
+        if (externalBaselineCanonicalRef.current === null) {
+          externalBaselineCanonicalRef.current = htmlToMarkdownBody(
+            markdownBodyToHtml(externalBaselineBodyRef.current)
+          );
+        }
+        if (md === externalBaselineCanonicalRef.current) {
+          lastExternalPmDocRef.current = ed.state.doc;
+          return;
+        }
+      }
+      lastExternalPmDocRef.current = null;
+      externalBaselineBodyRef.current = null;
+      externalBaselineCanonicalRef.current = null;
       lastEmittedBody.current = md;
       onBodyChangeRef.current(md);
     },
     onSelectionUpdate: ({ editor: ed }) => {
+      if (isApplyingExternal.current) {
+        return;
+      }
       // While pointer button is held down, stay 100% silent (zero string slicing, zero line-number
       // lookup, zero React state updates); commit once cleanly on `pointerup`.
       if (isPointerSelectingRef.current) {
@@ -423,13 +477,17 @@ export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
     try {
       const html = markdownBodyToHtml(bodyMarkdown);
       editor.commands.setContent(html, { emitUpdate: false });
+      lastExternalPmDocRef.current = editor.state.doc;
+      externalBaselineBodyRef.current = bodyMarkdown;
+      externalBaselineCanonicalRef.current = null;
     } finally {
       isApplyingExternal.current = false;
     }
     clearKeyboardBubbleTimer();
     pendingSelRef.current = null;
-    lastEmittedEmptyRef.current = true;
     setBubblePos(null);
+    clearScopedDomSelection();
+    emitEmptyWysiwygSelectionIfNeeded();
   }, [editor, docId, bodyMarkdown]);
 
   // Pointer drag lifecycle: record zero selection state while dragging, commit once on pointerup

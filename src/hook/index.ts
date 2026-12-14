@@ -903,17 +903,20 @@ export function runHookFromPayload(
   };
 
   const sel = focus && focus.hasActiveDocument ? focus.liveSelection : null;
+  const hasRawNonEmptySel = Boolean(
+    sel && !sel.isEmpty && typeof sel.text === 'string' && sel.text.trim()
+  );
+  const rawSelTs =
+    focus && 'selectionUpdatedAt' in focus
+      ? focus.selectionUpdatedAt
+      : focus?.updatedAt;
   const selAgeMs =
-    focus?.selectionUpdatedAt
-      ? Date.now() - Date.parse(focus.selectionUpdatedAt)
-      : focus?.updatedAt
-        ? Date.now() - Date.parse(focus.updatedAt)
-        : Infinity;
-  const isFreshSelection = selAgeMs >= 0 && selAgeMs <= SELECTION_TTL_MS;
-  const selText =
-    isFreshSelection && sel && !sel.isEmpty && typeof sel.text === 'string'
-      ? sel.text.trim()
-      : '';
+    typeof rawSelTs === 'string' && rawSelTs
+      ? Date.now() - Date.parse(rawSelTs)
+      : Infinity;
+  const isFreshSelection =
+    !Number.isNaN(selAgeMs) && selAgeMs >= -5000 && selAgeMs <= SELECTION_TTL_MS;
+  const selText = isFreshSelection && hasRawNonEmptySel ? sel!.text.trim() : '';
 
   if (sel && selText && focus && !handoffIncludedSelection) {
     const hashInput = [
@@ -988,14 +991,19 @@ export function runHookFromPayload(
         );
       }
     }
-  } else if (prevTrack.lastHash && isFirstStepOfTurn) {
-    blocks.push(
-      effLocale === 'en'
-        ? '[Amark Live Selection Monitor] The user cleared the live text selection in the right editor (no active live selection).'
-        : effLocale === 'ja'
-          ? '[Amark リアルタイム選択モニター] ユーザーが右エディタのテキスト選択を解除しました（現在選択中の箇所はありません）。'
-          : '[Amark 实时框选监控] 用户已取消右侧编辑器中的实时文字框选（当前无实时框选段落）。'
-    );
+  } else if (prevTrack.lastHash && isFirstStepOfTurn && !handoffIncludedSelection) {
+    // Only inject explicit deselection notice when the user actively cleared selection within TTL.
+    // Silent TTL expiration (stale non-empty liveSelection > 15m) or Agent/session resets (`selectionUpdatedAt: null`)
+    // silently clear the injected track without polluting unrelated later turns.
+    if (!hasRawNonEmptySel && isFreshSelection) {
+      blocks.push(
+        effLocale === 'en'
+          ? '[Amark Live Selection Monitor] The user cleared the live text selection in the right editor (no active live selection).'
+          : effLocale === 'ja'
+            ? '[Amark リアルタイム選択モニター] ユーザーが右エディタのテキスト選択を解除しました（現在選択中の箇所はありません）。'
+            : '[Amark 实时框选监控] 用户已取消右侧编辑器中的实时文字框选（当前无实时框选段落）。'
+      );
+    }
     atomicWriteFileSyncCrossPlatform(
       injectedTrackPath,
       JSON.stringify({ lastHash: null, sameCount: 0 })
