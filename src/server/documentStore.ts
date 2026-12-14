@@ -1148,11 +1148,11 @@ export class DocumentStore {
       return this.hostRoots[0];
     }
 
-    const docsDir = path.join(os.homedir(), 'Documents');
+    const docsDir = path.join(this.homeDir, 'Documents');
     if (fs.existsSync(docsDir) && fs.statSync(docsDir).isDirectory()) {
       return normalizeCanonicalPath(docsDir);
     }
-    return normalizeCanonicalPath(os.homedir());
+    return normalizeCanonicalPath(this.homeDir);
   }
 
   private ensureSession(sessionId?: string): SessionView {
@@ -3044,21 +3044,80 @@ export class DocumentStore {
       .replace(/\n+$/, '');
   }
 
+  private static readonly GENERIC_BOILERPLATE_DOC_NAMES = new Set([
+    'readme.md',
+    'index.md',
+    'agents.md',
+    'claude.md',
+    'gemini.md',
+    'skill.md',
+    'memory.md',
+    'soul.md',
+    'user.md',
+    'rules.md',
+    'copilot-instructions.md',
+    'changelog.md',
+    'contributing.md',
+    'code_of_conduct.md',
+    'security.md',
+    'license.md',
+    'todo.md',
+    'notes.md',
+    'plan.md',
+    'task.md',
+    'implementation_plan.md',
+    'walkthrough.md',
+    'untitled.md',
+    '未命名.md',
+  ]);
+
   private isGenericBoilerplateDocName(fileName: string): boolean {
     const lower = fileName.normalize('NFC').toLowerCase();
-    return (
-      lower === 'readme.md' ||
-      lower === 'index.md' ||
-      lower === 'agents.md' ||
-      lower === 'claude.md' ||
-      lower === 'skill.md' ||
-      lower === 'changelog.md' ||
-      lower === 'license.md' ||
-      lower === 'todo.md' ||
-      lower === 'notes.md' ||
-      lower === 'untitled.md' ||
-      lower === '未命名.md'
-    );
+    return DocumentStore.GENERIC_BOILERPLATE_DOC_NAMES.has(lower);
+  }
+
+  /**
+   * Verify that a hash-mismatched local candidate sharing the same filename is genuinely a
+   * live-updated version of the same document (e.g. an active report with newly appended lines
+   * or minor 1-2 line edit drift) rather than an unrelated same-named file in another folder.
+   */
+  private isLikelySameDocMinorDrift(hostContent: string, diskContent: string): boolean {
+    const hostNorm = this.normalizeHostMatchText(hostContent).trim();
+    const diskNorm = this.normalizeHostMatchText(diskContent).trim();
+    if (!hostNorm || !diskNorm) return false;
+
+    const minLen = Math.min(hostNorm.length, diskNorm.length);
+    const maxLen = Math.max(hostNorm.length, diskNorm.length);
+    if (minLen >= 12 && (diskNorm.startsWith(hostNorm) || hostNorm.startsWith(diskNorm))) {
+      return true;
+    }
+    if (minLen / maxLen < 0.5) return false;
+
+    const toNonEmptyLines = (text: string): string[] =>
+      text
+        .split('\n')
+        .map((line) => line.trim())
+        .filter((line) => line.length > 0);
+
+    const hostLines = toNonEmptyLines(hostNorm);
+    const diskLines = toNonEmptyLines(diskNorm);
+    if (hostLines.length < 3 || diskLines.length < 3) return false;
+
+    const diskLineCounts = new Map<string, number>();
+    for (const line of diskLines) {
+      diskLineCounts.set(line, (diskLineCounts.get(line) ?? 0) + 1);
+    }
+    let sharedLines = 0;
+    for (const line of hostLines) {
+      const rem = diskLineCounts.get(line) ?? 0;
+      if (rem > 0) {
+        sharedLines += 1;
+        diskLineCounts.set(line, rem - 1);
+      }
+    }
+
+    const minLineCount = Math.min(hostLines.length, diskLines.length);
+    return sharedLines / minLineCount >= 0.6;
   }
 
   private findMatchingWorkspaceFile(
@@ -3189,7 +3248,7 @@ export class DocumentStore {
     contentHashNormalized?: string
   ): string | null {
     const deadlineMs = sharedDeadlineMs ?? Date.now() + 80;
-    const homeDir = os.homedir();
+    const homeDir = this.homeDir;
 
     // 1. Shallow check of standard user drop folders (`~/Downloads`, `~/Desktop`)
     const quickUserDirs = homeDir
@@ -3361,15 +3420,28 @@ export class DocumentStore {
     }
 
     if (!matchedLocal) {
-      const directPaths = [
+      const globalConfigDirectPaths = this.homeDir
+        ? [
+            path.join(this.homeDir, '.gemini', 'config', nfcTarget),
+            path.join(this.homeDir, '.gemini', nfcTarget),
+            path.join(this.homeDir, '.agents', nfcTarget),
+            path.join(this.homeDir, '.claude', nfcTarget),
+            path.join(this.homeDir, '.codex', nfcTarget),
+          ]
+        : [];
+      const candidateTrackablePaths = [
         path.join(session.currentDir, nfcTarget),
         path.join(session.workspaceRoot, nfcTarget),
         ...(artifactDir ? [path.join(artifactDir, nfcTarget)] : []),
-        ...(latestHookRoot ? [path.join(latestHookRoot, nfcTarget)] : []),
         ...(session.externalGrantedFiles ?? []),
         ...this.recentFiles,
       ];
-      for (const cand of directPaths) {
+      const hashOnlyDirectPaths = [
+        ...globalConfigDirectPaths,
+        ...(latestHookRoot ? [path.join(latestHookRoot, nfcTarget)] : []),
+      ];
+
+      for (const cand of candidateTrackablePaths) {
         const baseNfc = path.basename(cand).normalize('NFC');
         const baseKey = isCaseInsensitive ? baseNfc.toLowerCase() : baseNfc;
         if (baseKey !== targetKey || !fs.existsSync(cand)) continue;
@@ -3385,6 +3457,24 @@ export class DocumentStore {
           // ignore
         }
       }
+
+      if (!matchedLocal) {
+        for (const cand of hashOnlyDirectPaths) {
+          const baseNfc = path.basename(cand).normalize('NFC');
+          const baseKey = isCaseInsensitive ? baseNfc.toLowerCase() : baseNfc;
+          if (baseKey !== targetKey || !fs.existsSync(cand)) continue;
+          try {
+            if (!fs.statSync(cand).isFile()) continue;
+            const diskRaw = fs.readFileSync(cand, 'utf8');
+            if (matchesDiskHash(diskRaw)) {
+              matchedLocal = normalizeCanonicalPath(cand);
+              break;
+            }
+          } catch {
+            // ignore
+          }
+        }
+      }
     }
 
     // Phase 1: Shared <= 95ms hard time-budget synchronous scan (prevents 2.5s~3.1s Windows/OneDrive freezes!)
@@ -3392,9 +3482,15 @@ export class DocumentStore {
     const workspaceNameMatches: string[] = [];
     const knownRoots = this.conversationBridge.getKnownWorkspaceRoots();
     const globalSkillDirs = [
+      path.join(this.homeDir, '.gemini', 'config', 'rules'),
+      path.join(this.homeDir, '.gemini', 'config', 'agents'),
       path.join(this.homeDir, '.agents', 'skills'),
       path.join(this.homeDir, '.gemini', 'config', 'skills'),
       path.join(this.homeDir, '.gemini', 'config', 'plugins'),
+      path.join(this.homeDir, '.gemini', 'config'),
+      path.join(this.homeDir, '.claude', 'rules'),
+      path.join(this.homeDir, '.claude', 'skills'),
+      path.join(this.homeDir, '.claude', 'commands'),
     ];
     const searchedRootKeys = new Set<string>();
     const markSearched = (dir: string | null | undefined) => {
@@ -3452,7 +3548,6 @@ export class DocumentStore {
           maxVisitedDirs: 240,
           deadlineMs: syncDeadlineMs,
           contentHashNormalized,
-          collectNameMatches: workspaceNameMatches,
         }
       );
     }
@@ -3498,8 +3593,7 @@ export class DocumentStore {
     if (!matchedLocal) {
       for (const gd of globalSkillDirs) {
         if (Date.now() > syncDeadlineMs) break;
-        markSearched(gd);
-        matchedLocal = this.findMatchingWorkspaceFile(
+        const hit = this.findMatchingWorkspaceFile(
           gd,
           params.name,
           contentHash,
@@ -3508,20 +3602,37 @@ export class DocumentStore {
             maxDepth: 5,
             maxVisitedDirs: 180,
             deadlineMs: syncDeadlineMs,
+            skipDirKeys: searchedRootKeys,
             contentHashNormalized,
           }
         );
-        if (matchedLocal) break;
+        markSearched(gd);
+        if (hit) {
+          matchedLocal = hit;
+          break;
+        }
       }
     }
 
     // Phase 2: Unique non-generic filename fallback when the local file was modified/flushed milliseconds ago
-    //          (e.g. live-updating report `#2` or recently opened OneDrive note `#13` with slight hash drift)
+    //          (e.g. live-updating report `#2` or recently opened OneDrive note `#13` with slight hash drift).
+    //          Strictly guarded by `isLikelySameDocMinorDrift` so unrelated same-named files never hijack content!
     if (!matchedLocal && isSpecificName) {
+      let candidateLocal: string | null = null;
       if (workspaceNameMatches.length === 1) {
-        matchedLocal = workspaceNameMatches[0];
+        candidateLocal = workspaceNameMatches[0];
       } else if (workspaceNameMatches.length === 0 && quickSameNameCandidates.length === 1) {
-        matchedLocal = quickSameNameCandidates[0];
+        candidateLocal = quickSameNameCandidates[0];
+      }
+      if (candidateLocal) {
+        try {
+          const candidateRaw = fs.readFileSync(candidateLocal, 'utf8');
+          if (this.isLikelySameDocMinorDrift(params.content, candidateRaw)) {
+            matchedLocal = candidateLocal;
+          }
+        } catch {
+          // Ignore unreadable candidate and fall back safely to virtual host_* doc
+        }
       }
     }
 
@@ -3617,6 +3728,7 @@ export class DocumentStore {
             ? [latestHookRoot]
             : []),
           ...knownRoots,
+          ...globalSkillDirs,
         ],
       });
     }
@@ -4747,14 +4859,16 @@ export class DocumentStore {
 
     const artifactDir = this.resolveSessionArtifactDir(session.sessionId);
     const isArtifactFile = Boolean(artifactDir && isWithinRoot(canonPath, artifactDir));
-    const homeDir = normalizeCanonicalPath(os.homedir());
+    const homeDir = normalizeCanonicalPath(this.homeDir);
+    const osHomeDir = normalizeCanonicalPath(os.homedir());
     const allowed =
       isWithinRoot(canonPath, session.workspaceRoot) ||
       isArtifactFile ||
       this.conversationBridge.isWithinKnownWorkspace(canonPath) ||
       (session.externalGrantedFiles ?? []).some((p) => isSameFsPath(p, canonPath)) ||
       this.recentFiles.some((p) => isSameFsPath(p, canonPath)) ||
-      isWithinRoot(canonPath, homeDir);
+      isWithinRoot(canonPath, homeDir) ||
+      isWithinRoot(canonPath, osHomeDir);
     if (!allowed) {
       throw new Error('Target document is outside authorized workspace and user directories.');
     }

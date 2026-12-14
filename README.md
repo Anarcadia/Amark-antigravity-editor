@@ -24,18 +24,18 @@
 Amark 采用纯 Node 直调入口（`mcp_config.json` `"command": "node"`），在 **macOS 与 Windows 版 Google Antigravity** 下均可自动复用宿主内置 Node 运行时。
 
 1. 从 [GitHub Releases](https://github.com/Anarcadia/Amark-antigravity-editor/releases) 或国内免代理高速镜像下载发行包：
-   - **最新正式稳定版 `v0.5.7`**（对接 `chuanban-antigravity-theme(-patch) v6.3.4+` 零耦合实时主题状态桥接，支持 Antigravity 外观菜单昼夜与多皮肤秒切联动——`草墨石砚 / 莫兰迪 / 暖白羊皮纸 / 幽森模式 / 暖纸深色` 1:1 实时同步及 `深海石青 → 幽森模式` 映射，含首帧零闪烁、`syncHostSkin` 独立开关与手动选肤自动解绑；并完整包含 5 套内置皮肤、Mermaid 实时换肤、「从文章发起新对话」精翻快捷按钮、零 60s 冷启动死锁与 Windows/OneDrive `<95ms` 极速打开）：[`Amark-antigravity-editor-v0.5.7.zip`](https://img.chuanban.cc/plugins/amark/Amark-antigravity-editor-v0.5.7.zip) / [`.tar.gz`](https://img.chuanban.cc/plugins/amark/Amark-antigravity-editor-v0.5.7.tar.gz)
+   - **最新正式稳定版 `v0.5.8`**（修复打开全局规则 `~/.gemini/config/GEMINI.md` 时的本地路径精确反查与跨工作区同名文档防串台保护，为无哈希同名兜底补充内容同源微漂移校验与通用规则/Artifact 重名清单；完整包含 `chuanban-antigravity-theme(-patch) v6.3.4+` 实时多皮肤联动、5 套内置皮肤、Mermaid 实时换肤、「从文章发起新对话」精翻快捷按钮、零 60s 冷启动死锁与 Windows/OneDrive `<95ms` 极速打开）：[`Amark-antigravity-editor-v0.5.8.zip`](https://img.chuanban.cc/plugins/amark/Amark-antigravity-editor-v0.5.8.zip) / [`.tar.gz`](https://img.chuanban.cc/plugins/amark/Amark-antigravity-editor-v0.5.8.tar.gz)
    - **历史稳定版 `v0.3.0`**：[`Amark-antigravity-editor-v0.3.0.zip`](https://img.chuanban.cc/plugins/amark/Amark-antigravity-editor-v0.3.0.zip) / [`.tar.gz`](https://img.chuanban.cc/plugins/amark/Amark-antigravity-editor-v0.3.0.tar.gz)
 2. 解压至 Antigravity 插件目录，确保解压后路径为 `<plugins>/amark/plugin.json`：
    - **macOS / Linux**：
      ```bash
      mkdir -p ~/.gemini/config/plugins
-     tar -xzf Amark-antigravity-editor-v0.5.7.tar.gz -C ~/.gemini/config/plugins/
+     tar -xzf Amark-antigravity-editor-v0.5.8.tar.gz -C ~/.gemini/config/plugins/
      ```
    - **Windows（PowerShell）**：
      ```powershell
      New-Item -ItemType Directory -Force -Path "$HOME\.gemini\config\plugins" | Out-Null
-     Expand-Archive -Path .\Amark-antigravity-editor-v0.5.7.zip -DestinationPath "$HOME\.gemini\config\plugins" -Force
+     Expand-Archive -Path .\Amark-antigravity-editor-v0.5.8.zip -DestinationPath "$HOME\.gemini\config\plugins" -Force
      ```
 3. 在 Google Antigravity 右侧辅助分屏点击 **`+`** 选择 **Amark**（或直接点击对话中的 `.md` 文档链接）即可开始写作，默认严格锁定在当前会话所属工作区根目录。
 4. **后续免手动升级**：首次安装后，后续版本可直接在右上角 **`⚙ 设置 → 版本与一键更新`** 中一键热升级（内置 **Cloudflare R2 国内直连源 + GitHub Releases 双源容灾**、`SHA-256` 完整性校验、写稿冲突安全门禁与一键回滚）。

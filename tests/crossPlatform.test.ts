@@ -437,4 +437,127 @@ describe('Chuanban Antigravity Theme detection & Windows typography CSS contract
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it('resolves ~/.gemini/config/GEMINI.md accurately and never hijacks unrelated same-named files across workspaces', () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'amark-gemini-global-'));
+    const fakeHome = path.join(tmpRoot, 'Administrator');
+    const dataDir = path.join(tmpRoot, 'data');
+    const prevWorkspace = path.join(tmpRoot, 'OtherProject');
+
+    const globalConfigDir = path.join(fakeHome, '.gemini', 'config');
+    const globalRulesSubdir = path.join(globalConfigDir, 'rules');
+    fs.mkdirSync(globalRulesSubdir, { recursive: true });
+    fs.mkdirSync(prevWorkspace, { recursive: true });
+
+    const globalGeminiPath = path.join(globalConfigDir, 'GEMINI.md');
+    const globalGeminiContent = '# Global Antigravity Rules\n\n- Always respond concisely.\n- Global rule body.\n';
+    fs.writeFileSync(globalGeminiPath, globalGeminiContent, 'utf8');
+
+    const globalNestedRulePath = path.join(globalRulesSubdir, 'coding-style.md');
+    const globalNestedRuleContent = '# Global Coding Style\n\nPrefer strict TypeScript.\n';
+    fs.writeFileSync(globalNestedRulePath, globalNestedRuleContent, 'utf8');
+
+    const otherGeminiPath = path.join(prevWorkspace, 'GEMINI.md');
+    const otherGeminiContent = '# Other Project GEMINI.md\n\nCompletely unrelated workspace instructions!\n';
+    fs.writeFileSync(otherGeminiPath, otherGeminiContent, 'utf8');
+
+    const otherSpecificPath = path.join(prevWorkspace, 'architecture-roadmap.md');
+    const otherSpecificContent = [
+      '# Project Alpha Architecture',
+      '',
+      '- Subsystem 1: Vector storage engine',
+      '- Subsystem 2: Raft consensus cluster',
+      '- Subsystem 3: gRPC ingestion gateway',
+      '',
+    ].join('\n');
+    fs.writeFileSync(otherSpecificPath, otherSpecificContent, 'utf8');
+
+    const store = new DocumentStore({
+      dataDir,
+      env: { HOME: fakeHome, USERPROFILE: fakeHome },
+    });
+
+    try {
+      // Simulate prior workspace activity + recentFiles entry containing a different `GEMINI.md` and `architecture-roadmap.md`
+      store.recordConversationWorkspace('conv-prev', prevWorkspace);
+      store.openFile(otherGeminiPath, { sessionId: 'conv-prev' });
+      store.openFile(otherSpecificPath, { sessionId: 'conv-prev' });
+
+      // 1. Exact bug reproduction: opening `~/.gemini/config/GEMINI.md` in a workspace-less session
+      //    must bind to `~/.gemini/config/GEMINI.md` and render global content, NOT `prevWorkspace/GEMINI.md`!
+      const mountedGlobal = store.mountVirtualHostFile({
+        sessionId: 'conv-no-workspace',
+        resourceUri: 'antigravity-file://global-cfg/GEMINI.md',
+        name: 'GEMINI.md',
+        content: globalGeminiContent,
+      });
+      expect(mountedGlobal.docId.startsWith('doc_')).toBe(true);
+      expect(mountedGlobal.filePath).toBe(normalizeCanonicalPath(globalGeminiPath));
+      expect(mountedGlobal.content).toBe(globalGeminiContent);
+
+      // 2. Nested file inside `~/.gemini/config/rules/` also resolves cleanly to local path
+      const mountedNestedRule = store.mountVirtualHostFile({
+        sessionId: 'conv-no-workspace',
+        resourceUri: 'antigravity-file://global-rule/coding-style.md',
+        name: 'coding-style.md',
+        content: globalNestedRuleContent,
+      });
+      expect(mountedNestedRule.filePath).toBe(normalizeCanonicalPath(globalNestedRulePath));
+      expect(mountedNestedRule.content).toBe(globalNestedRuleContent);
+
+      // 3. Unmapped external `GEMINI.md` (hash not on disk anywhere) must fall back to virtual `host_*`
+      //    preserving `params.content`, never hijacking `prevWorkspace/GEMINI.md`
+      const externalGeminiContent = '# Unsaved External GEMINI.md\n\nRemote sandbox rules.\n';
+      const mountedExternalGemini = store.mountVirtualHostFile({
+        sessionId: 'conv-no-workspace',
+        resourceUri: 'antigravity-file://remote-only/GEMINI.md',
+        name: 'GEMINI.md',
+        content: externalGeminiContent,
+      });
+      expect(mountedExternalGemini.docId.startsWith('host_')).toBe(true);
+      expect(mountedExternalGemini.filePath).toBeNull();
+      expect(mountedExternalGemini.content).toBe(externalGeminiContent);
+
+      // 4. Tightened Phase 2 guard: even for a NON-generic specific filename (`architecture-roadmap.md`),
+      //    an unrelated same-named file from another folder must NOT hijack `params.content`!
+      const unrelatedSpecificContent = [
+        '# Project Beta Marketing Roadmap',
+        '',
+        '1. Q1 social media campaign launch',
+        '2. Q2 creator sponsorship program',
+        '3. Q3 community ambassador summit',
+        '',
+      ].join('\n');
+      const mountedUnrelatedSpecific = store.mountVirtualHostFile({
+        sessionId: 'conv-prev',
+        resourceUri: 'antigravity-file://beta-ext/architecture-roadmap.md',
+        name: 'architecture-roadmap.md',
+        content: unrelatedSpecificContent,
+      });
+      expect(mountedUnrelatedSpecific.docId.startsWith('host_')).toBe(true);
+      expect(mountedUnrelatedSpecific.filePath).toBeNull();
+      expect(mountedUnrelatedSpecific.content).toBe(unrelatedSpecificContent);
+
+      // 5. Genuine live-updated lineage (host snapshot lags 1 appended bullet behind `otherSpecificPath`)
+      //    still binds to the real local file as expected (#2/#13 behavior preserved)
+      const slightlyOlderSnapshot = [
+        '# Project Alpha Architecture',
+        '',
+        '- Subsystem 1: Vector storage engine',
+        '- Subsystem 2: Raft consensus cluster',
+        '',
+      ].join('\n');
+      const mountedLiveLineage = store.mountVirtualHostFile({
+        sessionId: 'conv-prev',
+        resourceUri: 'antigravity-file://alpha-live/architecture-roadmap.md',
+        name: 'architecture-roadmap.md',
+        content: slightlyOlderSnapshot,
+      });
+      expect(mountedLiveLineage.docId.startsWith('doc_')).toBe(true);
+      expect(mountedLiveLineage.filePath).toBe(normalizeCanonicalPath(otherSpecificPath));
+    } finally {
+      store.closeWatchers();
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });

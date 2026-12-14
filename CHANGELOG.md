@@ -2,6 +2,13 @@
 
 All notable changes to **Amark** (`Amark-antigravity-editor`) are documented in this file.
 
+## [0.5.8] - 2026-12-14
+
+### Official Release — Global `~/.gemini/config` Rule Resolution & Cross-Workspace Same-Name Hijack Guard
+- **Global Config & Rule Directory Resolution (`documentStore.ts`)**: Added `O(1)` exact-hash direct checks for top-level global rule files (`~/.gemini/config/<name>`, `~/.gemini/<name>`, `~/.agents/<name>`, `~/.claude/<name>`, `~/.codex/<name>`) in Phase 0 of `mountVirtualHostFile()` without polluting same-name fallback pools, and expanded Phase 1 / Phase 3 global directory scans to cover `~/.gemini/config/rules`, `~/.gemini/config/agents`, `~/.gemini/config` (deduplicated via `skipDirKeys`), and `~/.claude/{rules,skills,commands}` while unifying `this.homeDir` across POSIX `HOME` and Windows `USERPROFILE`. Opening `~/.gemini/config/GEMINI.md` now resolves cleanly to the real global file.
+- **Expanded Generic Boilerplate & Brain Artifact Deny-List (`documentStore.ts`)**: Added `'gemini.md'`, `'memory.md'`, `'soul.md'`, `'user.md'`, `'rules.md'`, `'copilot-instructions.md'`, `'contributing.md'`, `'code_of_conduct.md'`, `'security.md'`, and Antigravity brain artifact filenames (`'plan.md'`, `'task.md'`, `'implementation_plan.md'`, `'walkthrough.md'`) to `GENERIC_BOILERPLATE_DOC_NAMES` so generic filenames never enter hash-mismatched filename fallback.
+- **Content-Lineage Guard on Phase 2 Same-Name Fallback (`documentStore.ts` + `crossPlatform.test.ts`)**: Removed cross-session `_latest` hook workspace pollution from `workspaceNameMatches` and gated Phase 2 unique-filename fallback behind `isLikelySameDocMinorDrift(hostContent, diskContent)` (requiring non-empty prefix append lineage or `>= 60%` shared non-empty lines with `>= 0.5` length ratio). Unrelated same-named files across workspaces now safely fall back to virtual `host_*` buffers preserving `params.content` (`29/29` test suites, `152/152` tests passing).
+
 ## [0.5.7] - 2026-12-05
 
 ### Official Release — Real-Time Multi-Skin Sync with `chuanban-antigravity-theme(-patch) v6.3.4+`
