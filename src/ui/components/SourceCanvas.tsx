@@ -62,7 +62,10 @@ import type {
   SelectionInfo,
   TranslateTargetLang,
 } from '../../shared/protocol.js';
-import type { TocJumpRequest } from './WysiwygCanvas.js';
+import {
+  computeMappedCharOffset,
+  type TocJumpRequest,
+} from './WysiwygCanvas.js';
 import { SelectionBubbleBar, type SelectionBubblePosition } from './SelectionBubbleBar.js';
 
 interface SourceCanvasProps {
@@ -113,6 +116,8 @@ export const SourceCanvas: React.FC<SourceCanvasProps> = ({
   const onViewportLineChangeRef = useRef(onViewportLineChange);
   onViewportLineChangeRef.current = onViewportLineChange;
   const isApplyingExternal = useRef(false);
+  const isComposingRef = useRef(false);
+  const hasPendingCompositionEditRef = useRef(false);
   const hasDeferredExternalRef = useRef(false);
   const latestSourcePropsRef = useRef({ docId, fullMarkdown });
   latestSourcePropsRef.current = { docId, fullMarkdown };
@@ -172,26 +177,32 @@ export const SourceCanvas: React.FC<SourceCanvasProps> = ({
     EditorView.lineWrapping,
     keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap]),
     EditorView.domEventHandlers({
+      compositionstart: () => {
+        isComposingRef.current = true;
+        return false;
+      },
       compositionend: (_event, view) => {
-        if (hasDeferredExternalRef.current) {
-          hasDeferredExternalRef.current = false;
-          setTimeout(() => {
+        isComposingRef.current = false;
+        setTimeout(() => {
+          if (view.composing || isComposingRef.current) return;
+          if (hasDeferredExternalRef.current) {
+            hasDeferredExternalRef.current = false;
             const latest = latestSourcePropsRef.current;
             const normLatest = latest.fullMarkdown.replace(/\r\n/g, '\n');
             const cur = view.state.doc.toString();
-            if (
-              !view.composing &&
-              (lastDocId.current !== latest.docId ||
-                (normLatest !== cur && normLatest !== lastEmittedText.current))
-            ) {
+            const docSwitched = lastDocId.current !== latest.docId;
+            if (docSwitched || (normLatest !== cur && normLatest !== lastEmittedText.current)) {
+              hasPendingCompositionEditRef.current = false;
               lastDocId.current = latest.docId;
               lastEmittedText.current = normLatest;
               isApplyingExternal.current = true;
               try {
-                const clampedAnchor = Math.min(view.state.selection.main.head, normLatest.length);
+                const mappedAnchor = docSwitched
+                  ? 0
+                  : computeMappedCharOffset(cur, normLatest, view.state.selection.main.head);
                 view.dispatch({
                   changes: { from: 0, to: cur.length, insert: normLatest },
-                  selection: { anchor: clampedAnchor },
+                  selection: { anchor: mappedAnchor },
                   annotations: Transaction.addToHistory.of(false),
                 });
               } finally {
@@ -211,6 +222,32 @@ export const SourceCanvas: React.FC<SourceCanvasProps> = ({
                   mode: 'source',
                 });
               }
+              return;
+            }
+          }
+          if (hasPendingCompositionEditRef.current) {
+            hasPendingCompositionEditRef.current = false;
+            const text = view.state.doc.toString();
+            if (text !== lastEmittedText.current) {
+              lastEmittedText.current = text;
+              onFullChangeRef.current(text);
+            }
+          }
+        }, 0);
+        return false;
+      },
+      blur: (_event, view) => {
+        if (isComposingRef.current) {
+          isComposingRef.current = false;
+          setTimeout(() => {
+            if (view.composing || isComposingRef.current) return;
+            if (hasPendingCompositionEditRef.current && !hasDeferredExternalRef.current) {
+              hasPendingCompositionEditRef.current = false;
+              const text = view.state.doc.toString();
+              if (text !== lastEmittedText.current) {
+                lastEmittedText.current = text;
+                onFullChangeRef.current(text);
+              }
             }
           }, 0);
         }
@@ -219,9 +256,16 @@ export const SourceCanvas: React.FC<SourceCanvasProps> = ({
     }),
     EditorView.updateListener.of((update) => {
       if (update.docChanged && !isApplyingExternal.current) {
-        const text = update.state.doc.toString();
-        lastEmittedText.current = text;
-        onFullChangeRef.current(text);
+        if (isComposingRef.current || update.view.composing) {
+          hasPendingCompositionEditRef.current = true;
+        } else {
+          hasPendingCompositionEditRef.current = false;
+          const text = update.state.doc.toString();
+          if (text !== lastEmittedText.current) {
+            lastEmittedText.current = text;
+            onFullChangeRef.current(text);
+          }
+        }
       }
       if (update.selectionSet) {
         if (isApplyingExternal.current) {
@@ -472,12 +516,13 @@ export const SourceCanvas: React.FC<SourceCanvasProps> = ({
       return;
     }
 
-    if (!docSwitched && view.composing) {
+    if (!docSwitched && (isComposingRef.current || view.composing)) {
       hasDeferredExternalRef.current = true;
       return;
     }
 
     hasDeferredExternalRef.current = false;
+    hasPendingCompositionEditRef.current = false;
     lastDocId.current = docId;
     lastEmittedText.current = normalizedIncoming;
     isApplyingExternal.current = true;
@@ -505,10 +550,14 @@ export const SourceCanvas: React.FC<SourceCanvasProps> = ({
         }
       } else {
         // External sync update on same file: do NOT pollute Cmd/Ctrl+Z undo stack
-        const clampedAnchor = Math.min(view.state.selection.main.head, normalizedIncoming.length);
+        const mappedAnchor = computeMappedCharOffset(
+          current,
+          normalizedIncoming,
+          view.state.selection.main.head
+        );
         view.dispatch({
           changes: { from: 0, to: current.length, insert: normalizedIncoming },
-          selection: { anchor: clampedAnchor },
+          selection: { anchor: mappedAnchor },
           annotations: Transaction.addToHistory.of(false),
         });
         if (!lastEmittedEmptyRef.current) {

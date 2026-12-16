@@ -83,7 +83,8 @@ interface InternalDoc {
   externalModified: boolean;
   diskConflict?: DiskConflictInfo | null;
   diskConflictContent?: string | null;
-  revHistory?: Array<{ rev: string; content: string }>;
+  lastDirtyClientId?: string | null;
+  revHistory?: Array<{ rev: string; content: string; authorClientId?: string }>;
   updatedAt: string;
   selection: SelectionInfo | null;
   selectionUpdatedAt?: string | null;
@@ -2004,6 +2005,7 @@ export class DocumentStore {
             }
             // Do not carry transient in-memory AI undo banner or stale live selections across server process restarts
             doc.lastAiEdit = null;
+            doc.lastDirtyClientId = null;
             doc.selection = null;
             doc.selectionUpdatedAt = null;
             this.docs.set(doc.docId, doc);
@@ -2086,6 +2088,7 @@ export class DocumentStore {
           doc.lastSavedHash = diskHash;
           doc.lastSavedContent = diskRaw;
           doc.revisionNum += 1;
+          doc.lastDirtyClientId = null;
           doc.lastAiEdit = null;
           this.aiUndoBuffers.delete(doc.docId);
           doc.externalModified = false;
@@ -3925,17 +3928,22 @@ export class DocumentStore {
     ].slice(0, 30);
   }
 
-  private recordRevisionBase(doc: InternalDoc): void {
+  private recordRevisionBase(doc: InternalDoc, authorClientId?: string): void {
     // Keep up to 20 recent revision bases (for documents <= 500KB) so concurrent UI/Agent edits 3-way merge cleanly
     if (doc.content.length > 500_000) return;
     const rev = `rev-${doc.revisionNum}`;
     const hist = doc.revHistory ?? [];
+    const entry = {
+      rev,
+      content: doc.content,
+      ...(authorClientId ? { authorClientId } : {}),
+    };
     if (hist.length > 0 && hist[hist.length - 1].rev === rev) {
-      hist[hist.length - 1] = { rev, content: doc.content };
+      hist[hist.length - 1] = entry;
       doc.revHistory = hist;
       return;
     }
-    doc.revHistory = [...hist.slice(-19), { rev, content: doc.content }];
+    doc.revHistory = [...hist.slice(-19), entry];
   }
 
   private scheduleAutoSave(doc: InternalDoc): void {
@@ -3969,6 +3977,7 @@ export class DocumentStore {
     }
 
     const isOpaqueHostOnly = doc.filePath.startsWith('antigravity-file://');
+    let hadExternalMerge = false;
     if (!isOpaqueHostOnly && fs.existsSync(doc.filePath) && !forceOverwriteConflict) {
       const currentDiskRaw = fs.readFileSync(doc.filePath, 'utf8');
       const currentDiskHash = sha256(currentDiskRaw);
@@ -3983,9 +3992,12 @@ export class DocumentStore {
                   '检测到旧版未落盘草稿与当前磁盘文件内容不一致，已暂停自动覆盖请手动选择保留版本',
               } as const);
         if (mergeRes.ok) {
+          const prevLf = doc.content.replace(/\r\n/g, '\n');
           doc.eol = detectEol(currentDiskRaw);
           doc.content = mergeRes.merged;
           doc.revisionNum += 1;
+          hadExternalMerge = mergeRes.merged.replace(/\r\n/g, '\n') !== prevLf;
+          doc.lastDirtyClientId = null;
           doc.lastAiEdit = null;
           this.aiUndoBuffers.delete(doc.docId);
           this.recordRevisionBase(doc);
@@ -4010,6 +4022,10 @@ export class DocumentStore {
       }
     }
 
+    const savedOriginClientId =
+      !hadExternalMerge && !forceOverwriteConflict
+        ? (doc.lastDirtyClientId ?? undefined)
+        : undefined;
     const finalEncoded = applyEol(doc.content, doc.eol ?? '\n');
     if (!isOpaqueHostOnly) {
       atomicWriteFileSync(doc.filePath, finalEncoded);
@@ -4017,6 +4033,7 @@ export class DocumentStore {
     doc.lastSavedHash = sha256(finalEncoded);
     doc.lastSavedContent = finalEncoded;
     doc.dirty = false;
+    doc.lastDirtyClientId = null;
     doc.externalModified = false;
     doc.diskConflict = null;
     doc.diskConflictContent = null;
@@ -4025,7 +4042,7 @@ export class DocumentStore {
     if (!isOpaqueHostOnly) {
       this.persistDocNow(doc);
     }
-    this.emitDocChange(docId);
+    this.emitDocChange(docId, savedOriginClientId);
     return true;
   }
 
@@ -4077,6 +4094,7 @@ export class DocumentStore {
       doc.lastSavedHash = sha256(diskRaw);
       doc.lastSavedContent = diskRaw;
       doc.revisionNum += 1;
+      doc.lastDirtyClientId = null;
       doc.lastAiEdit = null;
       this.aiUndoBuffers.delete(doc.docId);
       this.recordRevisionBase(doc);
@@ -4212,18 +4230,48 @@ export class DocumentStore {
     const incomingLf = params.content.replace(/\r\n/g, '\n');
     const currentLf = doc.content.replace(/\r\n/g, '\n');
 
-    if (params.expectedRevision && params.expectedRevision !== currentRev) {
+    const isSameClientSequentialEdit = (() => {
+      if (
+        !params.clientId ||
+        !params.expectedRevision ||
+        params.expectedRevision === currentRev ||
+        doc.externalModified ||
+        doc.diskConflict
+      ) {
+        return false;
+      }
+      const hist = doc.revHistory;
+      if (!hist || hist.length === 0) return false;
+      const baseIdx = hist.findIndex((h) => h.rev === params.expectedRevision);
+      const curIdx = hist.findIndex((h) => h.rev === currentRev);
+      if (baseIdx === -1 || curIdx === -1 || curIdx <= baseIdx) return false;
+      for (let i = baseIdx + 1; i <= curIdx; i++) {
+        if (hist[i].authorClientId !== params.clientId) {
+          return false;
+        }
+      }
+      return true;
+    })();
+
+    if (
+      params.expectedRevision &&
+      params.expectedRevision !== currentRev &&
+      !isSameClientSequentialEdit
+    ) {
       if (incomingLf !== currentLf) {
         // Attempt 3-way merge against revision history if available so in-flight typing + external/Agent edit both survive!
         const baseEntry = doc.revHistory?.find((h) => h.rev === params.expectedRevision);
         if (baseEntry) {
           const merged = mergeThreeWay(baseEntry.content, incomingLf, currentLf);
           if (merged.ok) {
+            const mergedNorm = merged.merged.replace(/\r\n/g, '\n');
+            const differsFromIncoming = mergedNorm !== incomingLf;
             doc.content = applyEol(merged.merged, doc.eol ?? '\n');
             doc.revisionNum += 1;
+            doc.lastDirtyClientId = differsFromIncoming ? null : (params.clientId ?? null);
             doc.lastAiEdit = null;
             this.aiUndoBuffers.delete(doc.docId);
-            this.recordRevisionBase(doc);
+            this.recordRevisionBase(doc, differsFromIncoming ? undefined : params.clientId);
             doc.dirty = sha256(doc.content) !== doc.lastSavedHash;
             doc.updatedAt = new Date().toISOString();
             if (params.selection !== undefined) {
@@ -4238,11 +4286,11 @@ export class DocumentStore {
               this.scheduleAutoSave(doc);
             }
             this.schedulePersistDoc(doc);
-            this.emitDocChange(doc.docId);
+            this.emitDocChange(doc.docId, differsFromIncoming ? undefined : params.clientId);
             const snap = this.toSnapshot(session, doc);
             return {
               accepted: true,
-              conflict: true,
+              conflict: differsFromIncoming,
               revision: snap.revision,
               dirty: snap.dirty,
               snapshot: snap,
@@ -4275,9 +4323,10 @@ export class DocumentStore {
       this.recordRevisionBase(doc);
       doc.content = applyEol(incomingLf, doc.eol ?? '\n');
       doc.revisionNum += 1;
+      doc.lastDirtyClientId = params.clientId ?? null;
       doc.lastAiEdit = null;
       this.aiUndoBuffers.delete(doc.docId);
-      this.recordRevisionBase(doc);
+      this.recordRevisionBase(doc, params.clientId);
       doc.dirty = sha256(doc.content) !== doc.lastSavedHash;
       doc.updatedAt = new Date().toISOString();
       changed = true;
@@ -4753,6 +4802,7 @@ export class DocumentStore {
     this.recordRevisionBase(doc);
     doc.content = nextContent;
     doc.revisionNum += 1;
+    doc.lastDirtyClientId = null;
     this.recordRevisionBase(doc);
     this.clearDocSelectionsAcrossSessions(doc);
     if (nextContent !== prevContent) {
@@ -4819,6 +4869,7 @@ export class DocumentStore {
       this.recordRevisionBase(doc);
       doc.content = applyEol(undoBuf.beforeContent, doc.eol ?? '\n');
       doc.revisionNum += 1;
+      doc.lastDirtyClientId = null;
       doc.lastAiEdit = null;
       this.aiUndoBuffers.delete(doc.docId);
       this.recordRevisionBase(doc);
@@ -4862,6 +4913,7 @@ export class DocumentStore {
       }
 
       doc.revisionNum += 1;
+      doc.lastDirtyClientId = null;
       doc.pendingProposal = null;
       doc.lastAiEdit = null;
       this.aiUndoBuffers.delete(doc.docId);

@@ -37,6 +37,20 @@ function makeClientId(): string {
   return `cli_${Math.random().toString(36).slice(2, 10)}_${Date.now().toString(36)}`;
 }
 
+function parseRevisionNumber(rev?: string | null): number | null {
+  if (!rev) return null;
+  const m = /^rev-(\d+)$/.exec(rev.trim());
+  return m ? Number(m[1]) : null;
+}
+
+interface WsSyncAckResolution {
+  ok: boolean;
+  conflict?: boolean;
+  revision?: string;
+  dirty?: boolean;
+  snapshot?: DocumentSnapshot;
+}
+
 export class AdaptiveEditorTransport {
   private readonly app: App;
   private readonly boot: BootConfig;
@@ -58,13 +72,18 @@ export class AdaptiveEditorTransport {
   private pendingStartupDiag: StartupDiagnosticPayload | null = null;
 
   private readonly lastKnownRevisions = new Map<string, string>();
-  private readonly pendingWsAckResolvers = new Map<string, () => void>();
+  private readonly selfAuthoredRevisions = new Set<string>();
+  private readonly inFlightSyncCounts = new Map<string, number>();
+  private readonly pendingWsAckResolvers = new Map<
+    string,
+    (res: WsSyncAckResolution) => void
+  >();
   private readonly pendingWsRpcResolvers = new Map<
     string,
     { resolve: (val: unknown) => void; reject: (err: Error) => void }
   >();
-  private rpcSyncInFlight = false;
-  private rpcSyncPromise: Promise<void> | null = null;
+  private syncDrainInFlight = false;
+  private syncDrainPromise: Promise<void> | null = null;
   private pendingSyncArgs: {
     sessionId?: string;
     docId: string;
@@ -119,7 +138,43 @@ export class AdaptiveEditorTransport {
   }
 
   hasUnsentSyncFor(docId: string): boolean {
-    return Boolean(this.pendingSyncArgs && this.pendingSyncArgs.docId === docId);
+    if (!docId) return false;
+    if (this.pendingSyncArgs && this.pendingSyncArgs.docId === docId) {
+      return true;
+    }
+    return (this.inFlightSyncCounts.get(docId) ?? 0) > 0;
+  }
+
+  private incrementInFlightSync(docId: string): void {
+    if (!docId) return;
+    this.inFlightSyncCounts.set(docId, (this.inFlightSyncCounts.get(docId) ?? 0) + 1);
+  }
+
+  private decrementInFlightSync(docId: string): void {
+    if (!docId) return;
+    const next = (this.inFlightSyncCounts.get(docId) ?? 0) - 1;
+    if (next <= 0) {
+      this.inFlightSyncCounts.delete(docId);
+    } else {
+      this.inFlightSyncCounts.set(docId, next);
+    }
+  }
+
+  private markSelfAuthoredRevision(docId: string, revision: string): void {
+    if (!docId || !revision) return;
+    const key = `${docId}:${revision}`;
+    this.selfAuthoredRevisions.add(key);
+    if (this.selfAuthoredRevisions.size > 256) {
+      const oldest = this.selfAuthoredRevisions.values().next().value;
+      if (oldest !== undefined) {
+        this.selfAuthoredRevisions.delete(oldest);
+      }
+    }
+  }
+
+  private isSelfAuthoredRevision(docId: string, revision: string): boolean {
+    if (!docId || !revision) return false;
+    return this.selfAuthoredRevisions.has(`${docId}:${revision}`);
   }
 
   private recordSnapshotRevision(snap: DocumentSnapshot): void {
@@ -146,12 +201,33 @@ export class AdaptiveEditorTransport {
       void this.fetchStateViaRpc(snap.filePath ?? undefined);
       return;
     }
+
+    const isKnownSelfRev = Boolean(
+      snap.hasActiveDocument &&
+        snap.docId &&
+        snap.revision &&
+        this.isSelfAuthoredRevision(snap.docId, snap.revision)
+    );
+    const effectiveMeta: SnapshotDeliveryMeta | undefined =
+      meta?.isSelfEcho || isKnownSelfRev ? { ...meta, isSelfEcho: true } : meta;
+
+    // Guard against out-of-order stale snapshots (e.g. delayed RPC poll or pre-save broadcast arriving
+    // after a newer revision has already been acknowledged/adopted for the same document).
+    if (snap.hasActiveDocument && snap.docId && snap.revision) {
+      const knownRev = this.lastKnownRevisions.get(snap.docId);
+      const incomingNum = parseRevisionNumber(snap.revision);
+      const knownNum = parseRevisionNumber(knownRev);
+      if (incomingNum !== null && knownNum !== null && incomingNum < knownNum) {
+        return;
+      }
+    }
+
     // Only advance `lastKnownRevisions` when this snapshot's content is actually adopted (or self-echo);
     // if local unsent edits are pending, keep the base revision so `syncFromUi` triggers 3-way merge instead of clobbering!
-    if (meta?.isSelfEcho || !this.hasUnsentSyncFor(snap.docId)) {
+    if (effectiveMeta?.isSelfEcho || !this.hasUnsentSyncFor(snap.docId)) {
       this.recordSnapshotRevision(snap);
     }
-    this.cb.onSnapshot(snap, meta);
+    this.cb.onSnapshot(snap, effectiveMeta);
   }
 
   bindSession(nextSessionId: string, opts?: { suppressFetch?: boolean }): void {
@@ -333,7 +409,14 @@ export class AdaptiveEditorTransport {
               const resolveAck = this.pendingWsAckResolvers.get(msg.requestId);
               if (resolveAck) {
                 this.pendingWsAckResolvers.delete(msg.requestId);
-                resolveAck();
+                resolveAck({
+                  ok: true,
+                  conflict: msg.conflict,
+                  revision: msg.revision,
+                  dirty: msg.dirty,
+                  snapshot: msg.snapshot,
+                });
+                return;
               }
             }
             if (msg.conflict && msg.snapshot) {
@@ -398,7 +481,7 @@ export class AdaptiveEditorTransport {
               const resolveAck = this.pendingWsAckResolvers.get(msg.requestId);
               if (resolveAck) {
                 this.pendingWsAckResolvers.delete(msg.requestId);
-                resolveAck();
+                resolveAck({ ok: false });
               }
               const pendingRpc = this.pendingWsRpcResolvers.get(msg.requestId);
               if (pendingRpc) {
@@ -423,7 +506,7 @@ export class AdaptiveEditorTransport {
       socket.onclose = () => {
         clearTimeout(timeout);
         for (const fn of this.pendingWsAckResolvers.values()) {
-          fn();
+          fn({ ok: false });
         }
         this.pendingWsAckResolvers.clear();
         const wasReady = this.wsReady;
@@ -547,98 +630,133 @@ export class AdaptiveEditorTransport {
       clearTimeout(this.syncDebounceTimer);
       this.syncDebounceTimer = null;
     }
-    const payload = this.pendingSyncArgs;
-    if (!payload) return;
-
-    const effectiveExpectedRev =
-      this.lastKnownRevisions.get(payload.docId) ?? payload.expectedRevision;
-    const reqId = `sync_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-
-    if (this.wsReady && this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.pendingSyncArgs = null;
-      const timeoutMs = payload.pendingDirective ? 3500 : 800;
-      const wsAcked = await new Promise<boolean>((resolve) => {
-        const ackTimer = setTimeout(() => {
-          this.pendingWsAckResolvers.delete(reqId);
-          resolve(false);
-        }, timeoutMs);
-        this.pendingWsAckResolvers.set(reqId, () => {
-          clearTimeout(ackTimer);
-          resolve(true);
-        });
-        const sent = this.sendWs({
-          type: 'sync',
-          requestId: reqId,
-          clientId: this.clientId,
-          sessionId: payload.sessionId ?? this.sessionId,
-          docId: payload.docId,
-          ...(payload.content !== undefined ? { content: payload.content } : {}),
-          expectedRevision: effectiveExpectedRev,
-          selection: payload.selection,
-          nativeContextActive: payload.nativeContextActive,
-          forceSelectionInject: payload.forceSelectionInject,
-          pendingDirective: payload.pendingDirective,
-        });
-        if (!sent) {
-          clearTimeout(ackTimer);
-          this.pendingWsAckResolvers.delete(reqId);
-          resolve(false);
-        }
-      });
-      if (wsAcked || !payload.pendingDirective) {
-        return;
-      }
-      // If WS ack timed out while carrying a critical `pendingDirective`, re-queue and fall through to RPC sync!
-      this.pendingSyncArgs = payload;
-    }
-
-    // Strictly serialize RPC sync requests; callers like `save()` await the active drain promise!
-    if (this.rpcSyncInFlight && this.rpcSyncPromise) {
-      await this.rpcSyncPromise;
+    if (!this.pendingSyncArgs && !this.syncDrainInFlight) {
       return;
     }
 
-    this.rpcSyncInFlight = true;
-    this.rpcSyncPromise = (async () => {
+    // Strictly serialize both WebSocket and RPC sync frames so `expectedRevision` always advances
+    // monotonically and `hasUnsentSyncFor(docId)` stays true throughout the entire wire round-trip!
+    if (this.syncDrainInFlight && this.syncDrainPromise) {
+      await this.syncDrainPromise;
+      return;
+    }
+
+    this.syncDrainInFlight = true;
+    this.syncDrainPromise = (async () => {
       try {
         while (this.pendingSyncArgs && !this.destroyed) {
           const batch = this.pendingSyncArgs;
           this.pendingSyncArgs = null;
-          const revForBatch =
-            this.lastKnownRevisions.get(batch.docId) ?? batch.expectedRevision;
+          const docId = batch.docId;
+          this.incrementInFlightSync(docId);
+          let conflictSnapToDeliver: DocumentSnapshot | null = null;
 
-          const res = await this.callAppTool<{
-            accepted?: boolean;
-            conflict?: boolean;
-            revision?: string;
-            dirty?: boolean;
-            snapshot?: DocumentSnapshot;
-          }>('amark_app_sync', {
-            ...batch,
-            clientId: this.clientId,
-            expectedRevision: revForBatch,
-          });
+          try {
+            const effectiveExpectedRev =
+              this.lastKnownRevisions.get(docId) ?? batch.expectedRevision;
+            let handledViaWs = false;
 
-          if (res?.conflict && res.snapshot) {
-            this.deliverSnapshot(res.snapshot, { isSelfEcho: false });
-            break;
+            if (this.wsReady && this.ws && this.ws.readyState === WebSocket.OPEN) {
+              const reqId = `sync_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+              const timeoutMs = batch.pendingDirective ? 3500 : 1200;
+              const wsRes = await new Promise<WsSyncAckResolution>((resolve) => {
+                const ackTimer = setTimeout(() => {
+                  this.pendingWsAckResolvers.delete(reqId);
+                  resolve({ ok: false });
+                }, timeoutMs);
+                this.pendingWsAckResolvers.set(reqId, (res) => {
+                  clearTimeout(ackTimer);
+                  resolve(res);
+                });
+                const sent = this.sendWs({
+                  type: 'sync',
+                  requestId: reqId,
+                  clientId: this.clientId,
+                  sessionId: batch.sessionId ?? this.sessionId,
+                  docId,
+                  ...(batch.content !== undefined ? { content: batch.content } : {}),
+                  expectedRevision: effectiveExpectedRev,
+                  selection: batch.selection,
+                  nativeContextActive: batch.nativeContextActive,
+                  forceSelectionInject: batch.forceSelectionInject,
+                  pendingDirective: batch.pendingDirective,
+                });
+                if (!sent) {
+                  clearTimeout(ackTimer);
+                  this.pendingWsAckResolvers.delete(reqId);
+                  resolve({ ok: false });
+                }
+              });
+
+              if (wsRes.ok) {
+                handledViaWs = true;
+                if (wsRes.conflict && wsRes.snapshot) {
+                  conflictSnapToDeliver = wsRes.snapshot;
+                } else if (wsRes.revision) {
+                  this.lastKnownRevisions.set(docId, wsRes.revision);
+                  if (batch.content !== undefined) {
+                    this.markSelfAuthoredRevision(docId, wsRes.revision);
+                  }
+                  this.cb.onSyncAck?.({
+                    docId,
+                    revision: wsRes.revision,
+                    dirty: Boolean(wsRes.dirty),
+                  });
+                }
+              } else if (!batch.pendingDirective && this.wsReady && this.ws?.readyState === WebSocket.OPEN) {
+                // Open socket timed out without critical directive: avoid duplicate fallback write
+                handledViaWs = true;
+              }
+            }
+
+            if (!handledViaWs) {
+              const revForBatch =
+                this.lastKnownRevisions.get(docId) ?? batch.expectedRevision;
+              const res = await this.callAppTool<{
+                accepted?: boolean;
+                conflict?: boolean;
+                revision?: string;
+                dirty?: boolean;
+                snapshot?: DocumentSnapshot;
+              }>('amark_app_sync', {
+                ...batch,
+                clientId: this.clientId,
+                expectedRevision: revForBatch,
+              });
+
+              if (res?.conflict && res.snapshot) {
+                conflictSnapToDeliver = res.snapshot;
+              } else if (res?.accepted && res.revision) {
+                this.lastKnownRevisions.set(docId, res.revision);
+                if (batch.content !== undefined) {
+                  this.markSelfAuthoredRevision(docId, res.revision);
+                }
+                this.cb.onSyncAck?.({
+                  docId,
+                  revision: res.revision,
+                  dirty: Boolean(res.dirty),
+                });
+              }
+            }
+          } finally {
+            this.decrementInFlightSync(docId);
           }
-          if (res?.accepted && res.revision) {
-            this.lastKnownRevisions.set(batch.docId, res.revision);
-            this.cb.onSyncAck?.({
-              docId: batch.docId,
-              revision: res.revision,
-              dirty: Boolean(res.dirty),
-            });
+
+          if (conflictSnapToDeliver) {
+            this.deliverSnapshot(conflictSnapToDeliver, { isSelfEcho: false });
+            const queuedAfterAwait = this.pendingSyncArgs as typeof batch | null;
+            if (queuedAfterAwait?.docId !== docId) {
+              break;
+            }
           }
         }
       } finally {
-        this.rpcSyncInFlight = false;
-        this.rpcSyncPromise = null;
+        this.syncDrainInFlight = false;
+        this.syncDrainPromise = null;
       }
     })();
 
-    await this.rpcSyncPromise;
+    await this.syncDrainPromise;
   }
 
   async save(docId: string): Promise<void> {

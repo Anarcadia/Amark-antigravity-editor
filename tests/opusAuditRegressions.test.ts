@@ -12,7 +12,11 @@ import { describe, expect, it, vi } from 'vitest';
 import { htmlToMarkdownBody, markdownBodyToHtml } from '../src/shared/markdownCodec.js';
 import { MarkdownImage, buildLoopbackMediaUrl } from '../src/ui/extensions/markdownImage.js';
 import { RawMarkdownBlock, RawMarkdownInline } from '../src/ui/extensions/markdownPassthrough.js';
-import { WysiwygCanvas } from '../src/ui/components/WysiwygCanvas.js';
+import {
+  WysiwygCanvas,
+  computeMappedCharOffset,
+} from '../src/ui/components/WysiwygCanvas.js';
+import { AdaptiveEditorTransport } from '../src/ui/transport.js';
 import { I18nProvider } from '../src/ui/i18n.js';
 import type { SelectionInfo } from '../src/shared/protocol.js';
 import {
@@ -564,6 +568,252 @@ describe('Opus 5.5 Adversarial Audit Regressions (P0 / P1 / P2)', () => {
       });
       expect(emittedBodies.length).toBeGreaterThanOrEqual(1);
       expect(emittedBodies[emittedBodies.length - 1]).toContain('新文字');
+    } finally {
+      act(() => {
+        root.unmount();
+      });
+      container.remove();
+    }
+  });
+
+  it('preserves originClientId across auto-save flushes and fast-forwards same-client consecutive syncs without self-conflict', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'amark-autosave-echo-'));
+    const wsDir = path.join(tmpDir, 'ws');
+    const dataDir = path.join(tmpDir, 'data');
+    fs.mkdirSync(wsDir, { recursive: true });
+    const filePath = path.join(wsDir, 'chapter6.md');
+    fs.writeFileSync(filePath, '# 第六章\n\n慕怀渊端坐主位。\n', 'utf8');
+
+    const store = new DocumentStore({
+      dataDir,
+      workspaceDir: wsDir,
+      autoSaveDelayMs: 40,
+    });
+
+    try {
+      const sid = 'cid-writer-live';
+      const opened = store.openFile(filePath, { sessionId: sid });
+      expect(opened.revision).toBe('rev-1');
+
+      const events: Array<{ rev: string; dirty: boolean; originClientId?: string }> = [];
+      const unsub = store.subscribe((sessionId, snap, originClientId) => {
+        if (sessionId === sid) {
+          events.push({
+            rev: snap.revision,
+            dirty: snap.dirty,
+            originClientId,
+          });
+        }
+      });
+
+      // 1. User types edit 1 (`rev-1` -> `rev-2`) with clientId `cli_self`
+      const r1 = store.syncFromUi({
+        sessionId: sid,
+        clientId: 'cli_self',
+        docId: opened.docId,
+        expectedRevision: 'rev-1',
+        content: '# 第六章\n\n但慕怀渊端坐主位。\n',
+      });
+      expect(r1.accepted).toBe(true);
+      expect(r1.conflict).toBe(false);
+      expect(r1.revision).toBe('rev-2');
+
+      // 2. Same client sends rapid follow-up edit 2 on the SAME line before rev-2 ack arrived (`expectedRevision: 'rev-1'`)
+      const r2 = store.syncFromUi({
+        sessionId: sid,
+        clientId: 'cli_self',
+        docId: opened.docId,
+        expectedRevision: 'rev-1',
+        content: '# 第六章\n\n但师父慕怀渊端坐主位。\n',
+      });
+      expect(r2.accepted).toBe(true);
+      expect(r2.conflict).toBe(false);
+      expect(r2.revision).toBe('rev-3');
+
+      // 3. Different client editing the same line from stale `rev-1` MUST still be caught as a genuine conflict!
+      const rOther = store.syncFromUi({
+        sessionId: sid,
+        clientId: 'cli_other_tab',
+        docId: opened.docId,
+        expectedRevision: 'rev-1',
+        content: '# 第六章\n\n掌院慕怀渊端坐主位。\n',
+      });
+      expect(rOther.accepted).toBe(false);
+      expect(rOther.conflict).toBe(true);
+
+      // 4. Wait for 40ms auto-save flush -> broadcast MUST preserve `originClientId: 'cli_self'`!
+      await new Promise((r) => setTimeout(r, 90));
+      unsub();
+
+      const savedBroadcast = events.find((e) => e.rev === 'rev-3' && e.dirty === false);
+      expect(savedBroadcast).toBeDefined();
+      expect(savedBroadcast?.originClientId).toBe('cli_self');
+    } finally {
+      store.closeWatchers();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('serializes WebSocket syncs in AdaptiveEditorTransport and marks self-authored revisions as self-echo even without originClientId', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'amark-ws-transport-'));
+    const wsDir = path.join(tmpDir, 'ws');
+    const dataDir = path.join(tmpDir, 'data');
+    fs.mkdirSync(wsDir, { recursive: true });
+    const filePath = path.join(wsDir, 'novel.md');
+    fs.writeFileSync(filePath, '# 第一节\n\n初始段落。\n', 'utf8');
+
+    const store = new DocumentStore({
+      dataDir,
+      workspaceDir: wsDir,
+      autoSaveDelayMs: 60,
+    });
+    const wsBridge = new WsBridgeServer(store);
+    const wsPort = await wsBridge.start();
+
+    const receivedSnaps: Array<{ content: string; rev: string; isSelfEcho: boolean }> = [];
+    const fakeApp = {
+      getHostCapabilities: () => ({}),
+      callServerTool: async () => ({ isError: true, content: [] }),
+    } as unknown as ConstructorParameters<typeof AdaptiveEditorTransport>[0];
+
+    const sid = 'cid-ws-serial';
+    const initial = store.openFile(filePath, { sessionId: sid });
+
+    const transport = new AdaptiveEditorTransport(
+      fakeApp,
+      {
+        wsPort,
+        wsToken: wsBridge.getToken(),
+        mediaToken: wsBridge.getMediaToken(),
+        defaultSessionId: sid,
+        supportsSelectionOnlySync: true,
+      },
+      sid,
+      {
+        onSnapshot: (snap, meta) => {
+          receivedSnaps.push({
+            content: snap.content,
+            rev: snap.revision,
+            isSelfEcho: Boolean(meta?.isSelfEcho),
+          });
+        },
+        onTransportKind: () => undefined,
+        onError: () => undefined,
+      }
+    );
+
+    try {
+      await transport.start();
+      transport.scheduleSync({
+        docId: initial.docId,
+        expectedRevision: initial.revision,
+        content: '# 第一节\n\n第一句输入。\n',
+      });
+      expect(transport.hasUnsentSyncFor(initial.docId)).toBe(true);
+      await transport.flushPendingSync();
+      expect(transport.hasUnsentSyncFor(initial.docId)).toBe(false);
+
+      // Wait for auto-save broadcast -> must be recognized as `isSelfEcho: true`!
+      await new Promise((r) => setTimeout(r, 110));
+      const rev2Snaps = receivedSnaps.filter((s) => s.rev === 'rev-2');
+      expect(rev2Snaps.length).toBeGreaterThanOrEqual(1);
+      expect(rev2Snaps.every((s) => s.isSelfEcho)).toBe(true);
+    } finally {
+      transport.destroy();
+      await wsBridge.stop();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('silences per-letter IME preedit updates until compositionend and preserves mid-article cursor offset on external setContent', async () => {
+    (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+    expect(computeMappedCharOffset('第一段文字\n第二段文字', '第一段文字\n第二段扩充文字', 3)).toBe(3);
+    expect(computeMappedCharOffset('标题\n正文段落内容', '新长标题\n正文段落内容', 5)).toBe(7);
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const emittedBodies: string[] = [];
+
+    const initialMd = '# 第六章\n\n第一段正在输入的正文。\n\n第二段中段文字。\n\n第三段末尾占位文字。\n';
+
+    const renderCanvas = (md: string) =>
+      act(() => {
+        root.render(
+          React.createElement(I18nProvider, {
+            locale: 'zh-CN',
+            children: React.createElement(WysiwygCanvas, {
+              docId: 'doc_ime_cursor_guard',
+              fullMarkdown: md,
+              bodyMarkdown: md,
+              cjkVisualSpacing: false,
+              onBodyChange: (next) => emittedBodies.push(next),
+              onSelectionChange: () => undefined,
+              onPinSelection: () => undefined,
+              onQuickAiAction: () => undefined,
+              onRequestRefinedSelection: () => undefined,
+            }),
+          })
+        );
+      });
+
+    try {
+      renderCanvas(initialMd);
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 30));
+      });
+      const pmEl = container.querySelector('.ProseMirror') as HTMLElement;
+      expect(pmEl).toBeTruthy();
+
+      // 1. Start IME composition -> intermediate pinyin mutations MUST NOT emit `onBodyChange`!
+      await act(async () => {
+        const firstP = pmEl.querySelectorAll('p')[0]!;
+        pmEl.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '' }));
+        firstP.textContent = "第一段正在输入的正文。d'dan";
+        await new Promise((r) => setTimeout(r, 40));
+        expect(emittedBodies).toHaveLength(0);
+
+        const refreshedFirstP = pmEl.querySelectorAll('p')[0]!;
+        refreshedFirstP.textContent = '第一段正在输入的正文。但师父';
+        pmEl.dispatchEvent(
+          new CompositionEvent('compositionend', { bubbles: true, data: '但师父' })
+        );
+        await new Promise((r) => setTimeout(r, 70));
+      });
+
+      expect(emittedBodies).toHaveLength(1);
+      expect(emittedBodies[0]).toContain('但师父');
+      expect(emittedBodies[0]).not.toContain("d'dan");
+
+      // 2. Place caret in paragraph 1, then apply a genuine external update to paragraph 3 ->
+      //    caret MUST remain anchored inside paragraph 1 instead of jumping to document end!
+      act(() => {
+        pmEl.focus();
+        const p1 = pmEl.querySelectorAll('p')[0]!;
+        const range = document.createRange();
+        range.setStart(p1.firstChild!, 3);
+        range.setEnd(p1.firstChild!, 3);
+        const domSel = window.getSelection()!;
+        domSel.removeAllRanges();
+        domSel.addRange(range);
+        document.dispatchEvent(new Event('selectionchange'));
+      });
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 30));
+      });
+
+      const externalUpdatedMd =
+        '# 第六章\n\n第一段正在输入的正文。但师父\n\n第二段中段文字。\n\n第三段末尾已被外部AI扩写更新。\n';
+      renderCanvas(externalUpdatedMd);
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 30));
+      });
+
+      const anchorNodeAfterExternal = window.getSelection()?.anchorNode;
+      const newFirstP = pmEl.querySelectorAll('p')[0]!;
+      if (anchorNodeAfterExternal && pmEl.contains(anchorNodeAfterExternal)) {
+        expect(newFirstP.contains(anchorNodeAfterExternal)).toBe(true);
+      }
     } finally {
       act(() => {
         root.unmount();

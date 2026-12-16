@@ -429,8 +429,10 @@ export const AppRoot: React.FC<AppRootProps> = ({
       if (!suppressContentOverwrite) {
         const contentChanged = next.content !== localContentRef.current;
         const docChanged = !next.hasActiveDocument || next.docId !== prevSnap?.docId;
-        localContentRef.current = next.content;
-        setLocalContent(next.content);
+        if (contentChanged || docChanged) {
+          localContentRef.current = next.content;
+          setLocalContent(next.content);
+        }
         if (docChanged || (contentChanged && !next.selection)) {
           setSelection(null);
         }

@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { EditorContent, useEditor } from '@tiptap/react';
+import type { Editor } from '@tiptap/core';
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
+import { TextSelection } from '@tiptap/pm/state';
 import StarterKit from '@tiptap/starter-kit';
 import { Table, TableCell, TableHeader, TableRow } from '@tiptap/extension-table';
 import TaskList from '@tiptap/extension-task-list';
@@ -50,6 +52,57 @@ function getTopLevelHeadingNodes(pmRoot: HTMLElement): HTMLElement[] {
       ':scope > h1, :scope > h2, :scope > h3, :scope > h4, :scope > h5, :scope > h6'
     )
   ).filter((el) => extractCleanHeadingDomText(el).length > 0);
+}
+
+export function computeMappedCharOffset(
+  oldText: string,
+  newText: string,
+  oldOffset: number
+): number {
+  const clampedOld = Math.max(0, Math.min(oldOffset, oldText.length));
+  let prefixLen = 0;
+  const maxPrefix = Math.min(oldText.length, newText.length);
+  while (prefixLen < maxPrefix && oldText.charCodeAt(prefixLen) === newText.charCodeAt(prefixLen)) {
+    prefixLen += 1;
+  }
+  if (clampedOld <= prefixLen) {
+    return clampedOld;
+  }
+
+  let suffixLen = 0;
+  const maxSuffix = Math.min(oldText.length - prefixLen, newText.length - prefixLen);
+  while (
+    suffixLen < maxSuffix &&
+    oldText.charCodeAt(oldText.length - 1 - suffixLen) ===
+      newText.charCodeAt(newText.length - 1 - suffixLen)
+  ) {
+    suffixLen += 1;
+  }
+  const distFromOldEnd = oldText.length - clampedOld;
+  if (distFromOldEnd <= suffixLen) {
+    return Math.max(prefixLen, newText.length - distFromOldEnd);
+  }
+
+  return Math.max(0, Math.min(clampedOld, newText.length));
+}
+
+function resolvePmPosForCharOffset(doc: ProseMirrorNode, targetCharOffset: number): number {
+  const docSize = doc.content.size;
+  if (docSize <= 0 || targetCharOffset <= 0) {
+    return 0;
+  }
+  let lo = 0;
+  let hi = docSize;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    const len = doc.textBetween(0, mid, '\n', '\uFFFC').length;
+    if (len < targetCharOffset) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  return Math.max(0, Math.min(lo, docSize));
 }
 
 export interface TocJumpRequest {
@@ -134,6 +187,8 @@ export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
   onActiveHeadingRef.current = onActiveHeadingIndexChange;
   const isApplyingExternal = useRef(false);
   const isComposingRef = useRef(false);
+  const hasPendingCompositionEditRef = useRef(false);
+  const compositionEndTimerRef = useRef<number | null>(null);
   const hasDeferredExternalRef = useRef(false);
   const latestBodyPropsRef = useRef({ docId, bodyMarkdown });
   latestBodyPropsRef.current = { docId, bodyMarkdown };
@@ -204,6 +259,13 @@ export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
     if (keyboardBubbleTimerRef.current !== null) {
       window.clearTimeout(keyboardBubbleTimerRef.current);
       keyboardBubbleTimerRef.current = null;
+    }
+  };
+
+  const clearCompositionEndTimer = () => {
+    if (compositionEndTimerRef.current !== null) {
+      window.clearTimeout(compositionEndTimerRef.current);
+      compositionEndTimerRef.current = null;
     }
   };
 
@@ -303,6 +365,93 @@ export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
   const onSelectionChangeRef = useRef(onSelectionChange);
   onSelectionChangeRef.current = onSelectionChange;
 
+  const emitLocalBodyIfChanged = (ed: Editor) => {
+    if (isApplyingExternal.current || ed.isDestroyed) return;
+    if (lastExternalPmDocRef.current && ed.state.doc.eq(lastExternalPmDocRef.current)) {
+      return;
+    }
+    const md = htmlToMarkdownBody(ed.getHTML());
+    if (externalBaselineBodyRef.current !== null) {
+      if (externalBaselineCanonicalRef.current === null) {
+        externalBaselineCanonicalRef.current = htmlToMarkdownBody(
+          markdownBodyToHtml(externalBaselineBodyRef.current)
+        );
+      }
+      if (md === externalBaselineCanonicalRef.current) {
+        lastExternalPmDocRef.current = ed.state.doc;
+        return;
+      }
+    }
+    lastExternalPmDocRef.current = null;
+    externalBaselineBodyRef.current = null;
+    externalBaselineCanonicalRef.current = null;
+    if (md === lastEmittedBody.current) {
+      return;
+    }
+    lastEmittedBody.current = md;
+    onBodyChangeRef.current(md);
+  };
+
+  const applyExternalMarkdownToEditor = (
+    ed: Editor,
+    nextDocId: string,
+    nextBodyMarkdown: string,
+    docSwitched: boolean
+  ) => {
+    const stageEl = wrapRef.current?.closest('.vmark-editor-stage') as HTMLElement | null;
+    const prevScrollTop = !docSwitched && stageEl ? stageEl.scrollTop : null;
+    let prevFullText = '';
+    let prevCaretOffset = 0;
+    if (!docSwitched) {
+      const oldDoc = ed.state.doc;
+      const oldHead = Math.max(0, Math.min(ed.state.selection.head, oldDoc.content.size));
+      prevFullText = oldDoc.textBetween(0, oldDoc.content.size, '\n', '\uFFFC');
+      prevCaretOffset = oldDoc.textBetween(0, oldHead, '\n', '\uFFFC').length;
+    }
+
+    hasDeferredExternalRef.current = false;
+    hasPendingCompositionEditRef.current = false;
+    lastDocId.current = nextDocId;
+    lastEmittedBody.current = nextBodyMarkdown;
+    isApplyingExternal.current = true;
+    try {
+      const html = markdownBodyToHtml(nextBodyMarkdown);
+      ed.commands.setContent(html, { emitUpdate: false });
+      if (!docSwitched && ed.state.doc.content.size > 0) {
+        const newDoc = ed.state.doc;
+        const newFullText = newDoc.textBetween(0, newDoc.content.size, '\n', '\uFFFC');
+        const targetCharOffset = computeMappedCharOffset(
+          prevFullText,
+          newFullText,
+          prevCaretOffset
+        );
+        const mappedPos = resolvePmPosForCharOffset(newDoc, targetCharOffset);
+        const bias = targetCharOffset > 0 ? -1 : 1;
+        const nextSel = TextSelection.near(newDoc.resolve(mappedPos), bias);
+        ed.view.dispatch(
+          ed.state.tr
+            .setSelection(nextSel)
+            .setMeta('addToHistory', false)
+            .setMeta('preventUpdate', true)
+        );
+      }
+      lastExternalPmDocRef.current = ed.state.doc;
+      externalBaselineBodyRef.current = nextBodyMarkdown;
+      externalBaselineCanonicalRef.current = null;
+    } finally {
+      isApplyingExternal.current = false;
+    }
+
+    if (stageEl && prevScrollTop !== null) {
+      stageEl.scrollTop = prevScrollTop;
+    }
+    clearKeyboardBubbleTimer();
+    pendingSelRef.current = null;
+    setBubblePos(null);
+    clearScopedDomSelection();
+    emitEmptyWysiwygSelectionIfNeeded();
+  };
+
   const editor = useEditor({
     extensions: [
       StarterKit.configure({
@@ -337,42 +486,55 @@ export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
       handleDOMEvents: {
         compositionstart: () => {
           isComposingRef.current = true;
+          clearCompositionEndTimer();
           return false;
         },
         compositionend: (view) => {
           isComposingRef.current = false;
-          if (hasDeferredExternalRef.current) {
-            hasDeferredExternalRef.current = false;
-            setTimeout(() => {
+          clearCompositionEndTimer();
+          // Wait 28ms so ProseMirror's own `scheduleComposeEnd(view, 20)` finishes flushing DOM mutations first!
+          compositionEndTimerRef.current = window.setTimeout(() => {
+            compositionEndTimerRef.current = null;
+            if (view.isDestroyed || isComposingRef.current || view.composing || !editor) {
+              return;
+            }
+            if (hasDeferredExternalRef.current) {
+              hasDeferredExternalRef.current = false;
               const latest = latestBodyPropsRef.current;
+              const docSwitched = lastDocId.current !== latest.docId;
               const normLatest = latest.bodyMarkdown.replace(/\r\n/g, '\n');
               const normEmitted = lastEmittedBody.current.replace(/\r\n/g, '\n');
-              if (
-                !view.isDestroyed &&
-                !isComposingRef.current &&
-                editor &&
-                (lastDocId.current !== latest.docId || normLatest !== normEmitted)
-              ) {
-                lastDocId.current = latest.docId;
-                lastEmittedBody.current = latest.bodyMarkdown;
-                isApplyingExternal.current = true;
-                try {
-                  editor.commands.setContent(markdownBodyToHtml(latest.bodyMarkdown), {
-                    emitUpdate: false,
-                  });
-                  lastExternalPmDocRef.current = editor.state.doc;
-                  externalBaselineBodyRef.current = latest.bodyMarkdown;
-                  externalBaselineCanonicalRef.current = null;
-                } finally {
-                  isApplyingExternal.current = false;
-                }
-                clearKeyboardBubbleTimer();
-                pendingSelRef.current = null;
-                setBubblePos(null);
-                clearScopedDomSelection();
-                emitEmptyWysiwygSelectionIfNeeded();
+              if (docSwitched || normLatest !== normEmitted) {
+                applyExternalMarkdownToEditor(
+                  editor,
+                  latest.docId,
+                  latest.bodyMarkdown,
+                  docSwitched
+                );
+                return;
               }
-            }, 0);
+            }
+            if (hasPendingCompositionEditRef.current) {
+              hasPendingCompositionEditRef.current = false;
+              emitLocalBodyIfChanged(editor);
+            }
+          }, 28);
+          return false;
+        },
+        blur: (view) => {
+          if (isComposingRef.current) {
+            isComposingRef.current = false;
+            clearCompositionEndTimer();
+            compositionEndTimerRef.current = window.setTimeout(() => {
+              compositionEndTimerRef.current = null;
+              if (view.isDestroyed || isComposingRef.current || view.composing || !editor) {
+                return;
+              }
+              if (hasPendingCompositionEditRef.current && !hasDeferredExternalRef.current) {
+                hasPendingCompositionEditRef.current = false;
+                emitLocalBodyIfChanged(editor);
+              }
+            }, 28);
           }
           return false;
         },
@@ -385,26 +547,14 @@ export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
     },
     onUpdate: ({ editor: ed }) => {
       if (isApplyingExternal.current) return;
-      if (lastExternalPmDocRef.current && ed.state.doc.eq(lastExternalPmDocRef.current)) {
+      // Do not serialize full-document HTML -> Turndown or emit WS syncs mid-IME composition
+      // (prevents per-letter pinyin preedit disk writes & self-echo race conditions).
+      if (isComposingRef.current || ed.view.composing) {
+        hasPendingCompositionEditRef.current = true;
         return;
       }
-      const md = htmlToMarkdownBody(ed.getHTML());
-      if (externalBaselineBodyRef.current !== null) {
-        if (externalBaselineCanonicalRef.current === null) {
-          externalBaselineCanonicalRef.current = htmlToMarkdownBody(
-            markdownBodyToHtml(externalBaselineBodyRef.current)
-          );
-        }
-        if (md === externalBaselineCanonicalRef.current) {
-          lastExternalPmDocRef.current = ed.state.doc;
-          return;
-        }
-      }
-      lastExternalPmDocRef.current = null;
-      externalBaselineBodyRef.current = null;
-      externalBaselineCanonicalRef.current = null;
-      lastEmittedBody.current = md;
-      onBodyChangeRef.current(md);
+      hasPendingCompositionEditRef.current = false;
+      emitLocalBodyIfChanged(ed);
     },
     onSelectionUpdate: ({ editor: ed }) => {
       if (isApplyingExternal.current) {
@@ -470,24 +620,7 @@ export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
       return;
     }
 
-    hasDeferredExternalRef.current = false;
-    lastDocId.current = docId;
-    lastEmittedBody.current = bodyMarkdown;
-    isApplyingExternal.current = true;
-    try {
-      const html = markdownBodyToHtml(bodyMarkdown);
-      editor.commands.setContent(html, { emitUpdate: false });
-      lastExternalPmDocRef.current = editor.state.doc;
-      externalBaselineBodyRef.current = bodyMarkdown;
-      externalBaselineCanonicalRef.current = null;
-    } finally {
-      isApplyingExternal.current = false;
-    }
-    clearKeyboardBubbleTimer();
-    pendingSelRef.current = null;
-    setBubblePos(null);
-    clearScopedDomSelection();
-    emitEmptyWysiwygSelectionIfNeeded();
+    applyExternalMarkdownToEditor(editor, docId, bodyMarkdown, docChanged);
   }, [editor, docId, bodyMarkdown]);
 
   // Pointer drag lifecycle: record zero selection state while dragging, commit once on pointerup
@@ -563,6 +696,7 @@ export const WysiwygCanvas: React.FC<WysiwygCanvasProps> = ({
       window.removeEventListener('pointerup', handlePointerUp);
       window.removeEventListener('pointercancel', handlePointerUp);
       clearKeyboardBubbleTimer();
+      clearCompositionEndTimer();
       if (pointerCommitRafRef.current !== null) {
         window.cancelAnimationFrame(pointerCommitRafRef.current);
         pointerCommitRafRef.current = null;
