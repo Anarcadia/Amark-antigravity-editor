@@ -2,6 +2,13 @@
 
 All notable changes to **Amark** (`Amark-antigravity-editor`) are documented in this file.
 
+## [0.5.10] - 2026-12-19
+
+### Official Release — IME Composition Guard, Serialized WS Sync & Mid-Article Cursor Preservation
+- **Same-Client Sequential Edit Fast-Forward (`documentStore.ts`)**: Preserved `originClientId` across auto-save flushes and added same-client sequential edit detection (`isSameClientSequentialEdit`) so consecutive edits from the same editor session fast-forward cleanly without triggering false self-conflicts.
+- **Serialized WebSocket Sync & Self-Echo Tracking (`transport.ts` + `App.tsx`)**: Serialized outbound WebSocket sync draining (`syncDrainInFlight` / `inFlightSyncCounts`) in `AdaptiveEditorTransport` and tracked `selfAuthoredRevisions` per document so echoed revisions are recognized as self-authored even when `originClientId` is absent.
+- **IME Preedit Silence & External-Update Cursor Preservation (`WysiwygCanvas.tsx` + `SourceCanvas.tsx` + `opusAuditRegressions.test.ts`)**: Suppressed full-document HTML→Turndown serialization and WS syncs during active IME composition until `compositionend` (with a 28ms flush grace window in WYSIWYG for ProseMirror), eliminating per-letter pinyin preedit disk writes and race conditions; added `computeMappedCharOffset` and `resolvePmPosForCharOffset` to preserve mid-article caret offset and scroll position across external `setContent` updates (`29/29` test suites, `157/157` tests passing).
+
 ## [0.5.9] - 2026-12-14
 
 ### Official Release — Stale Live-Selection Auto-Clear, 15m TTL Ghost-Injection Guard & WYSIWYG Anti-Echo Stabilization
