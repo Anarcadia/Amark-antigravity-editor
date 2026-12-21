@@ -52,6 +52,7 @@ import { WysiwygCanvas, type TocJumpRequest } from './components/WysiwygCanvas.j
 import { SourceCanvas } from './components/SourceCanvas.js';
 import { TocOutlinePanel } from './components/TocOutlinePanel.js';
 import { EditorStatusBar } from './components/EditorStatusBar.js';
+import { PinnedQuoteComposer } from './components/PinnedQuoteComposer.js';
 import {
   computeDocumentStats,
   countTextUnits,
@@ -210,6 +211,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
   snapshotRef.current = snapshot;
   const localContentRef = useRef<string>(localContent);
   localContentRef.current = localContent;
+  const [pinFocusSeq, setPinFocusSeq] = useState(0);
   const cjkRollbackRef = useRef(cjkRollback);
   cjkRollbackRef.current = cjkRollback;
   const lastDocIdForModeRef = useRef<string>(initialSnapshot?.docId ?? '');
@@ -957,6 +959,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
 
   const handlePinSelection = useCallback((sel: SelectionInfo) => {
     if (sel.isEmpty || !sel.text.trim()) return;
+    setPinFocusSeq((n) => n + 1);
     void transportRef.current?.addPin(sel, false);
   }, []);
 
@@ -964,9 +967,37 @@ export const AppRoot: React.FC<AppRootProps> = ({
     void transportRef.current?.removePin(pinId, false);
   }, []);
 
-  const handleClearPins = useCallback(() => {
-    void transportRef.current?.clearPins(false);
+  const handleClearPins = useCallback(async () => {
+    await transportRef.current?.clearPins(false);
   }, []);
+
+  const handleUpdatePinComposer = useCallback(
+    (patch: {
+      leadNote?: string;
+      notesById?: Record<string, string>;
+      orderedPinIds?: string[];
+    }) => {
+      void transportRef.current?.updatePinComposer(patch);
+    },
+    []
+  );
+
+  const handleSendComposedQuotes = useCallback(
+    async (composedMarkdown: string) => {
+      if (!composedMarkdown.trim() || !caps.canMessage) return;
+      try {
+        await transportRef.current?.clearPins(false);
+        await mcpApp.sendMessage({
+          role: 'user',
+          content: [{ type: 'text', text: composedMarkdown }],
+        });
+      } catch (err) {
+        setErrorBanner(err instanceof Error ? err.message : String(err));
+        throw err;
+      }
+    },
+    [caps.canMessage, mcpApp]
+  );
 
   const handleJumpToPinnedQuote = useCallback((q: PinnedQuote) => {
     const cur = snapshotRef.current;
@@ -1763,51 +1794,21 @@ export const AppRoot: React.FC<AppRootProps> = ({
   const m = getMessages(activeSettings.locale);
 
   const renderPinnedBar = () => {
-    if (pinnedQuotes.length === 0) return null;
     return (
-      <div className="vmark-pinned-strip">
-        <div className="vmark-pinned-list">
-          <span className="vmark-pinned-head" title={m.app.pinnedStripTitle}>
-            <Pin size={11} />
-            <span>{formatMsg(m.app.pinnedStripHead, { count: pinnedQuotes.length })}</span>
-          </span>
-          {pinnedQuotes.map((q) => {
-            const normalized = q.text.replace(/\s+/g, ' ');
-            const snippet = normalized.slice(0, 18);
-            return (
-              <span
-                key={q.id}
-                className="vmark-pinned-chip"
-                title={`${q.docTitle} (L${q.fromLine}-L${q.toLine})\n${q.text}`}
-              >
-                <span
-                  className="vmark-pinned-chip-jump"
-                  onClick={() => handleJumpToPinnedQuote(q)}
-                >
-                  #{q.index} L{q.fromLine}-{q.toLine} “{snippet}
-                  {normalized.length > 18 ? '…' : ''}”
-                </span>
-                <button
-                  type="button"
-                  className="vmark-pinned-chip-del"
-                  onClick={() => handleRemovePin(q.id)}
-                  title={m.app.removePinTitle}
-                >
-                  <X size={10} />
-                </button>
-              </span>
-            );
-          })}
-        </div>
-        <button
-          type="button"
-          className="vmark-btn"
-          style={{ height: 20, fontSize: 11, flexShrink: 0 }}
-          onClick={handleClearPins}
-        >
-          {m.app.clearPinsBtn}
-        </button>
-      </div>
+      <PinnedQuoteComposer
+        quotes={pinnedQuotes}
+        serverLeadNote={snapshot?.pinnedLeadNote ?? ''}
+        workspaceRoot={snapshot?.workspace?.workspaceRoot ?? ''}
+        activeFilePath={snapshot?.filePath ?? null}
+        locale={activeSettings.locale}
+        canSendMessage={caps.canMessage}
+        focusTriggerSeq={pinFocusSeq}
+        onJumpToQuote={handleJumpToPinnedQuote}
+        onRemoveQuote={handleRemovePin}
+        onClearAll={handleClearPins}
+        onUpdateComposer={handleUpdatePinComposer}
+        onSendComposed={handleSendComposedQuotes}
+      />
     );
   };
 

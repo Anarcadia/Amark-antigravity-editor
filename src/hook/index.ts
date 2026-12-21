@@ -32,6 +32,7 @@ interface FocusFilePayload {
   liveSelection?: SelectionInfo | null;
   selectionUpdatedAt?: string | null;
   pinnedQuotes?: PinnedQuote[];
+  pinnedLeadNote?: string;
   pendingDirective?: PendingHookDirective | null;
   updatedAt?: string;
 }
@@ -854,7 +855,23 @@ export function runHookFromPayload(
     const unconsumedPins = focus.pinnedQuotes.filter((q) => !alreadyConsumedSet.has(q.id));
 
     if (unconsumedPins.length > 0) {
-      const quoteLines = unconsumedPins.map((q) => {
+      const leadText =
+        typeof focus.pinnedLeadNote === 'string' ? focus.pinnedLeadNote.trim() : '';
+      const hasInlineNotes =
+        Boolean(leadText) || unconsumedPins.some((q) => Boolean(q.note && q.note.trim()));
+      const orderedBlocks: string[] = [];
+
+      if (leadText) {
+        orderedBlocks.push(
+          effLocale === 'en'
+            ? `[User Intro Note]\n${leadText}`
+            : effLocale === 'ja'
+              ? `[冒頭メモ]\n${leadText}`
+              : `[用户开头说明]\n${leadText}`
+        );
+      }
+
+      for (const q of unconsumedPins) {
         const fallbackDoc =
           effLocale === 'en'
             ? 'Current Document'
@@ -880,15 +897,32 @@ export function runHookFromPayload(
           effLocale === 'en'
             ? `[Quote #${q.index} · ${loc}]`
             : `[引用 #${q.index} · ${loc}]`;
-        return `${head}\n"""\n${clipText(String(q.text || ''), 1200, effLocale)}\n"""`;
-      });
-      blocks.push(
-        effLocale === 'en'
-          ? `[Amark Pinned Quotes (${unconsumedPins.length} total)]\n${quoteLines.join('\n\n')}`
+        orderedBlocks.push(`${head}\n"""\n${clipText(String(q.text || ''), 1200, effLocale)}\n"""`);
+
+        const noteText = typeof q.note === 'string' ? q.note.trim() : '';
+        if (noteText) {
+          orderedBlocks.push(
+            effLocale === 'en'
+              ? `[User Inline Note (after Quote #${q.index})]\n${noteText}`
+              : effLocale === 'ja'
+                ? `[ユーザー補足（引用 #${q.index} の後）]\n${noteText}`
+                : `[用户穿插说明（接引用 #${q.index}）]\n${noteText}`
+          );
+        }
+      }
+
+      const headerLine = hasInlineNotes
+        ? effLocale === 'en'
+          ? `[Amark Ordered Quotes & Inline Notes (${unconsumedPins.length} quotes — follow in sequence with the user's message)]`
           : effLocale === 'ja'
-            ? `【Amark 固定引用（計 ${unconsumedPins.length} 箇所）】\n${quoteLines.join('\n\n')}`
-            : `【Amark 本轮固定引用（共 ${unconsumedPins.length} 处）】\n${quoteLines.join('\n\n')}`
-      );
+            ? `【Amark 順序付き固定引用・補足（計 ${unconsumedPins.length} 箇所）】`
+            : `【Amark 本轮顺序编排引用与说明（共 ${unconsumedPins.length} 处引用，请严格按以下穿插顺序结合用户消息处理）】`
+        : effLocale === 'en'
+          ? `[Amark Pinned Quotes (${unconsumedPins.length} total)]`
+          : effLocale === 'ja'
+            ? `【Amark 固定引用（計 ${unconsumedPins.length} 箇所）】`
+            : `【Amark 本轮固定引用（共 ${unconsumedPins.length} 处）】`;
+      blocks.push(`${headerLine}\n${orderedBlocks.join('\n\n')}`);
       const mergedIds = [...alreadyConsumedSet, ...unconsumedPins.map((q) => q.id)].slice(-60);
       atomicWriteFileSyncCrossPlatform(
         consumedRecordPath,

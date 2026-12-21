@@ -479,7 +479,7 @@ export class WsBridgeServer {
             selection: msg.selection,
             nativeContextActive: msg.nativeContextActive,
           });
-          this.send(ws, { type: 'state', snapshot });
+          this.send(ws, { type: 'state', snapshot, requestId: msg.requestId });
           break;
         }
         case 'pin_remove': {
@@ -489,13 +489,24 @@ export class WsBridgeServer {
             sid,
             msg.nativeContextActive
           );
-          this.send(ws, { type: 'state', snapshot });
+          this.send(ws, { type: 'state', snapshot, requestId: msg.requestId });
           break;
         }
         case 'pin_clear': {
           const sid = this.resolveMsgSession(ws, msg.sessionId);
           const snapshot = this.store.clearPinnedQuotes(sid, msg.nativeContextActive);
-          this.send(ws, { type: 'state', snapshot });
+          this.send(ws, { type: 'state', snapshot, requestId: msg.requestId });
+          break;
+        }
+        case 'pin_update_composer': {
+          const sid = this.resolveMsgSession(ws, msg.sessionId);
+          const snapshot = this.store.updatePinnedComposer({
+            sessionId: sid,
+            leadNote: msg.leadNote,
+            notesById: msg.notesById,
+            orderedPinIds: msg.orderedPinIds,
+          });
+          this.send(ws, { type: 'state', snapshot, requestId: msg.requestId });
           break;
         }
         case 'update_settings': {

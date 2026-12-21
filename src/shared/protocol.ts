@@ -51,6 +51,8 @@ export interface PinnedQuote {
   revision: string;
   createdAt: string;
   visualSource?: VisualSelectionSource;
+  /** Optional inline user note placed immediately after this quote in the stream composer */
+  note?: string;
 }
 
 export type ThemeMode = 'system' | 'light' | 'dark';
@@ -297,6 +299,8 @@ export interface DocumentSnapshot {
   updatedAt: string;
   selection: SelectionInfo | null;
   pinnedQuotes: PinnedQuote[];
+  /** Optional introductory note placed before the first pinned quote */
+  pinnedLeadNote?: string;
   pendingProposal: ReviewProposal | null;
   lastAiEdit?: LastAiEditInfo | null;
   pendingGlobalHandoff?: GlobalChatHandoff | null;
@@ -404,6 +408,14 @@ export type WsClientMessage =
       requestId?: string;
       sessionId?: string;
       nativeContextActive?: boolean;
+    }
+  | {
+      type: 'pin_update_composer';
+      requestId?: string;
+      sessionId?: string;
+      leadNote?: string;
+      notesById?: Record<string, string>;
+      orderedPinIds?: string[];
     }
   | {
       type: 'update_settings';
@@ -536,7 +548,7 @@ export type WsClientMessage =
 export type WsServerMessage =
   | { type: 'auth_ok'; sessionId: string }
   | { type: 'auth_error'; message: string }
-  | { type: 'state'; snapshot: DocumentSnapshot; originClientId?: string }
+  | { type: 'state'; snapshot: DocumentSnapshot; originClientId?: string; requestId?: string }
   | { type: 'session_rebound'; sessionId: string; snapshot: DocumentSnapshot }
   | {
       type: 'sync_ack';

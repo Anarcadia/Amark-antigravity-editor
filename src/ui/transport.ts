@@ -396,6 +396,13 @@ export class AdaptiveEditorTransport {
               msg.originClientId && msg.originClientId === this.clientId
             );
             this.deliverSnapshot(msg.snapshot, { isSelfEcho });
+            if (msg.requestId) {
+              const p = this.pendingWsRpcResolvers.get(msg.requestId);
+              if (p) {
+                this.pendingWsRpcResolvers.delete(msg.requestId);
+                p.resolve(msg.snapshot);
+              }
+            }
             return;
           }
           if (msg.type === 'session_rebound') {
@@ -1000,18 +1007,106 @@ export class AdaptiveEditorTransport {
   }
 
   async clearPins(nativeContextActive: boolean): Promise<void> {
-    if (
-      this.sendWs({
-        type: 'pin_clear',
-        sessionId: this.sessionId,
-        nativeContextActive,
-      })
-    ) {
-      return;
+    if (this.wsReady && this.ws && this.ws.readyState === WebSocket.OPEN) {
+      const requestId = `pin_clr_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+      try {
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(() => {
+            this.pendingWsRpcResolvers.delete(requestId);
+            reject(new Error('pin_clear timed out'));
+          }, 2000);
+          this.pendingWsRpcResolvers.set(requestId, {
+            resolve: () => {
+              clearTimeout(timer);
+              resolve();
+            },
+            reject: (err) => {
+              clearTimeout(timer);
+              reject(err);
+            },
+          });
+          if (
+            !this.sendWs({
+              type: 'pin_clear',
+              requestId,
+              sessionId: this.sessionId,
+              nativeContextActive,
+            })
+          ) {
+            clearTimeout(timer);
+            this.pendingWsRpcResolvers.delete(requestId);
+            reject(new Error('WS send failed'));
+          }
+        });
+        return;
+      } catch {
+        // Fall through to RPC tool fallback
+      }
     }
     const snap = await this.callAppTool<DocumentSnapshot & Record<string, unknown>>(
       'amark_app_pin',
       { action: 'clear', nativeContextActive }
+    );
+    if (snap && snap.workspace) this.deliverSnapshot(snap as unknown as DocumentSnapshot);
+  }
+
+  async updatePinComposer(
+    params: {
+      leadNote?: string;
+      notesById?: Record<string, string>;
+      orderedPinIds?: string[];
+    },
+    opts?: { awaitAck?: boolean }
+  ): Promise<void> {
+    if (this.wsReady && this.ws && this.ws.readyState === WebSocket.OPEN) {
+      if (opts?.awaitAck) {
+        const requestId = `pin_cmp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+        try {
+          await new Promise<void>((resolve, reject) => {
+            const timer = setTimeout(() => {
+              this.pendingWsRpcResolvers.delete(requestId);
+              reject(new Error('pin_update_composer timed out'));
+            }, 2000);
+            this.pendingWsRpcResolvers.set(requestId, {
+              resolve: () => {
+                clearTimeout(timer);
+                resolve();
+              },
+              reject: (err) => {
+                clearTimeout(timer);
+                reject(err);
+              },
+            });
+            if (
+              !this.sendWs({
+                type: 'pin_update_composer',
+                requestId,
+                sessionId: this.sessionId,
+                ...params,
+              })
+            ) {
+              clearTimeout(timer);
+              this.pendingWsRpcResolvers.delete(requestId);
+              reject(new Error('WS send failed'));
+            }
+          });
+          return;
+        } catch {
+          // Fall through to RPC tool fallback
+        }
+      } else if (
+        this.sendWs({
+          type: 'pin_update_composer',
+          sessionId: this.sessionId,
+          ...params,
+        })
+      ) {
+        return;
+      }
+    }
+    const snap = await this.callAppTool<DocumentSnapshot & Record<string, unknown>>(
+      'amark_app_pin',
+      { action: 'update_composer', ...params }
     );
     if (snap && snap.workspace) this.deliverSnapshot(snap as unknown as DocumentSnapshot);
   }

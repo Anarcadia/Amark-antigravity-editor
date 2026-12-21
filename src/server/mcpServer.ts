@@ -719,10 +719,13 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
       description: 'Internal app-only tool to add, remove, or clear queued fixed quotes for the chat dialog.',
       inputSchema: {
         sessionId: z.string().optional(),
-        action: z.enum(['add', 'remove', 'clear']),
+        action: z.enum(['add', 'remove', 'clear', 'update_composer']),
         selection: SELECTION_SCHEMA,
         pinId: z.string().optional(),
         nativeContextActive: z.boolean().optional(),
+        leadNote: z.string().optional(),
+        notesById: z.record(z.string(), z.string()).optional(),
+        orderedPinIds: z.array(z.string()).optional(),
       },
       _meta: APP_ONLY_META,
     },
@@ -746,6 +749,14 @@ export function createAmarkMcpServer(options: CreateMcpServerOptions): McpServer
           break;
         case 'clear':
           snapshot = store.clearPinnedQuotes(sid, args.nativeContextActive);
+          break;
+        case 'update_composer':
+          snapshot = store.updatePinnedComposer({
+            sessionId: sid,
+            leadNote: args.leadNote,
+            notesById: args.notesById,
+            orderedPinIds: args.orderedPinIds,
+          });
           break;
       }
       return {

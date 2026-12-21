@@ -1606,29 +1606,126 @@ body,
   border-radius: 2px;
 }
 
-/* Fixed Dialog Quotes Strip (Top-Docked Below Toolbar) & Top-Floating Live Selection Capsule */
+/* Fixed Dialog Quotes Strip / Inline Quote Composer (Top-Docked Below Toolbar) */
 .vmark-pinned-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 12px 7px;
+  font-size: 11px;
+  background: var(--composer-bg, var(--tone-soft-bg, var(--bg-secondary)));
+  border-left: 3px solid var(--accent-primary);
+  border-bottom: 1px solid var(--composer-border, var(--tone-soft-border, var(--border-secondary)));
+  color: var(--text-secondary);
+  flex-shrink: 0;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.vmark-pinned-strip:focus-within {
+  background: var(--composer-focus-bg, var(--bg-primary));
+  border-bottom-color: var(--composer-focus-border, var(--accent-primary));
+}
+
+.vmark-quote-composer-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 6px 12px;
-  font-size: 11px;
-  background: var(--tone-soft-bg, var(--bg-secondary));
-  border-left: 3px solid var(--accent-primary);
-  border-bottom: 1px solid var(--tone-soft-border, var(--border-secondary));
-  color: var(--text-secondary);
+  min-height: 20px;
+}
+
+.vmark-quote-composer-head-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.vmark-quote-composer-head-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   flex-shrink: 0;
+}
+
+.vmark-quote-composer-hint {
+  color: var(--text-tertiary);
+  font-size: 10.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vmark-quote-mini-link {
+  border: 1px dashed var(--tone-soft-border, var(--border-primary));
+  background: transparent;
+  color: var(--tone-soft-text, var(--text-secondary));
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.vmark-quote-mini-link:hover {
+  background: var(--tone-soft-bg, var(--bg-tertiary));
+  color: var(--accent-primary);
+}
+
+.vmark-quote-clear-btn {
+  height: 21px;
+  font-size: 11px;
+  padding: 0 7px;
+  flex-shrink: 0;
+}
+
+.vmark-quote-send-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 21px;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 0 9px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: var(--composer-btn-bg, var(--accent-primary));
+  color: #ffffff;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.vmark-quote-send-btn:hover:not(:disabled) {
+  background: var(--composer-btn-hover-bg, var(--accent-strong));
+}
+
+.vmark-quote-send-btn:disabled {
+  opacity: 0.48;
+  cursor: default;
+}
+
+.vmark-quote-composer-body {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 175px;
+  overflow-y: auto;
+}
+
+.vmark-quote-block {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
 }
 
 .vmark-pinned-list {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 5px;
   min-width: 0;
-  max-height: 84px;
-  overflow-y: auto;
 }
 
 .vmark-pinned-head {
@@ -1637,8 +1734,8 @@ body,
   gap: 4px;
   font-weight: 600;
   color: var(--tone-soft-text, var(--text-primary));
-  margin-right: 2px;
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .vmark-pinned-chip {
@@ -1651,13 +1748,14 @@ body,
   border: 1px solid var(--tone-soft-border, var(--neutral-chip-border));
   color: var(--text-primary);
   font-size: 11px;
-  max-width: 260px;
+  max-width: 100%;
 }
 
 .vmark-pinned-chip-jump {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  max-width: 240px;
   cursor: pointer;
 }
 
@@ -1666,6 +1764,14 @@ body,
   text-decoration: underline;
 }
 
+.vmark-pinned-chip-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  flex-shrink: 0;
+}
+
+.vmark-pinned-chip-act,
 .vmark-pinned-chip-del {
   display: inline-flex;
   align-items: center;
@@ -1681,13 +1787,56 @@ body,
   border-radius: 50%;
 }
 
+.vmark-pinned-chip-act:hover,
 .vmark-pinned-chip-del:hover {
   background: rgba(20, 22, 20, 0.12);
   color: var(--text-primary);
 }
 
+[data-theme="dark"] .vmark-pinned-chip-act:hover,
 [data-theme="dark"] .vmark-pinned-chip-del:hover {
   background: rgba(255, 255, 255, 0.16);
+}
+
+.vmark-quote-note-slot {
+  display: flex;
+  align-items: flex-start;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: rgba(var(--accent-rgb, 56, 107, 75), 0.04);
+  border: 1px solid transparent;
+}
+
+.vmark-quote-note-slot:focus-within {
+  background: var(--bg-elevated);
+  border-color: var(--composer-focus-border, var(--accent-primary));
+  box-shadow: var(--composer-focus-ring, none);
+}
+
+.vmark-quote-note-lead {
+  border-left: 2px solid var(--tone-soft-border, var(--border-primary));
+}
+
+.vmark-quote-note-input {
+  width: 100%;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-modal-input, var(--font-ui));
+  font-size: 12px;
+  line-height: 1.45;
+  resize: none;
+  padding: 1px 2px;
+  margin: 0;
+  min-height: 22px;
+  max-height: 96px;
+  overflow-y: auto;
+}
+
+.vmark-quote-note-input::placeholder {
+  color: var(--text-tertiary);
+  font-size: 11px;
 }
 
 .vmark-live-glow-wrap {

@@ -100,6 +100,7 @@ interface SessionView {
   liveSelection?: SelectionInfo | null;
   selectionUpdatedAt?: string | null;
   pinnedQuotes: PinnedQuote[];
+  pinnedLeadNote?: string;
   externalGrantedFiles?: string[];
   nativeContextActive?: boolean;
   pendingDirective?: PendingHookDirective | null;
@@ -1468,6 +1469,7 @@ export class DocumentStore {
         liveSelection: liveSel,
         selectionUpdatedAt: effSelTs,
         pinnedQuotes: session.pinnedQuotes ?? [],
+        pinnedLeadNote: session.pinnedLeadNote ?? '',
         nativeContextActive: Boolean(session.nativeContextActive),
         updatedAt: now,
       };
@@ -1811,6 +1813,7 @@ export class DocumentStore {
         updatedAt: new Date().toISOString(),
         selection: null,
         pinnedQuotes: session.pinnedQuotes ?? [],
+        pinnedLeadNote: session.pinnedLeadNote ?? '',
         pendingProposal: null,
         lastAiEdit: null,
         pendingGlobalHandoff: activeHandoff,
@@ -1868,6 +1871,7 @@ export class DocumentStore {
       updatedAt: doc.updatedAt,
       selection: this.getEffectiveSelection(session, doc),
       pinnedQuotes: session.pinnedQuotes ?? [],
+      pinnedLeadNote: session.pinnedLeadNote ?? '',
       pendingProposal: doc.pendingProposal,
       lastAiEdit: doc.lastAiEdit ?? null,
       pendingGlobalHandoff: activeHandoff,
@@ -2019,6 +2023,7 @@ export class DocumentStore {
             currentDir: validDir,
             activeDocId: validDocId,
             pinnedQuotes: Array.isArray(s.pinnedQuotes) ? s.pinnedQuotes : [],
+            pinnedLeadNote: typeof s.pinnedLeadNote === 'string' ? s.pinnedLeadNote : '',
             externalGrantedFiles: Array.isArray(s.externalGrantedFiles)
               ? s.externalGrantedFiles.map((p) => normalizeCanonicalPath(p))
               : [],
@@ -4385,6 +4390,9 @@ export class DocumentStore {
       return false;
     }
     session.pinnedQuotes = remaining;
+    if (remaining.length === 0) {
+      session.pinnedLeadNote = '';
+    }
     if (opts?.persistAndEmit) {
       const activeDoc = session.activeDocId ? (this.docs.get(session.activeDocId) ?? null) : null;
       this.writeSessionFocusFile(session, activeDoc);
@@ -4411,12 +4419,14 @@ export class DocumentStore {
     }
 
     const cleanText = sel.text.trim();
-    const duplicate = session.pinnedQuotes.some(
-      (q) =>
-        isSameFsPath(q.filePath ?? '', doc.filePath) &&
-        q.fromLine === sel.fromLine &&
-        q.toLine === sel.toLine &&
-        q.text === cleanText
+    const lastQuote = session.pinnedQuotes[session.pinnedQuotes.length - 1];
+    const duplicate = Boolean(
+      lastQuote &&
+        !lastQuote.note?.trim() &&
+        isSameFsPath(lastQuote.filePath ?? '', doc.filePath) &&
+        lastQuote.fromLine === sel.fromLine &&
+        lastQuote.toLine === sel.toLine &&
+        lastQuote.text === cleanText
     );
     if (duplicate) {
       return this.toSnapshot(session, doc);
@@ -4451,6 +4461,22 @@ export class DocumentStore {
     if (nativeContextActive !== undefined) {
       session.nativeContextActive = nativeContextActive;
     }
+    const targetIdx = session.pinnedQuotes.findIndex((q) => q.id === pinId);
+    if (targetIdx >= 0) {
+      const removedNote = session.pinnedQuotes[targetIdx].note;
+      if (removedNote && removedNote.trim()) {
+        if (targetIdx > 0) {
+          const prev = session.pinnedQuotes[targetIdx - 1];
+          prev.note = prev.note?.trim()
+            ? `${prev.note.trimEnd()}\n${removedNote}`
+            : removedNote;
+        } else {
+          session.pinnedLeadNote = session.pinnedLeadNote?.trim()
+            ? `${session.pinnedLeadNote.trimEnd()}\n${removedNote}`
+            : removedNote;
+        }
+      }
+    }
     session.pinnedQuotes = session.pinnedQuotes
       .filter((q) => q.id !== pinId)
       .map((q, idx) => ({ ...q, index: idx + 1 }));
@@ -4467,6 +4493,50 @@ export class DocumentStore {
       session.nativeContextActive = nativeContextActive;
     }
     session.pinnedQuotes = [];
+    session.pinnedLeadNote = '';
+    const doc = session.activeDocId ? (this.docs.get(session.activeDocId) ?? null) : null;
+    this.writeSessionFocusFile(session, doc);
+    this.schedulePersistMeta();
+    this.emitSessionChange(session.sessionId);
+    return this.toSnapshot(session, doc);
+  }
+
+  updatePinnedComposer(params: {
+    sessionId?: string;
+    leadNote?: string;
+    notesById?: Record<string, string>;
+    orderedPinIds?: string[];
+  }): DocumentSnapshot {
+    const session = this.ensureSession(params.sessionId);
+    this.reconcileConsumedPins(session, { persistAndEmit: false });
+    if (typeof params.leadNote === 'string') {
+      session.pinnedLeadNote = params.leadNote;
+    }
+    if (params.notesById && typeof params.notesById === 'object') {
+      session.pinnedQuotes = session.pinnedQuotes.map((q) =>
+        Object.prototype.hasOwnProperty.call(params.notesById, q.id)
+          ? { ...q, note: params.notesById![q.id] }
+          : q
+      );
+    }
+    if (Array.isArray(params.orderedPinIds) && params.orderedPinIds.length > 0) {
+      const byId = new Map(session.pinnedQuotes.map((q) => [q.id, q]));
+      const reordered: PinnedQuote[] = [];
+      const seen = new Set<string>();
+      for (const id of params.orderedPinIds) {
+        const hit = byId.get(id);
+        if (hit && !seen.has(id)) {
+          reordered.push(hit);
+          seen.add(id);
+        }
+      }
+      for (const q of session.pinnedQuotes) {
+        if (!seen.has(q.id)) {
+          reordered.push(q);
+        }
+      }
+      session.pinnedQuotes = reordered.map((q, idx) => ({ ...q, index: idx + 1 }));
+    }
     const doc = session.activeDocId ? (this.docs.get(session.activeDocId) ?? null) : null;
     this.writeSessionFocusFile(session, doc);
     this.schedulePersistMeta();
