@@ -113,7 +113,7 @@ export const ZH_CN_MESSAGES = {
   floatingAi: {
     pinButton: '+ 固定引用',
     pinnedDone: '已加入引用',
-    pinTitle: '作为固定引用胶囊加入对话框（可累加多条）',
+    pinTitle: '固定到右侧顶部引用栏（可累加多条，随下一条消息自动发送）',
     deAiBtn: '去AI味',
     deAiTitle: '抹除翻译腔与 AI 套话，还原真人自然语感（可在设置页调整预设提示词）',
     deAiDefaultPrompt:
@@ -193,8 +193,8 @@ export const ZH_CN_MESSAGES = {
     quickAiAskSuffix:
       '若涉及修改正文请调用 amark_edit 在右侧原位生效；若仅提问分析则直接回答。',
     pinnedContextBlock: '📌 Amark 引用 #{index} · {doc} (L{from}-L{to}, {rev})\n\n{text}',
-    pinnedStripHead: '对话框引用 ({count})',
-    pinnedStripTitle: '已作为固定引用塞入左侧对话框（发消息后自动清空）',
+    pinnedStripHead: '待发引用 ({count})',
+    pinnedStripTitle: '已固定在右侧引用栏（点击胶囊跳转对应行，发消息时自动注入并清空）',
     removePinTitle: '移除此条固定引用',
     clearPinsBtn: '清空引用',
     guardBannerPrefix: '🛡️ 源码护栏：{reason}',
@@ -218,7 +218,7 @@ export const ZH_CN_MESSAGES = {
     liveSelectionStandaloneTag: '已框选内容',
     liveSelectionMeta: '{count}字，直接提问吧！',
     liveSelectionStandaloneMeta: '{count}字，点右侧「+ 新对话提问」唤起 Agent 吧！',
-    livePinTitle: '将当前文字另存一条固定引用胶囊到左侧对话框',
+    livePinTitle: '将当前文字加入右侧顶部固定引用栏（随下一条消息发送）',
   },
   guardReasons: {
     footnote: '包含 Markdown 脚注语法（[^...]）',

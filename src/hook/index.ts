@@ -839,50 +839,56 @@ export function runHookFromPayload(
   }
 
   // 1) Race-free pinned quote consumption via additive `consumedPinIds` (never overwrites focus/<cid>.json!)
-  if (focus && Array.isArray(focus.pinnedQuotes) && focus.pinnedQuotes.length > 0) {
+  //    - Gated on `isFirstStepOfTurn` (`invocationNum <= 1`) so newly pinned quotes during an in-flight
+  //      multi-step turn are not stolen mid-turn.
+  //    - Scheme A: Always inject unconsumed pinned quotes via Hook regardless of legacy `nativeContextActive`.
+  if (
+    isFirstStepOfTurn &&
+    focus &&
+    Array.isArray(focus.pinnedQuotes) &&
+    focus.pinnedQuotes.length > 0
+  ) {
     const consumedRecordPath = path.join(sessionsDir, `${cid}.consumed.json`);
     const prevConsumed = readJsonSafe<ConsumedPinsRecord>(consumedRecordPath);
     const alreadyConsumedSet = new Set(prevConsumed?.consumedPinIds ?? []);
     const unconsumedPins = focus.pinnedQuotes.filter((q) => !alreadyConsumedSet.has(q.id));
 
     if (unconsumedPins.length > 0) {
-      if (!focus.nativeContextActive) {
-        const quoteLines = unconsumedPins.map((q) => {
-          const fallbackDoc =
-            effLocale === 'en'
-              ? 'Current Document'
-              : effLocale === 'ja'
-                ? '現在の原稿'
-                : '当前文档';
-          const visualTag =
-            q.visualSource === 'canvas'
-              ? effLocale === 'en'
-                ? ' · Canvas Whiteboard Node'
-                : effLocale === 'ja'
-                  ? ' · Canvas ボード要素'
-                  : ' · Canvas 白板节点文字'
-              : q.visualSource
-                ? effLocale === 'en'
-                  ? ' · Mermaid Diagram Label'
-                  : effLocale === 'ja'
-                    ? ' · Mermaid 図表ラベル'
-                    : ' · Mermaid 图表节点文字'
-                : '';
-          const loc = `${q.filePath || q.docTitle || fallbackDoc} (L${q.fromLine}-L${q.toLine}${visualTag})`;
-          const head =
-            effLocale === 'en'
-              ? `[Quote #${q.index} · ${loc}]`
-              : `[引用 #${q.index} · ${loc}]`;
-          return `${head}\n"""\n${clipText(String(q.text || ''), 1200, effLocale)}\n"""`;
-        });
-        blocks.push(
+      const quoteLines = unconsumedPins.map((q) => {
+        const fallbackDoc =
           effLocale === 'en'
-            ? `[Amark Pinned Quotes (${unconsumedPins.length} total)]\n${quoteLines.join('\n\n')}`
+            ? 'Current Document'
             : effLocale === 'ja'
-              ? `【Amark 固定引用（計 ${unconsumedPins.length} 箇所）】\n${quoteLines.join('\n\n')}`
-              : `【Amark 本轮固定引用（共 ${unconsumedPins.length} 处）】\n${quoteLines.join('\n\n')}`
-        );
-      }
+              ? '現在の原稿'
+              : '当前文档';
+        const visualTag =
+          q.visualSource === 'canvas'
+            ? effLocale === 'en'
+              ? ' · Canvas Whiteboard Node'
+              : effLocale === 'ja'
+                ? ' · Canvas ボード要素'
+                : ' · Canvas 白板节点文字'
+            : q.visualSource
+              ? effLocale === 'en'
+                ? ' · Mermaid Diagram Label'
+                : effLocale === 'ja'
+                  ? ' · Mermaid 図表ラベル'
+                  : ' · Mermaid 图表节点文字'
+              : '';
+        const loc = `${q.filePath || q.docTitle || fallbackDoc} (L${q.fromLine}-L${q.toLine}${visualTag})`;
+        const head =
+          effLocale === 'en'
+            ? `[Quote #${q.index} · ${loc}]`
+            : `[引用 #${q.index} · ${loc}]`;
+        return `${head}\n"""\n${clipText(String(q.text || ''), 1200, effLocale)}\n"""`;
+      });
+      blocks.push(
+        effLocale === 'en'
+          ? `[Amark Pinned Quotes (${unconsumedPins.length} total)]\n${quoteLines.join('\n\n')}`
+          : effLocale === 'ja'
+            ? `【Amark 固定引用（計 ${unconsumedPins.length} 箇所）】\n${quoteLines.join('\n\n')}`
+            : `【Amark 本轮固定引用（共 ${unconsumedPins.length} 处）】\n${quoteLines.join('\n\n')}`
+      );
       const mergedIds = [...alreadyConsumedSet, ...unconsumedPins.map((q) => q.id)].slice(-60);
       atomicWriteFileSyncCrossPlatform(
         consumedRecordPath,

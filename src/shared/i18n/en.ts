@@ -118,7 +118,7 @@ export const EN_MESSAGES: AmarkMessages = {
   floatingAi: {
     pinButton: '+ Pin Quote',
     pinnedDone: 'Pinned',
-    pinTitle: 'Pin as a persistent quote chip in the chat composer (supports multiple)',
+    pinTitle: 'Pin to the top quote bar (supports multiple; auto-sent with your next message)',
     deAiBtn: 'De-AI',
     deAiTitle: 'Strip AI-isms, robotic symmetry, and hollow filler (customizable in Settings)',
     deAiDefaultPrompt:
@@ -199,8 +199,8 @@ export const EN_MESSAGES: AmarkMessages = {
     quickAiAskSuffix:
       'If editing the text, apply changes in place via amark_edit; if answering a question, reply directly.',
     pinnedContextBlock: '📌 Amark Quote #{index} · {doc} (L{from}-L{to}, {rev})\n\n{text}',
-    pinnedStripHead: 'Chat Quotes ({count})',
-    pinnedStripTitle: 'Attached to the chat composer (auto-cleared after sending a message)',
+    pinnedStripHead: 'Pinned Quotes ({count})',
+    pinnedStripTitle: 'Queued in the right-pane quote bar (click a chip to jump to line; auto-injected and cleared on send)',
     removePinTitle: 'Remove this pinned quote',
     clearPinsBtn: 'Clear All',
     guardBannerPrefix: '🛡️ Source Guard: {reason}',
@@ -227,7 +227,7 @@ export const EN_MESSAGES: AmarkMessages = {
     liveSelectionStandaloneTag: 'Selected',
     liveSelectionMeta: '{count} words, just ask!',
     liveSelectionStandaloneMeta: '{count} words — click "+ Ask in New Chat" on the right!',
-    livePinTitle: 'Pin this selection as a persistent quote chip in chat',
+    livePinTitle: 'Pin this selection to the top quote bar (sent with your next message)',
   },
   guardReasons: {
     footnote: 'Contains Markdown footnotes ([^...])',

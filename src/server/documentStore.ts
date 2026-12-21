@@ -315,6 +315,7 @@ export class DocumentStore {
 
   private readonly docs = new Map<string, InternalDoc>();
   private readonly sessions = new Map<string, SessionView>();
+  private readonly consumedPinSets = new Map<string, { mtimeMs: number; ids: Set<string> }>();
   private readonly autoSaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly persistDocTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly fileWatchers = new Map<string, fs.FSWatcher>();
@@ -664,26 +665,7 @@ export class DocumentStore {
           const sid = filename.slice(0, -'.consumed.json'.length);
           const sess = this.sessions.get(sid);
           if (sess && sess.pinnedQuotes.length > 0) {
-            try {
-              const consumedPath = path.join(this.sessionsDir, filename);
-              const rec = JSON.parse(fs.readFileSync(consumedPath, 'utf8')) as {
-                consumedPinIds?: string[];
-              };
-              if (Array.isArray(rec.consumedPinIds) && rec.consumedPinIds.length > 0) {
-                const consumedSet = new Set(rec.consumedPinIds);
-                sess.pinnedQuotes = sess.pinnedQuotes
-                  .filter((q) => !consumedSet.has(q.id))
-                  .map((q, idx) => ({ ...q, index: idx + 1 }));
-              } else {
-                sess.pinnedQuotes = [];
-              }
-            } catch {
-              sess.pinnedQuotes = [];
-            }
-            const activeDoc = sess.activeDocId ? (this.docs.get(sess.activeDocId) ?? null) : null;
-            this.writeSessionFocusFile(sess, activeDoc);
-            this.schedulePersistMeta();
-            this.emitSessionChange(sid);
+            this.reconcileConsumedPins(sess, { forceRead: true, persistAndEmit: true });
           }
           return;
         }
@@ -2044,6 +2026,9 @@ export class DocumentStore {
           });
         }
       }
+      for (const sess of this.sessions.values()) {
+        this.reconcileConsumedPins(sess, { forceRead: true, persistAndEmit: false });
+      }
     }
 
     this.ensureSession(DEFAULT_SESSION_ID);
@@ -2059,6 +2044,11 @@ export class DocumentStore {
 
   getSnapshot(sessionId?: string, filePath?: string): DocumentSnapshot {
     const session = this.ensureSession(sessionId);
+    if (this.reconcileConsumedPins(session, { persistAndEmit: false })) {
+      const activeDoc = session.activeDocId ? (this.docs.get(session.activeDocId) ?? null) : null;
+      this.writeSessionFocusFile(session, activeDoc);
+      this.schedulePersistMeta();
+    }
     if (filePath) {
       const resolved = normalizeCanonicalPath(filePath);
       const doc = this.docs.get(docIdForPath(resolved));
@@ -4158,6 +4148,7 @@ export class DocumentStore {
     if (params.nativeContextActive !== undefined) {
       session.nativeContextActive = params.nativeContextActive;
     }
+    this.reconcileConsumedPins(session, { persistAndEmit: false });
     if (params.forceSelectionInject) {
       this.resetInjectedSelectionTrack(session.sessionId);
     }
@@ -4355,6 +4346,54 @@ export class DocumentStore {
     return makeSuccessResult();
   }
 
+  private reconcileConsumedPins(
+    session: SessionView,
+    opts?: { forceRead?: boolean; persistAndEmit?: boolean }
+  ): boolean {
+    if (!session.pinnedQuotes || session.pinnedQuotes.length === 0) {
+      return false;
+    }
+    const consumedPath = path.join(this.sessionsDir, `${session.sessionId}.consumed.json`);
+    let mtimeMs: number;
+    try {
+      mtimeMs = fs.statSync(consumedPath).mtimeMs;
+    } catch {
+      return false;
+    }
+    let ids: Set<string>;
+    const cached = this.consumedPinSets.get(session.sessionId);
+    if (!opts?.forceRead && cached && cached.mtimeMs === mtimeMs) {
+      ids = cached.ids;
+    } else {
+      try {
+        const rec = JSON.parse(fs.readFileSync(consumedPath, 'utf8')) as {
+          consumedPinIds?: string[];
+        };
+        ids = new Set(Array.isArray(rec.consumedPinIds) ? rec.consumedPinIds : []);
+        this.consumedPinSets.set(session.sessionId, { mtimeMs, ids });
+      } catch {
+        return false;
+      }
+    }
+    if (ids.size === 0) {
+      return false;
+    }
+    const remaining = session.pinnedQuotes
+      .filter((q) => !ids.has(q.id))
+      .map((q, idx) => ({ ...q, index: idx + 1 }));
+    if (remaining.length === session.pinnedQuotes.length) {
+      return false;
+    }
+    session.pinnedQuotes = remaining;
+    if (opts?.persistAndEmit) {
+      const activeDoc = session.activeDocId ? (this.docs.get(session.activeDocId) ?? null) : null;
+      this.writeSessionFocusFile(session, activeDoc);
+      this.schedulePersistMeta();
+      this.emitSessionChange(session.sessionId);
+    }
+    return true;
+  }
+
   addPinnedQuote(params: {
     sessionId?: string;
     selection?: SelectionInfo;
@@ -4364,6 +4403,7 @@ export class DocumentStore {
     if (params.nativeContextActive !== undefined) {
       session.nativeContextActive = params.nativeContextActive;
     }
+    this.reconcileConsumedPins(session, { persistAndEmit: false });
     const doc = session.activeDocId ? (this.docs.get(session.activeDocId) ?? null) : null;
     const sel = params.selection ?? this.getEffectiveSelection(session, doc);
     if (!doc || !sel || sel.isEmpty || !sel.text.trim()) {

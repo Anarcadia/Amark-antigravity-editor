@@ -17,6 +17,7 @@ import {
   type HostFileDescriptor,
   type LocaleId,
   type PendingHookDirective,
+  type PinnedQuote,
   type QuickAiActionKind,
   type RefinedDeliveryChoice,
   type RefinedStyleId,
@@ -216,7 +217,6 @@ export const AppRoot: React.FC<AppRootProps> = ({
   const mountStartMsRef = useRef<number>(Date.now());
   const transportKindRef = useRef<TransportKind>('connecting');
   transportKindRef.current = transportKind;
-  const lastSyncedPinKeyRef = useRef<string>('');
   const pendingHostWriteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingHostWritePayloadRef = useRef<{ uri: string; text: string } | null>(null);
   const mountingHostCountRef = useRef<number>(0);
@@ -742,7 +742,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
         docId: cur.docId,
         content: nextContent,
         expectedRevision: cur.revision,
-        nativeContextActive: caps.canContext,
+        nativeContextActive: false,
       });
     },
     [caps.canContext, scheduleHostResourceWrite]
@@ -769,7 +769,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
         docId: cur.docId,
         content: after,
         expectedRevision: cur.revision,
-        nativeContextActive: caps.canContext,
+        nativeContextActive: false,
       });
     }
   }, [caps.canContext, scheduleHostResourceWrite]);
@@ -797,7 +797,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
       docId: cur.docId,
       content: rb.beforeContent,
       expectedRevision: cur.revision,
-      nativeContextActive: caps.canContext,
+      nativeContextActive: false,
     });
   }, [caps.canContext, scheduleHostResourceWrite]);
 
@@ -928,33 +928,13 @@ export const AppRoot: React.FC<AppRootProps> = ({
     [fmSplit, handleFullContentUpdate]
   );
 
-  // Sync ONLY explicitly pinned quotes to the left chat dialog pills via updateModelContext
+  // Scheme A: Fixed quotes are managed exclusively in the right-pane pinned strip
+  // and injected via PreInvocation hook (eliminating one-way host pill resurrection).
+  // Clear any leftover host pending context pills once when connected.
   useEffect(() => {
     if (!caps.canContext) return;
-    const pins = snapshot?.pinnedQuotes ?? [];
-    const curLocale = snapshot?.settings?.locale ?? 'zh-CN';
-    const pinKey = `${curLocale}|${pins.map((q) => q.id).join(',')}`;
-    if (pinKey === lastSyncedPinKeyRef.current) return;
-    lastSyncedPinKeyRef.current = pinKey;
-
-    const msg = getMessages(curLocale);
-    const blocks = pins.map((q) => ({
-      type: 'text' as const,
-      text: formatMsg(msg.app.pinnedContextBlock, {
-        index: q.index,
-        doc: `${q.filePath ?? q.docTitle}${
-          q.visualSource
-            ? ` [${q.visualSource === 'canvas' ? msg.diagram.canvasBadge : msg.diagram.mermaidBadge}]`
-            : ''
-        }`,
-        from: q.fromLine,
-        to: q.toLine,
-        rev: q.revision,
-        text: q.text,
-      }),
-    }));
-    void mcpApp.updateModelContext({ content: blocks }).catch(() => undefined);
-  }, [snapshot?.pinnedQuotes, snapshot?.settings?.locale, caps.canContext, mcpApp]);
+    void mcpApp.updateModelContext({ content: [] }).catch(() => undefined);
+  }, [caps.canContext, mcpApp]);
 
   const handleSelectionChange = useCallback(
     (sel: SelectionInfo) => {
@@ -968,31 +948,56 @@ export const AppRoot: React.FC<AppRootProps> = ({
           ...(bootConfig.supportsSelectionOnlySync ? {} : { content: localContentRef.current }),
           expectedRevision: cur.revision,
           selection: sel,
-          nativeContextActive: caps.canContext,
+          nativeContextActive: false,
         });
       }
     },
     [caps.canContext, bootConfig.supportsSelectionOnlySync]
   );
 
-  const handlePinSelection = useCallback(
-    (sel: SelectionInfo) => {
-      if (sel.isEmpty || !sel.text.trim()) return;
-      void transportRef.current?.addPin(sel, caps.canContext);
-    },
-    [caps.canContext]
-  );
+  const handlePinSelection = useCallback((sel: SelectionInfo) => {
+    if (sel.isEmpty || !sel.text.trim()) return;
+    void transportRef.current?.addPin(sel, false);
+  }, []);
 
-  const handleRemovePin = useCallback(
-    (pinId: string) => {
-      void transportRef.current?.removePin(pinId, caps.canContext);
-    },
-    [caps.canContext]
-  );
+  const handleRemovePin = useCallback((pinId: string) => {
+    void transportRef.current?.removePin(pinId, false);
+  }, []);
 
   const handleClearPins = useCallback(() => {
-    void transportRef.current?.clearPins(caps.canContext);
-  }, [caps.canContext]);
+    void transportRef.current?.clearPins(false);
+  }, []);
+
+  const handleJumpToPinnedQuote = useCallback((q: PinnedQuote) => {
+    const cur = snapshotRef.current;
+    if (q.filePath && !isSameDisplayPath(q.filePath, cur?.filePath)) {
+      pendingOpenLineAnchorRef.current = {
+        filePath: q.filePath,
+        startLine: q.fromLine,
+      };
+      void transportRef.current?.openFile(q.filePath, { grantExternal: true });
+      return;
+    }
+    if (!cur?.hasActiveDocument || !cur.docId) return;
+    const lines = localContentRef.current.split(/\r?\n/);
+    const clampedLine = Math.min(Math.max(1, q.fromLine), Math.max(1, lines.length));
+    let snippet = (lines[clampedLine - 1] ?? '').trim();
+    if (!snippet) {
+      for (let delta = 1; delta <= 3 && !snippet; delta++) {
+        snippet =
+          (lines[clampedLine - 1 + delta] ?? '').trim() ||
+          (lines[clampedLine - 1 - delta] ?? '').trim();
+      }
+    }
+    tocJumpSeqRef.current += 1;
+    setTocJumpRequest({
+      seq: tocJumpSeqRef.current,
+      docId: cur.docId,
+      lineNumber: clampedLine,
+      lineSnippet: snippet,
+      totalLines: lines.length,
+    });
+  }, []);
 
   const handleUpdateSettings = useCallback((patch: Partial<AmarkSettings>) => {
     if (patch.defaultMode) {
@@ -1155,7 +1160,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
               content: localContentRef.current,
               expectedRevision: cur.revision,
               selection: effectiveSel,
-              nativeContextActive: caps.canContext,
+              nativeContextActive: false,
             });
             await transportRef.current?.flushPendingSync();
           }
@@ -1274,7 +1279,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
               content: localContentRef.current,
               expectedRevision: cur.revision,
               selection: sel,
-              nativeContextActive: caps.canContext,
+              nativeContextActive: false,
               forceSelectionInject: true,
               ...(quickTranslateDirective ? { pendingDirective: quickTranslateDirective } : {}),
             });
@@ -1307,7 +1312,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
                 content: localContentRef.current,
                 expectedRevision: cur.revision,
                 selection: sel,
-                nativeContextActive: caps.canContext,
+                nativeContextActive: false,
               });
               await transportRef.current?.flushPendingSync();
             }
@@ -1545,7 +1550,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
               ...(req.scope === 'selection' && sel
                 ? { selection: sel, forceSelectionInject: true }
                 : {}),
-              nativeContextActive: caps.canContext,
+              nativeContextActive: false,
               pendingDirective: directive,
             });
             await transportRef.current?.flushPendingSync();
@@ -1576,7 +1581,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
                 content: localContentRef.current,
                 expectedRevision: cur.revision,
                 ...(req.scope === 'selection' && sel ? { selection: sel } : {}),
-                nativeContextActive: caps.canContext,
+                nativeContextActive: false,
               });
               await transportRef.current?.flushPendingSync();
             }
@@ -1767,7 +1772,8 @@ export const AppRoot: React.FC<AppRootProps> = ({
             <span>{formatMsg(m.app.pinnedStripHead, { count: pinnedQuotes.length })}</span>
           </span>
           {pinnedQuotes.map((q) => {
-            const snippet = q.text.replace(/\s+/g, ' ').slice(0, 14);
+            const normalized = q.text.replace(/\s+/g, ' ');
+            const snippet = normalized.slice(0, 18);
             return (
               <span
                 key={q.id}
@@ -1776,14 +1782,10 @@ export const AppRoot: React.FC<AppRootProps> = ({
               >
                 <span
                   className="vmark-pinned-chip-jump"
-                  onClick={() => {
-                    if (q.filePath && !isSameDisplayPath(q.filePath, snapshot?.filePath)) {
-                      void transportRef.current?.openFile(q.filePath);
-                    }
-                  }}
+                  onClick={() => handleJumpToPinnedQuote(q)}
                 >
                   #{q.index} L{q.fromLine}-{q.toLine} “{snippet}
-                  {q.text.length > 14 ? '…' : ''}”
+                  {normalized.length > 18 ? '…' : ''}”
                 </span>
                 <button
                   type="button"
@@ -2024,7 +2026,7 @@ export const AppRoot: React.FC<AppRootProps> = ({
           onToggleToc={handleToggleToc}
         />
 
-        {caps.canMessage && renderPinnedBar()}
+        {renderPinnedBar()}
 
         {errorBanner && <div className="vmark-alert-warn">⚠️ {errorBanner}</div>}
         {activatedChatBanner && (

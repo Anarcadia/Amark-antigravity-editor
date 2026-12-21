@@ -115,7 +115,7 @@ export const JA_MESSAGES: AmarkMessages = {
   floatingAi: {
     pinButton: '+ 引用をピン留め',
     pinnedDone: 'ピン留め済み',
-    pinTitle: 'チャット欄へ固定引用ピルとして追加（複数追加可）',
+    pinTitle: '上部の固定引用バーに追加（複数追加可・次のメッセージ送信時に自動添付）',
     deAiBtn: 'AI臭を消す',
     deAiTitle: '翻訳調やAI特有の定型表現を取り除き、人間らしい自然な日本語に整えます（設定でプロンプト変更可）',
     deAiDefaultPrompt:
@@ -195,8 +195,8 @@ export const JA_MESSAGES: AmarkMessages = {
     quickAiAskSuffix:
       '本文の書き換えを伴う場合は amark_edit で右エディタへ直接反映し、質問への回答のみの場合はそのまま返答してください。',
     pinnedContextBlock: '📌 Amark 引用 #{index} · {doc} (L{from}-L{to}, {rev})\n\n{text}',
-    pinnedStripHead: 'チャット引用 ({count})',
-    pinnedStripTitle: '左側のチャット欄へ固定引用として添付済み（送信後に自動クリア）',
+    pinnedStripHead: '送信待ち引用 ({count})',
+    pinnedStripTitle: '右エディタ上部に固定中（クリックで該当行へ移動・メッセージ送信時に自動注入してクリア）',
     removePinTitle: 'この固定引用を解除',
     clearPinsBtn: 'すべて解除',
     guardBannerPrefix: '🛡️ ソース保護：{reason}',
@@ -220,7 +220,7 @@ export const JA_MESSAGES: AmarkMessages = {
     liveSelectionStandaloneTag: '選択中',
     liveSelectionMeta: '{count}文字、そのまま質問できます！',
     liveSelectionStandaloneMeta: '{count}文字、右側の「+ 新規チャットで質問」から起動できます！',
-    livePinTitle: '現在の選択箇所を固定引用ピルとしてチャット欄にピン留めする',
+    livePinTitle: '現在の選択箇所を上部の固定引用バーに追加（次のメッセージ送信時に自動添付）',
   },
   guardReasons: {
     footnote: 'Markdown 脚注記法（[^...]）が含まれています',
