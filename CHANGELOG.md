@@ -2,6 +2,13 @@
 
 All notable changes to **Amark** (`Amark-antigravity-editor`) are documented in this file.
 
+## [0.5.11] - 2026-12-22
+
+### Official Release — Inline Quote Stream Composer, Zero-Resurrection Pin Control & Dual-Exit Send
+- **Inline Quote Stream Composer (`PinnedQuoteComposer.tsx` + `pinnedComposerFormat.ts` + `styles.css` + `i18n` `zh-CN`/`en`/`ja`)**: Upgraded the top pinned-quotes strip into a compact segmented stream composer supporting natural `Quote → type inline text → Quote → type inline text` sequencing with native borderless auto-sizing `<textarea>` slots (100% immune to macOS CJK IME composition glitches), introductory notes (`+ 开头说明`), mid-stream note insertion (`✎`), `↑`/`↓` quote reordering, note-preserving single-quote deletion (`×`), and one-click line jumping across same-file and cross-file quotes.
+- **Eliminated Left-Chat Pill Resurrection (`App.tsx` + `hook/index.ts` + `documentStore.ts`)**: Retired one-way `mcpApp.updateModelContext` multi-pill mirroring (proactively clearing any leftover host context pills on connect) so deleted quotes never resurrect when pinning new passages. Gated `PreInvocation` hook injection on `isFirstStepOfTurn` (`invocationNum <= 1`) to protect mid-turn pins and added `mtimeMs`-cached `<cid>.consumed.json` fallback reconciliation (`reconcileConsumedPins`) in `DocumentStore` across snapshots, UI syncs, new pins, and server restarts.
+- **Dual-Exit Submission without Duplicate Injection (`transport.ts` + `wsBridge.ts` + `mcpServer.ts` + `pinQuoteStripOnly.test.ts`)**: Supports direct **`⌘Enter` / `Send`** submission from the right-pane composer via `mcpApp.sendMessage` (awaiting `requestId`-acknowledged backend `pin_clear` first so `PreInvocation` never double-injects) as well as ordered `PreInvocation` hook injection when sending from the left chat composer (`30/30` test suites, `162/162` tests passing).
+
 ## [0.5.10] - 2026-12-19
 
 ### Official Release — IME Composition Guard, Serialized WS Sync & Mid-Article Cursor Preservation
